@@ -126,6 +126,54 @@ def test_interrupted_idle_relocation_leaves_the_old_collar_loaded(monkeypatch) -
     assert engine.nodes[engine.collar_node_id] is collar
     assert result["tree"]["collar_node_id"] == collar.node_id
 
+
+@pytest.mark.parametrize(("start_y", "detached", "hazard"), [
+    (11, False, False), (11, True, False), (11, False, True), (51, False, False),
+])
+def test_deep_collar_relocation_stays_on_the_current_layer(monkeypatch, start_y, detached, hazard) -> None:
+    deep = start_y == 11
+    shelf = (12, 28 if deep else start_y, 0)
+    floor = (shelf[0], shelf[1] - 1, shelf[2])
+    origin = (0, start_y, 0)
+    world = _MockMineWorld(start_pos=(0.5, float(start_y), 0.5), surface_y=shelf[1])
+    world.blocks[origin] = world.blocks[(0, start_y + 1, 0)] = "air"
+    if hazard:
+        for x, z in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+            world.blocks[(x, start_y - 1, z)] = "lava"
+    unbounded_moves = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if endpoint == "find_blocks" and "dirt" in body.get("types", []):
+            return httpx.Response(200, json={"ok": True, "result": {"blocks": [{"pos": list(floor)}]}})
+        if endpoint == "move_to" and "y" not in body:
+            unbounded_moves.append(body)
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="LayerSafeRelocation", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._init_collar((0, 62, -35), target_y=16, geofence=None, viable_dirs=["east"])
+        engine.collar_ceiling_y = collar.anchor[1]
+        if detached:
+            engine._archive_current_shaft_to_ledger(mark_exhausted=True)
+            engine._clear_active_tree_only()
+        landed = engine._relocate_to_fresh_collar_site(origin)
+
+    if deep:
+        assert not unbounded_moves
+        if hazard:
+            assert landed == origin and not world.visited_blocks and not world.dig_log
+        else:
+            assert landed != origin and landed[1] == start_y
+            assert all(y == start_y for _, y, _ in world.visited_blocks)
+            assert world.dig_log
+    else:
+        assert len(unbounded_moves) == 1 and landed == shelf
+        assert not world.dig_log
+
+
 def test_climb_remembers_all_blocked_primitives_at_the_same_cell(monkeypatch) -> None:
     world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=70)
     attempts: list[tuple[str, str]] = []

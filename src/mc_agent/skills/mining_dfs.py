@@ -291,12 +291,10 @@ class MiningDFSEngine(
 
     def _below_collar_relocation_height(self, y: int) -> bool:
         collar = self.nodes.get(self.collar_node_id)
-        if collar is None:
-            return False
-        ceiling = collar.anchor[1]
-        if self.collar_ceiling_y is not None:
-            ceiling = max(ceiling, self.collar_ceiling_y)
-        return y <= ceiling - 20
+        ceiling = self.collar_ceiling_y
+        if collar is not None:
+            ceiling = collar.anchor[1] if ceiling is None else max(ceiling, collar.anchor[1])
+        return ceiling is not None and y <= ceiling - 20
 
     def _active_deep_branch_pending(self) -> bool:
         active = self.nodes.get(self.active_node_id)

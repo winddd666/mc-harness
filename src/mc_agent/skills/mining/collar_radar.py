@@ -583,11 +583,9 @@ class _CollarRadarMixin:
         deadline: float | None = None,
         min_hp_ref: list[float] | None = None,
     ) -> tuple[int, int, int]:
-        cands = self._find_solid_collar_candidates(
-            cur_pos,
-            geofence=geofence,
-            avoid_exhausted=True,
-            radius=28,
+        # At depth the level tunnel below checks each foothold and keeps the current elevation.
+        cands = [] if self._below_collar_relocation_height(cur_pos[1]) else self._find_solid_collar_candidates(
+            cur_pos, geofence=geofence, avoid_exhausted=True, radius=28,
         )
         for stand in cands[:5]:
             try:
