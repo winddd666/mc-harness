@@ -449,12 +449,14 @@ def test_arrow_interrupt_with_close_melee_checks_retreat_before_digging(monkeypa
 
 @pytest.mark.parametrize("scene", [
     "pursuit", "cleared_by_short_step", "respawned", "different_enemy", "no_safe_route", "small_gain", "switched_before_step",
+    "short_route_missing", "short_route_missing_all", "short_route_missing_new_enemy",
 ])
 def test_night_retreat_continues_when_the_short_step_leaves_a_pursuer_in_reach(monkeypatch, scene):
     from mc_agent.skills.combat_env._base import yaw_to_unit_xz
 
     origin = [403831.2, 80, 356971.4]
     landing = [403826.6, 80, 356971.4]
+    missing_short_route = scene.startswith("short_route_missing")
     small_gain = scene in {"small_gain", "switched_before_step"}
     distance = 2.5 if small_gain else 3.0
     zombie = {"id": 2758782, "name": "zombie", "dist": distance, "pos": [origin[0] + distance, *origin[1:]]}
@@ -499,7 +501,7 @@ def test_night_retreat_continues_when_the_short_step_leaves_a_pursuer_in_reach(m
                 x, y, z = status["pos"]
                 point = [x + travel * dx, y, z + travel * dz]
                 target = status["nearest_hostile"]["pos"]
-                if len(controls) == 1 and scene != "cleared_by_short_step":
+                if len(controls) == 1 and scene != "cleared_by_short_step" and not missing_short_route:
                     target = [point[0] + (2.7 if small_gain else 3.0), *point[1:]]
                 status.update(pos=point, nearest_hostile={**zombie, "pos": target, "dist": math.dist(point, target)})
             assert action not in {"move_to", "dig", "place", "attack"}
@@ -508,14 +510,38 @@ def test_night_retreat_continues_when_the_short_step_leaves_a_pursuer_in_reach(m
     guard = GenerationGuard(FieldBot(), EventSink(lambda _: None), checkpoint=lambda: None)
 
     def flee(*_args, **_kwargs):
-        status.update(pos=landing, health=8.6667 if small_gain else 6.1667,
+        status.update(pos=landing, health=8.6667 if small_gain or missing_short_route else 6.1667,
                       nearest_hostile={**zombie, "pos": [landing[0] + distance, *landing[1:]]})
         return {"ok": True, "mode": "flee", "moved_dist": 4.6, "pos_after": landing}
 
     monkeypatch.setattr(guard, "_defend_or_flee", flee)
+    original_probe = guard.combat_env.probe_retreat
+    short_probes = []
+
+    def probe(pos, heading, length, **kwargs):
+        dx, _ = yaw_to_unit_xz(heading)
+        if scene == "short_route_missing_all" or (missing_short_route and dx < -0.67):
+            short_probes.append(heading)
+            if scene == "short_route_missing_new_enemy" and len(short_probes) == 3:
+                status["nearest_hostile"] = {**status["nearest_hostile"], "id": 2}
+            return None
+        return original_probe(pos, heading, length, **kwargs)
+
+    monkeypatch.setattr(guard.combat_env, "probe_retreat", probe)
     incident = guard.poll()
 
     followups = [action["result"] for action in incident["actions"] if action["action"] == "followup_melee_retreat"]
+    if missing_short_route:
+        assert followups[0]["reason"] == "no_safe_retreat" and followups[0]["moved_dist"] == 0.0
+        assert len(followups) == (1 if scene.endswith("new_enemy") else 2)
+        if scene == "short_route_missing":
+            assert len(controls) == 1 and controls[0]["sprint"]
+            assert followups[1]["ok"] and followups[1]["target_distance_after"] > 3.5
+        else:
+            assert not controls
+            if scene.endswith("all"):
+                assert followups[1]["reason"] == "no_safe_retreat"
+        return
     assert followups[0]["moved_dist"] == 0.6
     continued = scene == "pursuit" or small_gain
     if continued or scene == "no_safe_route":

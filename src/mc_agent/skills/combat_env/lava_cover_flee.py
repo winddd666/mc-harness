@@ -1488,7 +1488,7 @@ class _LavaCoverFleeMixin:
                     return outcome
                 if math.dist(pos[:3], planned_from[:3]) <= 0.2:
                     if yaw is None:
-                        return outcome
+                        return {**outcome, "reason": "no_safe_retreat", "pos_after": pos, "moved_dist": 0.0}
                     break
                 # The first retreat can still carry the bot a short distance. Recheck the new footing once.
                 planned_from = pos
