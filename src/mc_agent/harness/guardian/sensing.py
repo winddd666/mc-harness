@@ -132,7 +132,7 @@ class _SensingMixin:
                     self._stationary_melee_dig_timeout = None
                     self._last_stalled_lava = None
                     self._water_hurt_streak = 0
-                    self._last_water_escape_failed = False
+                    self._last_water_escape_at, self._last_water_escape_failed = float("-inf"), False
                     self._blocked_bunker = None
                     self._last_interrupted_bunker = None
                     self._pending_spawn_hurts = None

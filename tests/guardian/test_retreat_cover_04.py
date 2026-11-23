@@ -425,17 +425,23 @@ def test_bunker_rejection_keeps_an_armed_witch_retreat_on_verified_ground(monkey
     assert len(moves) == (1 if ground in {"safe", "slow_control"} else 0)
 
 
-@pytest.mark.parametrize("scene", ["exposed", "occluded", "out_of_reach", "own_shaft", "shielded"])
+@pytest.mark.parametrize("scene", [
+    "exposed", "occluded", "out_of_reach", "own_shaft", "shielded",
+    "fresh_shore", "stale_shore", "occluded_shore", "shielded_shore", "shaft_shore", "spawned_shore",
+])
 def test_w20_overworld_critical_melee_retreat_precedes_bunker(monkeypatch, scene):
+    now = 1000.0
+    monkeypatch.setattr("mc_agent.harness.guardian.time.monotonic", lambda: now)
     pos = [229652.5, 78, 237019.3]
+    shore = scene.endswith("_shore")
     distance = 4.1 if scene == "out_of_reach" else 2.3
     zombie = {
         "id": 2352226, "name": "zombie", "dist": distance, "pos": [pos[0] + distance, *pos[1:]],
-        "blocked_by_wall": scene == "occluded",
+        "blocked_by_wall": scene in {"occluded", "occluded_shore"},
     }
     status = {
-        "pos": pos, "health": 0.2, "food": 19, "dimension": "overworld", "last_death": {"t": 1},
-        "ready": True, "alive": True, "on_ground": True, "nearest_hostile": zombie,
+        "pos": pos, "health": 8.000001 if shore else 0.2, "food": 19, "dimension": "overworld", "last_death": {"t": 1},
+        "ready": True, "alive": True, "on_ground": True, "nearest_hostile": zombie, "blocking": scene == "shielded_shore",
     }
     actions = []
 
@@ -444,13 +450,14 @@ def test_w20_overworld_critical_melee_retreat_precedes_bunker(monkeypatch, scene
             if endpoint == "status":
                 return dict(status)
             if endpoint == "events":
-                return {"events": [] if kwargs["params"]["since"] else [
-                    {"seq": 1, "type": "hurt", "source": "mob_attack", "source_entity": zombie},
-                ]}
+                events = [{"seq": 2, "type": "hurt", "source": "mob_attack", "source_entity": zombie}]
+                if scene == "spawned_shore":
+                    events.insert(0, {"seq": 1, "type": "spawn"})
+                return {"events": [] if kwargs["params"]["since"] else events}
             if endpoint == "inventory":
                 return {
                     "items": [{"name": "cobblestone", "count": 6}],
-                    "offhand": {"name": "shield"} if scene == "shielded" else None,
+                    "offhand": {"name": "shield"} if scene in {"shielded", "shielded_shore"} else None,
                 }
             pytest.fail(f"Unexpected action under melee pressure: {endpoint}")
 
@@ -466,14 +473,17 @@ def test_w20_overworld_critical_melee_retreat_precedes_bunker(monkeypatch, scene
 
     monkeypatch.setattr(MacroSkills, "dig_safety_bunker", dig_bunker)
     guard = GenerationGuard(QuarryBot(), EventSink(lambda _: None), checkpoint=lambda: None)
-    monkeypatch.setattr(guard, "_inside_own_shaft", lambda: scene == "own_shaft")
+    if shore:
+        guard._last_water_escape_at = now - (6.0 if scene == "stale_shore" else 0.7)
+    monkeypatch.setattr(guard, "_inside_own_shaft", lambda: scene in {"own_shaft", "shaft_shore"})
     monkeypatch.setattr(guard.combat_env, "flee", flee)
 
     incident = guard.poll()
 
-    assert actions == (["retreat"] if scene == "exposed" else ["bunker"])
+    retreat_first = scene in {"exposed", "fresh_shore"}
+    assert actions == (["retreat"] if retreat_first else ["bunker"])
     action, = incident["actions"]
-    assert action["action"] == ("combat_or_flee" if scene == "exposed" else "emergency_bunker") and action["ok"]
+    assert action["action"] == ("combat_or_flee" if retreat_first else "emergency_bunker") and action["ok"]
 
 
 @pytest.mark.parametrize("outcome", [

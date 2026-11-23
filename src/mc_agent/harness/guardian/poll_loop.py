@@ -1319,12 +1319,17 @@ class _PollLoopMixin:
                     bunker_grounded = status.get("on_ground") is True and nh_name != "creeper"
                     inside_shaft = bunker_grounded and hp_val <= LOW_HP_BUNKER_MAX and self._inside_own_shaft()
                     uses_default_bunker = self.skills is None or isinstance(self.skills, MacroSkills)
+                    recent_shore_pressure = (
+                        dimension == "overworld" and bunker_grounded and not status.get("submerged")
+                        and hp_val <= LOW_HP_BUNKER_MAX and hurt_src in MELEE_HURT_SOURCES
+                        and now - self._last_water_escape_at < 4.0
+                    )
                     exposed_to_lethal_melee = (
                         (
                             dimension == "the_nether"
                             or (dimension == "overworld" and uses_default_bunker and not has_shield and not already_blocking)
                         )
-                        and 0 < hp_val <= 4.0 and not inside_shaft
+                        and 0 < hp_val and (hp_val <= 4.0 or recent_shore_pressure) and not inside_shaft
                         and (hurt_src in MELEE_HURT_SOURCES or now - self._last_melee_hurt_at < 4.0)
                         and (
                             (nh_name in PRE_HURT_MELEE_MOBS and 0 <= nh_dist <= 3.5 and not nearest.get("blocked_by_wall"))
