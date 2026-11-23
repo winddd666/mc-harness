@@ -319,3 +319,72 @@ def test_nether_boundary_refaces_a_zombified_piglin_after_melee_and_retreat(monk
     if scene == "pursuit":
         assert post_retreat_postures == [{"shield": True, "sneak": False, "jump": False}]
 
+
+@pytest.mark.parametrize("entry", ["short_step", "stalled"])
+@pytest.mark.parametrize("terrain", ["supported", "unsupported", "second_enemy"])
+def test_guardian_uses_logs_for_cover_when_melee_retreat_cannot_clear_pursuer(monkeypatch, entry, terrain):
+    import time
+
+    landing = [545499.5, 69, 545577.5]
+    target = {"id": 2958105, "name": "zombie", "dist": 2.2, "pos": [545501.7, 69, 545577.5]}
+    status = {
+        "pos": landing, "dimension": "overworld", "last_death": {"t": 1}, "health": 11.1667, "food": 20,
+        "on_ground": True, "ready": True, "alive": True, "is_day": False, "nearest_hostile": target,
+    }
+    blocks = {}
+    placements = []
+    seq = 1
+
+    class RidgeBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "inventory":
+                return {"items": [{"name": "acacia_log", "count": 4}]}
+            if action == "events":
+                hit = {"seq": seq, "type": "hurt", "source": "mob_attack", "source_entity": target}
+                return {"events": [hit] if kwargs["params"]["since"] < seq else []}
+            if action == "get_entities":
+                second = {"id": 2958027, "name": "skeleton", "dist": 4.0, "pos": [545499.5, 69, 545581.5]}
+                return {"entities": [target, second] if terrain == "second_enemy" else [target]}
+            if action == "get_block":
+                x, y, z = body["pos"]
+                supported = terrain != "unsupported" or (x, z) == (545499, 545577)
+                return {"name": blocks.get((x, y, z), "stone" if y == 68 and supported else "air")}
+            if action == "place":
+                cell = tuple(body["pos"])
+                placements.append(cell)
+                blocks[cell] = body["item"]
+            assert action not in {"attack", "dig", "move_to"} and not (action == "control" and body.get("forward"))
+            return {"ok": True}
+
+    def flee(*_args, **_kwargs):
+        if entry == "stalled":
+            return {"ok": False, "mode": "flee", "reason": "no_safe_retreat", "moved_dist": 0.0, "pos_after": landing}
+        status.update(health=8.1667, pos=[545500.2, 69, 545577.5])
+        status["nearest_hostile"] = {**target, "pos": [545502.5, 69, 545577.5], "dist": 2.3}
+        return {"ok": True, "mode": "flee", "moved_dist": 2.84, "pos_after": status["pos"]}
+
+    def step(*_args, **_kwargs):
+        status.update(pos=landing, nearest_hostile=target)
+        return {"ok": False, "reason": "melee_clearance_unconfirmed", "target_in_melee_range": True, "pos_after": landing}
+
+    guard = GenerationGuard(RidgeBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard, "_defend_or_flee", flee)
+    monkeypatch.setattr(guard.combat_env, "step_away_from_melee", step)
+    first = guard.poll()
+    cover, = [action for action in first["actions"] if action["action"] == "place_melee_cover"]
+    assert cover["ok"] is (terrain == "supported")
+    expected = [(545500, 69, 545577), (545500, 70, 545577)] if terrain == "supported" else []
+    assert placements == expected
+    assert all(name == "acacia_log" for name in blocks.values())
+
+    seq = 2
+    guard.last_poll = float("-inf")
+    guard.last_reaction = time.monotonic() - 3.1
+    status["health"] -= 1.0
+    second = guard.poll()
+    assert any(action["action"] == "combat_or_flee" for action in second["actions"])
+    assert all(action["action"] != "place_melee_cover" for action in second["actions"])
+    assert placements == expected
+

@@ -932,7 +932,7 @@ class _RetreatGuardMixin:
     def _place_arrow_cover(
         self, landing: dict[str, Any], counts: dict[str, int], attacker_id: int | None,
     ) -> dict[str, Any]:
-        deadline = time.monotonic() + self.ARROW_COVER_PLACEMENT_BUDGET_S
+        deadline = time.monotonic() + self.COVER_PLACEMENT_BUDGET_S
         bot = _GuardSession(self.raw_bot, self.bot.checkpoint, deadline=deadline)
 
         def live_shooter(pos: Sequence[float], expected_id: int | None) -> tuple[int, Sequence[float]] | None:
@@ -978,6 +978,33 @@ class _RetreatGuardMixin:
             self._stop_after_recovery_timeout()
             return {"ok": False, "reason": "time_budget"}
 
+
+    def _try_stalled_melee_cover(
+        self, before: dict[str, Any], pos: Sequence[float] | None, expected_id: int, counts: dict[str, int],
+    ) -> dict[str, Any] | None:
+        controller = self.combat_slot.controller
+        if not isinstance(controller, SubcorticalInstinctController) or not pos or self.combat_env.arrow_cover_material(counts) is None:
+            return None
+        current = self.combat_env._safe_status(timeout_s=0.25)
+        if not self.combat_env._on_same_footing({**before, "pos": pos}, current):
+            return None
+        name, distance, target_id, _ = self._extract_hostile_info(current)
+        if target_id != expected_id or name not in {"zombie", "zombie_villager", "husk"} or not 1.8 <= distance <= 3.5:
+            return None
+        key, now = (*self._bunker_site(current), target_id), time.monotonic()
+        previous = self._last_stalled_melee_cover
+        if previous and previous[0] == key and now - previous[1] < 4.0:
+            return None
+        self._last_stalled_melee_cover = (key, now)
+
+        def place() -> dict[str, Any]:
+            try:
+                with self.bot.limit_until(time.monotonic() + self.COVER_PLACEMENT_BUDGET_S):
+                    return controller._place_melee_cover(self.combat_env, current, expected_id, counts)
+            except _RecoveryBudgetExceeded:
+                self._stop_after_recovery_timeout()
+                return {"ok": False, "reason": "time_budget"}
+        return self._action("place_melee_cover", place)
 
     def _verify_combat_step(self, body: dict[str, Any]) -> dict[str, Any]:
         probe_bot = _GuardSession(self.raw_bot, self.bot.checkpoint, deadline=time.monotonic() + 0.6)

@@ -146,7 +146,7 @@ class GenerationGuard(
     COMBAT_COVER_BUDGET_S = 3.5
 
 
-    ARROW_COVER_PLACEMENT_BUDGET_S = 2.1
+    COVER_PLACEMENT_BUDGET_S = 2.1
 
 
     INTERRUPTED_BUNKER_RETRY_S = 4.0
@@ -273,6 +273,7 @@ class GenerationGuard(
         self._last_burn_hurt_at = float("-inf")
         self._last_dig_cover_fail_at: float = float("-inf")
         self._blocked_bunker: tuple[tuple[Any, ...], list[int], str] | None = None
+        self._last_stalled_melee_cover: tuple[tuple[Any, ...], float] | None = None
         self._last_interrupted_bunker: tuple[tuple[Any, ...], float] | None = None
         self._blocked_flee_site: tuple[tuple[float, ...], tuple[Any, Any], float] | None = None
         self._last_dig_cover_block: tuple[int, int, int] | None = None

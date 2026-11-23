@@ -623,7 +623,7 @@ class _PollLoopMixin:
                     and isinstance(sc_res, dict) and self._only_stalled_ranged_retreat(sc_res)
                     and self.combat_env._on_same_footing(status, st_after_sc)
                     and self.combat_env.arrow_cover_material(counts) is not None
-                    and time.monotonic() - now < SUBCORTICAL_COMBAT_BUDGET_S - self.ARROW_COVER_PLACEMENT_BUDGET_S
+                    and time.monotonic() - now < SUBCORTICAL_COMBAT_BUDGET_S - self.COVER_PLACEMENT_BUDGET_S
                 ):
                     cover = self._action("place_arrow_cover", lambda: self._place_arrow_cover(st_after_sc, counts, shooter_id))
                     actions.append(cover)
@@ -1405,6 +1405,17 @@ class _PollLoopMixin:
                         ))
                     nether_melee_retreat = dimension == "the_nether" and melee_retreat
                     recent_ranged_hurt = now - self._last_ranged_hurt_at < 8.0
+                    stalled_cover = (
+                        dimension == "overworld" and melee_retreat and hurt_src == "mob_attack"
+                        and not (has_shield or has_melee_weapon or recent_ranged_hurt or cf_result.get("respawned"))
+                    )
+                    if (
+                        stalled_cover and nh_id is not None and cf_result.get("reason") == "no_safe_retreat"
+                        and cf_result.get("moved_dist") == 0.0
+                    ):
+                        cover = self._try_stalled_melee_cover(status, cf_result.get("pos_after"), nh_id, counts)
+                        if cover is not None:
+                            actions.append(cover)
                     mixed_surface_retreat = (
                         dimension == "overworld" and melee_retreat and 0.0 < hp_val <= 4.0
                         and recent_ranged_hurt
@@ -1562,6 +1573,10 @@ class _PollLoopMixin:
                                             followup = self._disengage_landed_pursuer(landing, step_result["pos_after"], target_id)
                                             if followup is not None:
                                                 actions.append(followup)
+                                            elif stalled_cover:
+                                                cover = self._try_stalled_melee_cover(landing, step_result["pos_after"], target_id, counts)
+                                                if cover is not None:
+                                                    actions.append(cover)
 
                 if blaze_burn_only and held_cover is None and cf and not cf.get("ok"):
                     retreat = cf.get("result") or {}
