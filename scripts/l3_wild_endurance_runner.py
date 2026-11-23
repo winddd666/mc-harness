@@ -2948,6 +2948,22 @@ def _install_bare_diamond_guard(toolset: Any) -> None:
     )
     run_agent = actor.run_mc_agent
 
+    def read_observation(path: str, *, method: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        timeout_s, imminent = toolset._clamp_tool_budget(2.0, max_s=2.0, min_s=0.0)
+        if imminent:
+            return None
+        try:
+            result = toolset.bot.call(path, body, method=method, timeout_s=timeout_s, allow_reauth=False)
+        except Exception:
+            return None
+        return result if isinstance(result, dict) and result.get("ready") is not False else None
+
+    def replan(code: str, message: str, **details: Any) -> str:
+        return json.dumps({
+            "ok": False, "requires_replan": True, "gained": {}, "stop_reason": code,
+            "error": {"code": code, "message": message}, **details,
+        }, ensure_ascii=False)
+
     def run_with_diamond_guard(*args: Any, **kwargs: Any) -> dict:
         if kwargs.get("toolset") is not toolset or kwargs.get("target_advancement") != SHINY_GEAR:
             return run_agent(*args, **kwargs)
@@ -2964,37 +2980,32 @@ def _install_bare_diamond_guard(toolset: Any) -> None:
                 not boots_verified and str(action or "").strip().lower() == "explore"
                 and ore in {"diamond", "diamond_ore", "deepslate_diamond_ore"}
             ):
+                inventory = read_observation("inventory", method="GET")
                 try:
-                    inventory = toolset.bot.inventory()
-                    counts = (
-                        total_owned_counts(inventory)
-                        if isinstance(inventory.get("items"), list) and inventory.get("ready") is not False
-                        else None
-                    )
-                except Exception:
+                    counts = total_owned_counts(inventory) if inventory and isinstance(inventory.get("items"), list) else None
+                except (TypeError, ValueError, OverflowError):
                     counts = None
-                if counts is not None:
-                    deficit = 4 - counts.get("diamond", 0)
-                    has_boots = counts.get("diamond_boots", 0) > 0
-                    if deficit > 0 and not has_boots:
-                        goal_count = max(1, min(int(goal_count), deficit))
-                    else:
-                        try:
-                            progress = toolset.bot.advancements(status="completed")
-                            boots_verified = any(
-                                isinstance(row, dict) and row.get("status") == "completed"
-                                and row.get("id") in {SHINY_GEAR, "story/shiny_gear"}
-                                for row in progress.get("advancements") or ()
-                            )
-                        except Exception:
-                            boots_verified = False
-                        if not boots_verified:
-                            return json.dumps({
-                                "ok": False, "requires_replan": True, "gained": {},
-                                "stop_reason": "shiny_gear_boots_pending",
-                                "diamond_count": counts.get("diamond", 0), "boots_owned": has_boots,
-                                "error": {"code": "shiny_gear_boots_pending", "message": boots_first},
-                            }, ensure_ascii=False)
+                if counts is None:
+                    return replan(
+                        "shiny_gear_inventory_unavailable",
+                        "未能确认当前钻石数量。先复查背包，再决定补矿或穿靴；需要脱险时沿已确认通道撤离。",
+                    )
+                diamonds = counts.get("diamond", 0)
+                has_boots = counts.get("diamond_boots", 0) > 0
+                if diamonds < 4 and not has_boots:
+                    goal_count = max(1, min(int(goal_count), 4 - diamonds))
+                else:
+                    progress = read_observation(
+                        "advancements", method="POST", body={"status": "completed", "include_recipes": False},
+                    )
+                    completed = (progress or {}).get("advancements")
+                    boots_verified = isinstance(completed, list) and any(
+                        isinstance(row, dict) and row.get("status") == "completed"
+                        and row.get("id") in (SHINY_GEAR, "story/shiny_gear")
+                        for row in completed
+                    )
+                    if not boots_verified:
+                        return replan("shiny_gear_boots_pending", boots_first, diamond_count=diamonds, boots_owned=has_boots)
             return mine_dfs(target=target, goal_count=goal_count, target_y=target_y, action=action, max_duration_s=max_duration_s)
 
         toolset.mc_skill_mine_dfs = guarded_diamond_dfs
