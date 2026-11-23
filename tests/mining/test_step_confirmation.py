@@ -100,3 +100,51 @@ def test_descent_checks_current_footing_after_excavation(monkeypatch, stance, ex
     assert tip.anchor == confirmed
     assert tip.edge_from_parent.waypoints == [start, confirmed]
     assert next_step not in engine.known_corridor_positions
+
+
+@pytest.mark.parametrize("status_update, expected", [
+    ({}, "dug"),
+    ({"in_water": True}, "unsafe_stance"),
+    ({"submerged": True}, "unsafe_stance"),
+    ({"on_ground": False}, "unsafe_stance"),
+    ({"health": 19.0}, "hurt"),
+    ({"ready": False}, "not_ready"),
+])
+def test_failed_corridor_dig_retries_only_from_safe_footing(monkeypatch, status_update, expected):
+    start, cell = (0, 16, 0), (1, 16, 0)
+    world = _MockMineWorld(start_pos=(0.5, 16.0, 0.5), surface_y=64)
+    world.blocks[start] = world.blocks[(0, 17, 0)] = "air"
+    actions = []
+    status_reads = 0
+
+    def handler(request):
+        nonlocal status_reads
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "status":
+            status_reads += 1
+        if endpoint in {"dig", "equip", "move_to", "place"}:
+            actions.append(endpoint)
+            if actions == ["dig"]:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "dig_unconfirmed"}})
+        response = world.handler(request)
+        if endpoint == "status" and actions:
+            body = response.json()
+            body["result"].update(status_update)
+            return httpx.Response(200, json=body)
+        return response
+
+    with BotSession("tok", bot_username="InterruptedCorridorDig", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+
+        def dig_corridor(**kwargs):
+            engine.bot.status()
+            ok, reason, _, _ = engine._dig_cell_safely(cell, collect_rock=False, parent_node_id=0, cache={})
+            return {"ok": ok, "stop_reason": reason or "dug"}
+
+        monkeypatch.setattr(engine, "_run", dig_corridor)
+        result = engine.run(target="iron", max_duration_s=10)
+
+    assert result["stop_reason"] == expected
+    assert actions == (["dig", "dig"] if expected == "dug" else ["dig"])
+    assert status_reads == 2
+    assert world.block_at(cell) == ("air" if expected == "dug" else "stone")

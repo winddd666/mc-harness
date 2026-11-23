@@ -564,9 +564,9 @@ class _NavigationMixin:
                         retried_tool = True
                         if pickaxe is not None:
                             pickaxe.remaining = 0
-                        st = self.bot.status()
-                        if st.get("alive") is False:
-                            return False, "not_ready", mined_ore, deferred_added
+                        scoped = self._budget_session
+                        health = scoped.last_status.get("health") if scoped is not None else None
+                        self._require_excavated_step_stance(float(health) if isinstance(health, (int, float)) else 0.0)
                         cache.pop(dpos, None)
                         live_blk = self._get_block_name(dpos, cache)
                         if live_blk in PASSABLE_BLOCKS:
