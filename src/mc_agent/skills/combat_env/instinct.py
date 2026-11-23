@@ -858,7 +858,7 @@ class SubcorticalInstinctController:
             if snap["enclosure"] == "carved_shaft" and env._pick_filler_block(counts) is not None:
                 seal = env.fortify(st, lambda: env.build_tactical(
                     "full_seal", threat_pos=c_pos,
-                    **({"creeper_seal_life": (st.get("dimension"), st.get("last_death"))}
+                    **({"seal_life": (st.get("dimension"), st.get("last_death"))}
                        if not has_shield and c_pos is not None else {}),
                 ))
                 sealed_ok = bool(seal.get("ok"))
@@ -1208,7 +1208,7 @@ class SubcorticalInstinctController:
                 )
                 actions.append({"action": "flee", "entity_id": pursuer_id, "moved": retreat.get("moved_dist"), **retreat})
             elif enclosure == "carved_shaft" and env._pick_filler_block(counts) is not None:
-                seal = env.fortify(st, lambda: env.build_tactical("full_seal", threat_pos=mob_pos))
+                seal = env.fortify(st, lambda: env.build_tactical("full_seal", threat_pos=mob_pos, seal_life=(st.get("dimension"), st.get("last_death"))))
                 actions.append(self._seal_action(seal))
                 mode = "sealed_shaft" if seal.get("ok") else "flee"
                 if not seal.get("ok"):

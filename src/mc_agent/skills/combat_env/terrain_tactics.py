@@ -858,7 +858,7 @@ class _TerrainTacticsMixin:
         direction: str | None = None,
         height: int = 2,
         threat_pos: Sequence[float] | None = None,
-        creeper_seal_life: tuple[Any, Any] | None = None,
+        seal_life: tuple[Any, Any] | None = None,
     ) -> dict[str, Any]:
         """Execute tactical block micro-fortifications (`pillar`, `half_seal`, `full_seal`, `cover_pocket`, `place_water_feet`)."""
         norm_mode = str(mode or "").strip().lower()
@@ -868,9 +868,9 @@ class _TerrainTacticsMixin:
             norm_mode = "full_seal"
 
         st = self.bot.status()
-        if creeper_seal_life is not None and (
+        if seal_life is not None and (
             st.get("ready") is False or st.get("alive") is False or not st.get("pos")
-            or (st.get("dimension"), st.get("last_death")) != creeper_seal_life
+            or (st.get("dimension"), st.get("last_death")) != seal_life
         ):
             raise _CombatFortificationInterrupted(st, life_unavailable=True)
         pos0 = st.get("pos") or [0.0, 64.0, 0.0]
@@ -965,7 +965,7 @@ class _TerrainTacticsMixin:
             tx, tz = bx + dx, bz + dz
             cells = [[tx, by + 1, tz]] if norm_mode == "half_seal" else [[tx, by, tz], [tx, by + 1, tz]]
             repositioned = False
-            if creeper_seal_life is not None and (tx, tz) in _hitbox_columns(pos0[0], pos0[2]):
+            if seal_life is not None and (tx, tz) in _hitbox_columns(pos0[0], pos0[2]):
                 shifted = self._clear_shaft_seal_overlap(st, (dx, dz), (tx, tz))
                 if shifted is None:
                     return {
@@ -983,7 +983,7 @@ class _TerrainTacticsMixin:
                             current = self._safe_status(timeout_s=0.25)
                             if not current or current.get("ready") is False or current.get("alive") is False or (
                                 current.get("dimension"), current.get("last_death"),
-                            ) != creeper_seal_life:
+                            ) != seal_life:
                                 raise _CombatFortificationInterrupted(current, life_unavailable=True)
                             if not self._on_same_footing(st, current) or (tx, tz) in _hitbox_columns(
                                 current["pos"][0], current["pos"][2],

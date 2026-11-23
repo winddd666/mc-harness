@@ -1,6 +1,78 @@
 from tests.guardian._common import *  # noqa: F401,F403
 
 
+@pytest.mark.parametrize("scene", ["overlap", "centered", "unsupported", "still_overlapping", "respawned", "respawned_after_place"])
+def test_w28_shaft_seal_verifies_own_hitbox_against_a_skeleton(monkeypatch, scene):
+    from mc_agent.skills.combat_env import CombatControllerSlot, CombatEnv, yaw_to_unit_xz
+
+    wall = [[583750, 75, 651250], [583750, 76, 651250]]
+    shooter = {"id": 3038385, "name": "skeleton", "dist": 7.5, "pos": [583750.5, 75, 651243.5]}
+    status = {
+        "pos": [583750.5, 75, 651251.5 if scene == "centered" else 651251.05],
+        "dimension": "overworld", "last_death": {"t": 1}, "health": 18, "food": 20,
+        "ready": True, "alive": True, "on_ground": True, "nearest_hostile": shooter,
+    }
+    commands = []
+    placed = set()
+
+    class TunnelBot:
+        def status(self):
+            return dict(status)
+
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return self.status()
+            if action == "inventory":
+                return {"items": [{"name": "cobblestone", "count": 24}]}
+            if action == "get_entities":
+                return {"entities": [shooter]}
+            if action == "get_block":
+                cell = tuple(body["pos"])
+                return {"name": "cobblestone" if cell in placed else "stone" if cell[1] == 74 and scene != "unsupported" else "air"}
+            if action == "control" and body.get("forward"):
+                commands.append("step")
+                assert yaw_to_unit_xz(body["yaw"]) == pytest.approx((0, 1))
+                if scene != "still_overlapping":
+                    status["pos"] = [583750.5, 75, 651251.5]
+                if scene == "respawned":
+                    status["last_death"] = {"t": 2}
+            if action == "place":
+                cell = body["pos"]
+                commands.append(cell)
+                if status["pos"][2] - 0.3 < cell[2] + 1:
+                    raise ApiError("blocked_by_self", "the bot overlaps the placement")
+                placed.add(tuple(cell))
+                if scene == "respawned_after_place":
+                    status["last_death"] = {"t": 2}
+            return {"ok": True}
+
+    env = CombatEnv(TunnelBot())
+    monkeypatch.setattr(env, "arena_snapshot", lambda _: {"enclosure": "carved_shaft"})
+
+    def retreat(*_args, **_kwargs):
+        commands.append("retreat")
+        return {"ok": False, "mode": "flee", "moved_dist": 0.0, "reason": "no_safe_retreat"}
+
+    monkeypatch.setattr(env, "flee", retreat)
+    outcome = CombatControllerSlot().handle(env, {
+        "source": "pre_hurt_ranged", "primary_type": "skeleton", "primary_entity_id": shooter["id"],
+        "primary_pos": shooter["pos"], "distance": shooter["dist"],
+    })
+
+    expected = {
+        "overlap": ["step", *wall], "centered": wall, "unsupported": ["retreat"],
+        "still_overlapping": ["step", "retreat"], "respawned": ["step"], "respawned_after_place": ["step", wall[0]],
+    }
+    assert commands == expected[scene]
+    if scene.startswith("respawned"):
+        assert outcome["mode"] == "life_unavailable"
+    elif scene in {"overlap", "centered"}:
+        assert outcome["mode"] == "sealed_shaft"
+        assert outcome["actions"][0]["placed"] == 2
+    else:
+        assert outcome["actions"][0]["reason"] == "seal_hitbox_overlap"
+
+
 @pytest.mark.parametrize("landing", [
     "same_melee", "new_shooter", "airborne", "busy", "respawned", "occluded", "incomplete", "status_failed", "status_timeout",
 ])
