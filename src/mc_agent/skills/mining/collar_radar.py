@@ -1039,25 +1039,13 @@ class _CollarRadarMixin:
             if (error := stance_error(stance)) is not None:
                 return False, error
             start = _floor_pos(stance["pos"])
-            dx, dy, dz = (end - begin for begin, end in zip(start, destination))
-            if dy or dx * dz or not 2 <= abs(dx) + abs(dz) <= 4:
-                return False, None
-            if bypass is not None and bypass not in _interpolate_cells(start, destination)[1:-1]:
-                return False, None
-
-            for side in (1, -1):
-                ox, oz = (0, side) if dx else (side, 0)
-                side_start = (start[0] + ox, start[1], start[2] + oz)
-                side_end = (destination[0] + ox, destination[1], destination[2] + oz)
-                corners = [start, side_start, side_end, destination]
-                if all(self._level_walk_is_clear(a, b) for a, b in zip(corners, corners[1:])):
-                    break
-            else:
-                return False, None
+            route = self._plan_level_detour(start, destination, bypass=bypass, deadline=deadline)
         except ApiError:
             return False, None
+        if not route:
+            return False, None
 
-        for cell in [*_interpolate_cells(side_start, side_end), destination]:
+        for cell in route:
             try:
                 if not self._move_short_distance(cell, deadline=deadline):
                     return False, "movement_not_confirmed"

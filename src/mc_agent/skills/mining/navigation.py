@@ -1203,16 +1203,7 @@ class _NavigationMixin:
                 self.dug_during_return += repaired
                 if self._move_exact(wp, verify_runout=verify_runout):
                     continue
-            try:
-                feet = self._get_block_name((wp[0], wp[1], wp[2]))
-                head = self._get_block_name((wp[0], wp[1] + 1, wp[2]))
-            except ApiError:
-                feet, head = "?", "?"
-            return (
-                False,
-                f"backtrack_blocked@{wp[0]},{wp[1]},{wp[2]}"
-                f"(feet={feet},head={head},from={cur[0]},{cur[1]},{cur[2]})",
-            )
+            return False, self._describe_backtrack_obstruction(cur, wp)
         return True, None
 
 

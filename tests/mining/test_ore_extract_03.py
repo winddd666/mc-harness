@@ -2,6 +2,52 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("layout", ["dry", "compressed", "wet", "gap", "blocked_exit"])
+def test_return_collar_rejoins_just_past_a_furnace_without_dismantling_it(monkeypatch, layout) -> None:
+    x, y, z = 354885, 16, 367998
+    start, furnace, collar_pos = (x, y, z), (x, y, z + 1), (x, y, z + 5)
+    world = _MockMineWorld(start_pos=(x + 0.5, float(y), z + 0.5), surface_y=64)
+    for cx, cz in [(x, z + offset) for offset in range(6)] + [(x + 1, z + offset) for offset in range(3)]:
+        world.blocks[(cx, y, cz)] = world.blocks[(cx, y + 1, cz)] = "air"
+    world.blocks[furnace] = "furnace"
+    if layout == "wet":
+        world.blocks[(x + 1, y, z + 1)] = "water"
+    if layout == "gap":
+        world.blocks[(x + 1, y - 1, z + 1)] = "air"
+    if layout == "blocked_exit":
+        world.blocks[(x, y, z + 3)] = "bedrock"
+
+    def handler(request):
+        if request.url.path.endswith("/move_to"):
+            goal = json.loads(request.content)
+            if world.pos[0] == x + 0.5 and world.pos[2] < z + 1 and goal["x"] == x + 0.5 and goal["z"] >= z + 1:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="FurnaceDetour", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=collar_pos, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        shaft_route = [collar_pos, start] if layout in {"compressed", "blocked_exit"} else [collar_pos, furnace, start]
+        engine._create_node(
+            kind="spine", anchor=start, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("branch_leaf", "north", shaft_route), branches=[],
+        )
+        result = engine.run(action="return_collar", max_duration_s=20)
+
+    assert world.block_at(furnace) == "furnace"
+    assert not world.dig_log and not world.place_log and result["dug_during_return"] == 0
+    if layout in {"dry", "compressed"}:
+        assert result["stop_reason"] == "returned_to_collar" and result["collar_reached"] is True
+        assert world.pos == [x + 0.5, float(y), z + 5.5]
+        assert (x + 1, y, z + 1) in world.visited_blocks
+    else:
+        assert result["stop_reason"].startswith(f"backtrack_blocked@{x},{y},{z+1}(feet=furnace,")
+        assert world.pos == [x + 0.5, float(y), z + 0.5]
+        assert not world.visited_blocks
+
+
 @pytest.mark.parametrize("target_y", [-54, -26])
 def test_explore_after_fluid_abandonment_leaves_ascent_to_explicit_climb(monkeypatch, target_y) -> None:
     route = [(x, -26 - x, 0) for x in range(35)]

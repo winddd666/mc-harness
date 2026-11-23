@@ -326,6 +326,70 @@ class MiningDFSEngine(
             return route
         return [*connection[:-1], *route]
 
+    def _utility_on_level_route(
+        self, cells: list[tuple[int, int, int]],
+    ) -> tuple[int, int, int] | None:
+        cache: dict[tuple[int, int, int], str] = {}
+        for x, y, z in cells:
+            feet = self._get_block_name((x, y, z), cache)
+            head = self._get_block_name((x, y + 1, z), cache)
+            if feet in UTILITY_BLOCKS or head in UTILITY_BLOCKS:
+                return (x, y, z)
+            if feet not in PASSABLE_BLOCKS or head not in PASSABLE_BLOCKS or not self._is_solid_floor((x, y - 1, z), cache):
+                break
+        return None
+
+    def _describe_backtrack_obstruction(self, start: tuple[int, int, int], waypoint: tuple[int, int, int]) -> str:
+        dx, dy, dz = (end - begin for begin, end in zip(start, waypoint))
+        try:
+            if not dy and not dx * dz and 1 < abs(dx) + abs(dz) <= 6:
+                waypoint = self._utility_on_level_route(_interpolate_cells(start, waypoint)[1:]) or waypoint
+            x, y, z = waypoint
+            feet = self._get_block_name(waypoint)
+            head = self._get_block_name((x, y + 1, z))
+        except ApiError:
+            x, y, z = waypoint
+            feet, head = "?", "?"
+        return f"backtrack_blocked@{x},{y},{z}(feet={feet},head={head},from={start[0]},{start[1]},{start[2]})"
+
+    def _plan_level_detour(
+        self, start: tuple[int, int, int], destination: tuple[int, int, int],
+        *, bypass: tuple[int, int, int] | None, deadline: float,
+    ) -> list[tuple[int, int, int]]:
+        dx, dy, dz = (end - begin for begin, end in zip(start, destination))
+        length = abs(dx) + abs(dz)
+        if dy or dx * dz or not 2 <= length <= 6:
+            return []
+        direct = _interpolate_cells(start, destination)
+        if bypass is not None and bypass not in direct[1:-1]:
+            return []
+
+        def parallel_passage(rejoin: tuple[int, int, int]) -> list[tuple[int, int, int]]:
+            for side in (1, -1):
+                if deadline - time.monotonic() < 0.2:
+                    break
+                ox, oz = (0, side) if dx else (side, 0)
+                side_start = (start[0] + ox, start[1], start[2] + oz)
+                side_end = (rejoin[0] + ox, rejoin[1], rejoin[2] + oz)
+                corners = (start, side_start, side_end, rejoin)
+                if all(self._level_walk_is_clear(a, b) for a, b in zip(corners, corners[1:])):
+                    return [*_interpolate_cells(side_start, side_end), rejoin]
+            return []
+
+        if length <= 4 and (route := parallel_passage(destination)):
+            return route
+
+        # A recorded segment can span farther than the parallel opening at the
+        # furnace. Rejoin just after that block, then verify the rest in the old lane.
+        candidates = [cell for cell in direct[1:min(4, length)] if bypass is None or cell == bypass]
+        blocker = self._utility_on_level_route(candidates)
+        if blocker is not None:
+            for index in range(direct.index(blocker) + 1, min(4, length) + 1):
+                rejoin = direct[index]
+                if self._level_walk_is_clear(rejoin, destination) and (route := parallel_passage(rejoin)):
+                    return [*route, *direct[index + 1:]]
+        return []
+
     def _recover_collar_side_step(
         self, pos: tuple[int, int, int], blockers: dict[str, dict[str, Any]], *,
         geofence: Any, deadline: float, min_hp_ref: list[float],
