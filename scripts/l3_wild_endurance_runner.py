@@ -3817,6 +3817,12 @@ def _run_live(args: argparse.Namespace) -> int:
                     _recover_overworld()
                 except Exception as exc:
                     print(f"[{portal_guard.label}] {bot_name} dimension check at {kind} pending: {exc}", flush=True)
+            if kind == "curriculum.episode.finished" and scene.stage in COMBAT_DRILL_STAGES:
+                try:
+                    restock_scene(bot_name, scene, reason="combat_drill_episode_reset", clear_inventory=True, revoke_advancement="minecraft:adventure/kill_a_mob")
+                except Exception as exc:
+                    print(f"[Combat Drill Reset] {bot_name} failed: {exc}", flush=True)
+                return
             if kind != "curriculum.episode.started":
                 return
             try:
@@ -3834,9 +3840,7 @@ def _run_live(args: argparse.Namespace) -> int:
                     toolset, scene, dimension=st_cur.get("dimension"), pos=p_cur, supervisor=sup,
                     alternate_anchors=shared_anchors,
                 )
-                if scene.stage in COMBAT_DRILL_STAGES:
-                    restock_scene(bot_name, scene, reason="combat_drill_episode_reset", clear_inventory=True, revoke_advancement="minecraft:adventure/kill_a_mob")
-                elif wrong_dim or (scene.dim in dim_cur and dist > scene.drift_limit):
+                if wrong_dim or (scene.dim in dim_cur and dist > scene.drift_limit):
                     restock_scene(bot_name, scene, reason="episode_anchor_pullback")
                     print(
                         f"[Scene Pullback] {bot_name} dim={dim_cur} dist={dist:.0f}m -> reset to "
