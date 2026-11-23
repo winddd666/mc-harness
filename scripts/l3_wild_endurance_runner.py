@@ -441,12 +441,19 @@ def select_dry_isolated_wild_site(
         regions = ((0, 0), (30_000, -30_000), (-30_000, 30_000))
     offsets = ((0, 0), (160, 0), (-160, 0), (0, 160), (0, -160),
                (360, 0), (-360, 0), (0, 360), (0, -360))
+    searches = (("cardinal", offsets),)
+    if stable_bare_floor and not day1:
+        # Check the gaps between the four axes after the original search, still
+        # inside each slot's existing 360-block radius and isolation envelope.
+        searches += (("diagonal", ((240, 240), (240, -240), (-240, 240), (-240, -240))),)
     candidates = (
-        (region_idx, x + rx + dx, z + rz + dz)
-        for region_idx, (rx, rz) in enumerate(regions) for dx, dz in offsets
+        (search, region_idx, x + rx + dx, z + rz + dz)
+        for search, displacements in searches
+        for region_idx, (rx, rz) in enumerate(regions)
+        for dx, dz in displacements
     )
     rejected: Counter[str] = Counter()
-    for region_idx, cx, cz in candidates:
+    for search, region_idx, cx, cz in candidates:
         confirmed, st = _spread_overworld(bot, bot_name, cx, cz, 32)
         if st.get("in_water") or st.get("in_lava"):
             rejected["wet_landing"] += 1
@@ -503,7 +510,7 @@ def select_dry_isolated_wild_site(
             continue
         print(
             f"[Scene] {bot_name} dry site slot={start_idx} assigned=({x},{z}) picked=({cx},{cz}) "
-            f"region={region_idx} rejected={dict(rejected)}{wood_note}",
+            f"region={region_idx} rejected={dict(rejected)}{wood_note} search={search}",
             flush=True,
         )
         return (*pos, biome)
@@ -2178,6 +2185,12 @@ class SceneWatchdog(threading.Thread):
                 print(f"[Scene Watchdog] {self.bot_name} tick error: {exc!r}", flush=True)
 
 
+def _finite_scene_position(pos: Any) -> bool:
+    return isinstance(pos, (list, tuple)) and len(pos) >= 3 and all(
+        type(coord) in (float, int) and math.isfinite(coord) for coord in pos[:3]
+    )
+
+
 def _reassert_scene_geofence(
     toolset: Any,
     scene: SceneAnchor,
@@ -2185,6 +2198,7 @@ def _reassert_scene_geofence(
     dimension: str | None,
     pos: Any = None,
     supervisor: Any = None,
+    alternate_anchors: dict[str, tuple[float, float]] | None = None,
 ) -> bool:
     """Keep the home fence at the scene and repair stale fences after same-episode portals."""
     from mc_agent.kb import normalize_dimension
@@ -2202,13 +2216,17 @@ def _reassert_scene_geofence(
         elif (
             scene.dim == "overworld"
             and dim in {"the_nether", "the_end"}
-            and isinstance(pos, (list, tuple))
-            and len(pos) >= 3
+            and _finite_scene_position(pos)
         ):
             # Curriculum recenters between episodes. A bot can die and re-enter a portal
             # within one episode, leaving the home fence thousands of blocks away (r39 GuiTest).
             x, z = float(pos[0]), float(pos[2])
             limit = scene.drift_limit
+            if alternate_anchors is not None:
+                # Keep the first verified destination anchor through re-entry
+                # and through HUD updates that may have replaced the fence.
+                x, z = alternate_anchors.setdefault(dim, (x, z))
+                limit = 0.0
         else:
             return False
         drift = math.hypot(float(gf.center_x) - x, float(gf.center_z) - z)
@@ -2239,6 +2257,38 @@ def _reassert_scene_geofence(
             flush=True,
         )
     return updated
+
+
+def _repair_portal_action_fence(
+    toolset: Any,
+    scene: SceneAnchor,
+    action: str | None,
+    supervisor: Any,
+    alternate_anchors: dict[str, tuple[float, float]],
+) -> bool:
+    """Check the current dimension before a spatial action following a portal crossing."""
+    from mc_agent.harness.guardian import ReflexPreempted
+
+    if scene.dim != "overworld" or action not in {
+        "mc_move_to", "mc_skill_build_portal", "mc_skill_mine_dfs", "mc_skill_scout_surface",
+        "mc_skill_staircase", "mc_skill_tunnel",
+    }:
+        return False
+    timeout_s, imminent = toolset._clamp_tool_budget(1.0, max_s=1.0, min_s=0.0)
+    if imminent:
+        return False
+    try:
+        status = toolset.bot.call("status", method="GET", timeout_s=timeout_s, allow_reauth=False)
+    except (Exception, ReflexPreempted):
+        return False
+    if not isinstance(status, dict) or status.get("ready") is not True or status.get("alive") is not True:
+        return False
+    pos = status.get("pos")
+    if not _finite_scene_position(pos):
+        return False
+    return _reassert_scene_geofence(
+        toolset, scene, dimension=status.get("dimension"), pos=pos, supervisor=supervisor, alternate_anchors=alternate_anchors,
+    )
 
 
 def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts: int = 2) -> bool:
@@ -3705,6 +3755,7 @@ def _run_live(args: argparse.Namespace) -> int:
         scene_state: dict[str, Any] = {"sup": None}
         portal_calls: set[str] = set()
         portal_crossing: dict[str, Any] | None = None
+        portal_fence_anchors: dict[str, tuple[float, float]] = {}
         portal_guard = (
             OverworldProgressGuard(bot, bot_name, scene)
             if args.day1 or args.stage in {DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE}
@@ -3750,13 +3801,20 @@ def _run_live(args: argparse.Namespace) -> int:
             call_id = ev.get("call_id")
             if kind == "tool.started":
                 function = ev.get("function") or {}
-                if call_id and function.get("name") == "mc_skill_build_portal":
+                tool_name = function.get("name")
+                if call_id and tool_name == "mc_skill_build_portal":
                     portal_calls.add(call_id)
+                if portal_crossing is not None and portal_guard is None:
+                    _repair_portal_action_fence(toolset, scene, tool_name, scene_state["sup"], portal_fence_anchors)
             elif kind == "tool.completed" and call_id in portal_calls:
                 portal_calls.remove(call_id)
                 receipt = portal_crossing_receipt(ev.get("result"))
-                if receipt and (portal_crossing is None or portal_crossing["reused_existing_portal"]):
-                    portal_crossing = receipt
+                if receipt:
+                    arrival = receipt.get("entry_pos")
+                    if _finite_scene_position(arrival):
+                        portal_fence_anchors.setdefault("the_nether", (float(arrival[0]), float(arrival[2])))
+                    if portal_crossing is None or portal_crossing["reused_existing_portal"]:
+                        portal_crossing = receipt
             if portal_guard is not None and kind in (
                 "curriculum.pre_ensure.started", "curriculum.pre_ensure.completed", "run.started", "run.finished",
             ):
@@ -3770,6 +3828,9 @@ def _run_live(args: argparse.Namespace) -> int:
                 return
             try:
                 st_cur = bot.status()
+                shared_anchors = portal_fence_anchors if portal_crossing and portal_guard is None else None
+                if shared_anchors is not None and (st_cur.get("ready") is not True or st_cur.get("alive") is not True):
+                    return
                 dim_cur = str(st_cur.get("dimension") or "overworld").lower()
                 p_cur = st_cur.get("pos")
                 if not isinstance(p_cur, (list, tuple)) or len(p_cur) < 3:
@@ -3778,6 +3839,7 @@ def _run_live(args: argparse.Namespace) -> int:
                 dist = math.hypot(float(p_cur[0]) - sx, float(p_cur[2]) - sz)
                 _reassert_scene_geofence(
                     toolset, scene, dimension=st_cur.get("dimension"), pos=p_cur, supervisor=sup,
+                    alternate_anchors=shared_anchors,
                 )
                 if wrong_dim or (scene.dim in dim_cur and dist > scene.drift_limit):
                     restock_scene(bot_name, scene, reason="episode_anchor_pullback")
@@ -3791,7 +3853,10 @@ def _run_live(args: argparse.Namespace) -> int:
 
         def _repair_fence(dimension: str | None, pos: Any) -> None:
             if not _recover_overworld(dimension):
-                _reassert_scene_geofence(toolset, scene, dimension=dimension, pos=pos, supervisor=scene_state["sup"])
+                _reassert_scene_geofence(
+                    toolset, scene, dimension=dimension, pos=pos, supervisor=scene_state["sup"],
+                    alternate_anchors=portal_fence_anchors if portal_crossing and portal_guard is None else None,
+                )
 
         watchdog = SceneWatchdog(
             bot, bot_name, scene, near_container=_near_known_container, fence_repair=_repair_fence,
