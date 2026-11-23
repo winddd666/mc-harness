@@ -21,8 +21,9 @@ class _TunnelDeadline(Exception):
 
 
 def dig_level_tunnel(bot, direction="north", steps=4, stop_on_ore=True, *, deadline=None):
-    # Lazy import avoids a library/tunnel import cycle.
-    from .library import BLOCK_MIN_PICKAXE_TIER, _best_pickaxe_in_inv, _inventory_counts, _positive_inv_delta
+    # The library and mining modules also use this primitive.
+    from .library import BLOCK_MIN_PICKAXE_TIER, _inventory_counts, _inventory_snapshot_and_counts, _positive_inv_delta
+    from .mining._base import _choose_pickaxe_for_tier, _extract_item_remaining_durability, _pickaxe_inventory_summary
 
     directions = {"north": (0, -1), "south": (0, 1), "east": (1, 0), "west": (-1, 0)}
     direction = str(direction).strip().lower()
@@ -40,8 +41,8 @@ def dig_level_tunnel(bot, direction="north", steps=4, stop_on_ore=True, *, deadl
         return {"ok": False, "requires_replan": True, "stop_reason": "time_slice",
                 "direction": direction, "steps_requested": steps, "steps_done": 0,
                 "dug": [], "gained": {}}
-    before = _inventory_counts(bot)
-    pick, tier = _best_pickaxe_in_inv(before)
+    initial_inventory, before = _inventory_snapshot_and_counts(bot)
+    unavailable_picks: set[str] = set()
     initial = bot.status()
     origin = initial.get("pos")
     last_death = (initial.get("last_death") or {}).get("t")
@@ -54,6 +55,64 @@ def dig_level_tunnel(bot, direction="north", steps=4, stop_on_ore=True, *, deadl
     def check_time():
         if time.monotonic() >= deadline:
             raise _TunnelDeadline
+
+    def available_picks(inv):
+        return [pick for pick in _pickaxe_inventory_summary(inv)[0] if pick["name"] not in unavailable_picks]
+
+    def held_pickaxe(inv):
+        held = inv.get("held")
+        if isinstance(held, dict):
+            held = held.get("name") if _extract_item_remaining_durability(held) > 0 else None
+        return held.removeprefix("minecraft:") if isinstance(held, str) else None
+
+    def strongest_pickaxe(picks):
+        return max(picks, key=lambda pick: pick["tier"], default=None)
+
+    def tier_blocker(pos, name, strongest):
+        required = BLOCK_MIN_PICKAXE_TIER.get(name, 1)
+        current = strongest["name"] if strongest else None
+        tier = strongest["tier"] if strongest else 0
+        return {
+            "pos": list(pos), "block": name, "relation": "insufficient_pickaxe_tier",
+            "required_tier": required, "current_pickaxe": current, "current_tier": tier,
+        }, f"前方 {name}@{list(pos)} 需要至少等级 {required} 的镐，当前最高为 {current or '无镐'}(等级 {tier})。"
+
+    def equip_for_block(name, inventory, status):
+        required = BLOCK_MIN_PICKAXE_TIER.get(name, 1)
+        while True:
+            picks = available_picks(inventory)
+            chosen = _choose_pickaxe_for_tier(picks, required, prefer_stone=name not in ORE)
+            if chosen is None:
+                return False, strongest_pickaxe(picks)
+            item = chosen["name"]
+            if held_pickaxe(inventory if "held" in inventory else status) == item:
+                return True, None
+            try:
+                check_time()
+                equipped = bot.call("equip", {"item": item, "slot": "hand"})
+            except ApiError as err:
+                if err.code != "missing_item":
+                    raise
+                unavailable_picks.add(item)
+                check_time()
+                inventory = bot.inventory()
+                continue
+            check_time()
+            if equipped.get("interrupted_by"):
+                raise ApiError(equipped["interrupted_by"], "换镐时已中断")
+            observed = equipped if equipped.get("held") is not None else bot.inventory()
+            if "held" not in observed and "held" in status:
+                check_time()
+                observed = bot.status()
+            check_time()
+            if held_pickaxe(observed) == item:
+                return True, None
+            # Older adapters with a single possible pickaxe can omit held metadata.
+            if all("held" not in reply for reply in (inventory, equipped, observed)) and all(
+                pick["name"] == item for pick in picks
+            ):
+                return True, None
+            raise ApiError("pickaxe_equip_unconfirmed", f"未确认主手已装备 {item}")
 
     def block(pos):
         check_time()
@@ -96,32 +155,11 @@ def dig_level_tunnel(bot, direction="north", steps=4, stop_on_ore=True, *, deadl
         status, failure = checkpoint()
         if failure:
             reason = failure
-        elif not pick:
+        elif not available_picks(initial_inventory):
             reason = "missing_pickaxe"
             hint = "背包内没有可用镐，请先合成镐后再水平开矿道。"
-        else:
-            held_now = str(initial.get("held") or "").removeprefix("minecraft:")
-            if held_now != pick:
-                tried_picks: set[str] = set()
-                while pick:
-                    try:
-                        check_time()
-                        bot.call("equip", {"item": pick, "slot": "hand"})
-                        break
-                    except ApiError as eq_err:
-                        if eq_err.code == "missing_item":
-                            tried_picks.add(pick)
-                            retry_inventory = {
-                                item: count for item, count in _inventory_counts(bot).items() if item not in tried_picks
-                            }
-                            pick, tier = _best_pickaxe_in_inv(retry_inventory)
-                            if not pick:
-                                reason = "missing_pickaxe"
-                                hint = "背包内没有可用镐，请先合成镐后再水平开矿道。"
-                                break
-                        else:
-                            raise
-        if reason == "completed" and pick:
+        if reason == "completed":
+            step_inventory = initial_inventory
             for _ in range(steps):
                 status, failure = checkpoint()
                 if failure:
@@ -172,22 +210,18 @@ def dig_level_tunnel(bot, direction="north", steps=4, stop_on_ore=True, *, deadl
                         f"自动矿道已停下；可据该方块类型改调 mc_dig({unsup_pos[0]}, {unsup_pos[1]}, {unsup_pos[2]}) 清理或换方向。"
                     )
                     break
+                if step_inventory is None:
+                    check_time()
+                    step_inventory = bot.inventory()
+                strongest = strongest_pickaxe(available_picks(step_inventory))
+                tier = strongest["tier"] if strongest else 0
                 tier_pos, tier_name = _first_match(
                     faces,
                     lambda n: n not in AIR and BLOCK_MIN_PICKAXE_TIER.get(n, 1) > tier,
                 )
                 if tier_pos is not None:
-                    req_t = BLOCK_MIN_PICKAXE_TIER.get(tier_name, 1)
                     reason = "insufficient_pickaxe_tier"
-                    blocker = {
-                        "pos": list(tier_pos),
-                        "block": tier_name,
-                        "relation": "insufficient_pickaxe_tier",
-                        "required_tier": req_t,
-                        "current_pickaxe": pick,
-                        "current_tier": tier,
-                    }
-                    hint = f"前方 {tier_name}@{list(tier_pos)} 需要至少等级 {req_t} 的镐，当前最高为 {pick or '无镐'}(等级 {tier})。"
+                    blocker, hint = tier_blocker(tier_pos, tier_name, strongest)
                     break
                 # Head first; stay on the original floor until both blocks
                 # are authoritatively air. Never follow a failed dig with move.
@@ -200,7 +234,18 @@ def dig_level_tunnel(bot, direction="north", steps=4, stop_on_ore=True, *, deadl
                     if name in AIR:
                         continue
                     check_time()
-                    bot.call("dig", {"pos": list(pos), "collect": False, "stop_on": ["hurt", "death"]})
+                    if step_inventory is None:
+                        step_inventory = bot.inventory()
+                    equipped, strongest = equip_for_block(name, step_inventory, status)
+                    if not equipped:
+                        reason = "insufficient_pickaxe_tier"
+                        blocker, hint = tier_blocker(pos, name, strongest)
+                        break
+                    check_time()
+                    dig_result = bot.call("dig", {"pos": list(pos), "collect": False, "stop_on": ["hurt", "death"]})
+                    step_inventory = None  # The tool may have broken or changed while digging.
+                    if dig_result.get("interrupted_by"):
+                        raise ApiError(dig_result["interrupted_by"], "挖掘时已中断")
                     rem = block(pos)
                     if rem not in AIR:
                         reason = "dig_not_confirmed"
@@ -237,6 +282,7 @@ def dig_level_tunnel(bot, direction="north", steps=4, stop_on_ore=True, *, deadl
                     hint = f"已挖开前格但未能走入 {[nx, y, nz]}（当前 {actual}），可能撞墙角/实体挡路。"
                     break
                 done += 1
+                step_inventory = None
     except _TunnelDeadline:
         reason = "time_slice"
     except ApiError as exc:

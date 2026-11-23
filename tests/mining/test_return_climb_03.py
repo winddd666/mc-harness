@@ -567,6 +567,79 @@ def test_climb_out_reports_position_when_hurt_at_the_target_height(monkeypatch) 
     assert "next_action" not in result
 
 
+@pytest.mark.parametrize(
+    "face, iron_durability, stone_durability, expected_digs, reason",
+    [
+        ("stone", 15, [88, 11], ["stone_pickaxe", "stone_pickaxe"], "surface_reached"),
+        ("diamond_ore", 15, [88, 11], ["stone_pickaxe", "iron_pickaxe"], "surface_reached"),
+        ("diamond_ore", 0, [88, 11], [], "climb_blocked"),
+        ("stone", 15, [], ["iron_pickaxe", "iron_pickaxe"], "surface_reached"),
+        ("stone", 15, [1, 88], ["stone_pickaxe", "stone_pickaxe"], "surface_reached"),
+        ("water", 15, [88, 11], [], "climb_blocked"),
+    ],
+)
+def test_climb_out_lateral_tunnel_preserves_iron_on_ordinary_rock(
+    monkeypatch, face, iron_durability, stone_durability, expected_digs, reason,
+) -> None:
+    inventory = []
+    if iron_durability:
+        inventory.append({"name": "iron_pickaxe", "count": 1, "slot": 9, "durability": [iron_durability, 250]})
+    inventory.extend(
+        {"name": "stone_pickaxe", "count": 1, "slot": slot, "durability": [remaining, 131]}
+        for slot, remaining in enumerate(stone_durability, start=10)
+    )
+    world = _MockMineWorld(
+        start_pos=(0.5, 23.0, -10.5), surface_y=64, inventory_items=inventory, track_durability=True,
+    )
+    world.offhand = {"name": "shield", "count": 1, "slot": 45}
+    world.blocks[(0, 23, -11)] = world.blocks[(0, 24, -11)] = "air"
+    world.blocks[(0, 23, -10)] = face
+    fence = VoidGeofence(center_x=0.5, center_z=0.5, radius=15, margin=5)
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="ClimbSideTool", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine.collar_ceiling_y = 41
+        result = engine.run(action="climb_out", max_duration_s=20, geofence=fence)
+        inventory_after = bot.inventory()
+
+    assert result["stop_reason"] == reason
+    assert [pick for _, _, pick in world.dig_log] == expected_digs
+    assert world.pos == [0.5, 23.0, -9.5 if expected_digs else -10.5]
+    assert inventory_after["offhand"]["name"] == "shield"
+    assert all(not equip.endswith(":off-hand") for equip in world.equip_log)
+    if not expected_digs:
+        assert not world.equip_log
+    remaining_iron = sum(item["durability"][0] for item in inventory_after["items"] if item["name"] == "iron_pickaxe")
+    remaining_stone = sum(item["durability"][0] for item in inventory_after["items"] if item["name"] == "stone_pickaxe")
+    assert remaining_iron == iron_durability - expected_digs.count("iron_pickaxe")
+    assert remaining_stone == sum(stone_durability) - expected_digs.count("stone_pickaxe")
+    assert world._count("diamond") == int(face == "diamond_ore" and bool(expected_digs))
+
+
+def test_level_tunnel_refuses_to_dig_if_equip_leaves_the_wrong_pickaxe_in_hand() -> None:
+    world = _MockMineWorld(
+        start_pos=(0.5, 20.0, 0.5),
+        surface_y=21,
+        inventory_items=[
+            {"name": "iron_pickaxe", "count": 1, "slot": 9},
+            {"name": "stone_pickaxe", "count": 1, "slot": 10},
+        ],
+    )
+
+    def handler(request):
+        if request.url.path.endswith("/equip"):
+            assert json.loads(request.content) == {"item": "stone_pickaxe", "slot": "hand"}
+            return httpx.Response(200, json={"ok": True, "result": {"held": world.held}})
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="UnconfirmedTunnelEquip", transport=httpx.MockTransport(handler)) as bot:
+        result = MacroSkills(bot).dig_level_tunnel("east", 1)
+
+    assert result["last_error"]["code"] == "pickaxe_equip_unconfirmed"
+    assert result["steps_done"] == 0
+    assert not world.dig_log and not world.visited_blocks
+
+
 def test_climb_remembers_all_blocked_primitives_at_the_same_cell(monkeypatch) -> None:
     world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=70)
     attempts: list[tuple[str, str]] = []

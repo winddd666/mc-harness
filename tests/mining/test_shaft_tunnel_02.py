@@ -340,36 +340,38 @@ def test_level_tunnel_stops_if_support_disappears_after_digging(floor) -> None:
 
 
 @pytest.mark.parametrize(
-    "reject_iron,face,expected_gain",
-    [(False, "gravel", {}), (True, "gravel", {}), (True, "iron_ore", {"raw_iron": 1})],
+    "reject_stone,face,expected_gain",
+    [(False, "stone", {}), (True, "stone", {}), (True, "iron_ore", {"raw_iron": 1})],
 )
-def test_level_tunnel_preserves_inventory_baseline_on_equip_retry(reject_iron, face, expected_gain) -> None:
+def test_level_tunnel_preserves_inventory_baseline_on_equip_retry(reject_stone, face, expected_gain) -> None:
     world = _MockMineWorld(
         start_pos=(0.5, 20.0, 0.5),
         surface_y=21,
         inventory_items=[
-            {"name": "stone_pickaxe", "count": 1, "slot": 9},
-            {"name": "iron_pickaxe", "count": 1, "slot": 10},
+            {"name": "iron_pickaxe", "count": 1, "slot": 9},
+            {"name": "stone_pickaxe", "count": 1, "slot": 10},
         ],
     )
     world.blocks[(1, 20, 0)] = face
     equip_attempts = []
 
+    # The snapshot briefly lists a stone pickaxe that the equip endpoint cannot use.
     def handler(request):
         if request.url.path.endswith("/equip"):
             item = json.loads(request.content)["item"]
             equip_attempts.append(item)
-            if item == "iron_pickaxe" and reject_iron:
+            if item == "stone_pickaxe" and reject_stone:
                 return httpx.Response(200, json={"ok": False, "error": {"code": "missing_item", "message": item}})
         return world.handler(request)
 
     with BotSession("tok", bot_username="TunnelEquipRetry", transport=httpx.MockTransport(handler)) as bot:
         result = MacroSkills(bot).dig_level_tunnel("east", 1, stop_on_ore=False)
 
-    assert equip_attempts == (["iron_pickaxe", "stone_pickaxe"] if reject_iron else ["iron_pickaxe"])
-    assert world.equip_log == (["stone_pickaxe"] if reject_iron else ["iron_pickaxe"])
-    assert result["stop_reason"] == ("completed" if expected_gain else "falling_material_adjacent")
-    assert len(result["dug"]) == len(world.dig_log) == int(bool(expected_gain))
+    assert equip_attempts == ["stone_pickaxe"]
+    assert world.equip_log == ([] if reject_stone else ["stone_pickaxe"])
+    assert result["stop_reason"] == "completed"
+    assert len(result["dug"]) == len(world.dig_log) == 1
+    assert world.dig_log[0][2] == ("iron_pickaxe" if reject_stone else "stone_pickaxe")
     assert result["inventory_after"]["iron_pickaxe"] == result["inventory_after"]["stone_pickaxe"] == 1
     assert result["gained"] == expected_gain
 
