@@ -77,3 +77,61 @@ def test_mining_pickup_cooldown_rechecks_changed_routes(monkeypatch, followup):
         assert len(moves) == prior_moves and pickup["attempts"] == []
         assert not pickup["gained"]
         assert pickup["skipped"][0]["reason"] == ("unsafe_route" if followup == "same_gap" else "retry_cooldown")
+
+
+@pytest.mark.parametrize("depth", [2, 3])
+@pytest.mark.parametrize("supported", [False, True])
+def test_low_wood_pickup_requires_a_locally_supported_approach(monkeypatch, depth, supported):
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    upper = [424777.5, 78, 365283.5]
+    drop = [424777.9, 76, 365283.7] if depth == 2 else [424778.1, 75, 365283.9]
+    landing = [424776.5, drop[1], 365283.5]
+    actual_pos = upper
+    collected = False
+    moves = []
+
+    def handler(request):
+        nonlocal actual_pos, collected
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "status":
+            result = {"pos": actual_pos, "dimension": "overworld", "alive": True, "on_ground": True}
+        elif route == "inventory":
+            result = {"items": [{"name": "dark_oak_log", "count": 1}] if collected else []}
+        elif route == "get_entities":
+            result = {"entities": [] if collected else [{"id": 3133607, "item": "dark_oak_logx1", "pos": drop}]}
+        elif route == "get_block":
+            x, y, z = body["pos"]
+            floor = y == drop[1] - 1 and (supported or (x, z) == (424776, 365283))
+            result = {"name": "dirt" if floor else "air"}
+        elif route == "move_to":
+            assert supported and actual_pos == landing
+            actual_pos = [body[axis] for axis in ("x", "y", "z")]
+            moves.append(actual_pos)
+            collected = True
+            result = {"pos": actual_pos}
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot)
+        upper_result = json.loads(tools.mc_skill_collect_drops(radius=6, item_types=["dark_oak_log", "oak_log"]))
+        assert not moves and not upper_result["gained"]
+        assert upper_result["pos_after"] == upper
+        assert upper_result["skipped"][0]["reason"] == "height_difference"
+        assert upper_result["skipped"][0]["height_difference"] == -depth
+
+        actual_pos = landing  # A separate, already confirmed dry stair approach.
+        lower_result = json.loads(tools.mc_skill_collect_drops(radius=6, item_types=["dark_oak_log", "oak_log"]))
+        bag = json.loads(tools.mc_inventory())["result"]["items"]
+
+    if supported:
+        assert moves == [drop]
+        assert lower_result["ok"] and lower_result["gained"] == {"dark_oak_log": 1}
+        assert bag == [{"name": "dark_oak_log", "count": 1}]
+    else:
+        assert not moves and not bag
+        assert lower_result["attempted_pickups"] == 0
+        assert lower_result["pos_after"] == landing
+        assert lower_result["skipped"][0]["reason"] == "unsafe_route"
