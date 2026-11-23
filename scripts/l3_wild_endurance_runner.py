@@ -441,12 +441,19 @@ def select_dry_isolated_wild_site(
         regions = ((0, 0), (30_000, -30_000), (-30_000, 30_000))
     offsets = ((0, 0), (160, 0), (-160, 0), (0, 160), (0, -160),
                (360, 0), (-360, 0), (0, 360), (0, -360))
+    searches = (("cardinal", offsets),)
+    if stable_bare_floor and not day1:
+        # Check the gaps between the four axes after the original search, still
+        # inside each slot's existing 360-block radius and isolation envelope.
+        searches += (("diagonal", ((240, 240), (240, -240), (-240, 240), (-240, -240))),)
     candidates = (
-        (region_idx, x + rx + dx, z + rz + dz)
-        for region_idx, (rx, rz) in enumerate(regions) for dx, dz in offsets
+        (search, region_idx, x + rx + dx, z + rz + dz)
+        for search, displacements in searches
+        for region_idx, (rx, rz) in enumerate(regions)
+        for dx, dz in displacements
     )
     rejected: Counter[str] = Counter()
-    for region_idx, cx, cz in candidates:
+    for search, region_idx, cx, cz in candidates:
         confirmed, st = _spread_overworld(bot, bot_name, cx, cz, 32)
         if st.get("in_water") or st.get("in_lava"):
             rejected["wet_landing"] += 1
@@ -503,7 +510,7 @@ def select_dry_isolated_wild_site(
             continue
         print(
             f"[Scene] {bot_name} dry site slot={start_idx} assigned=({x},{z}) picked=({cx},{cz}) "
-            f"region={region_idx} rejected={dict(rejected)}{wood_note}",
+            f"region={region_idx} rejected={dict(rejected)}{wood_note} search={search}",
             flush=True,
         )
         return (*pos, biome)
