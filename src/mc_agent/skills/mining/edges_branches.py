@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from mc_agent.skills.mining._budget import (
+    _BudgetSession,
+    _CollarResupplyDeadline,
+    _MiningDeadline,
+)
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
@@ -73,10 +78,6 @@ from mc_agent.skills.mining._base import (
     FLUID_ABORT_REASONS,
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
-    _MiningDeadline,
-    _CollarResupplyDeadline,
-    _MiningLifeChanged,
-    _BudgetSession,
     normalize_dfs_strategy,
     BranchSpec,
     ShaftEdge,

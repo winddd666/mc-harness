@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from mc_agent.skills.mining._budget import (
+    _BudgetSession,
+    _CollarResupplyDeadline,
+    _MiningDeadline,
+    _MiningLifeChanged,
+    _MiningMovementInterrupted,
+)
 from mc_agent.skills.mining._base import (
-    deque,
-    Callable,
     copy,
     dataclasses,
-    inspect,
     json,
     math,
     os,
@@ -73,10 +77,6 @@ from mc_agent.skills.mining._base import (
     FLUID_ABORT_REASONS,
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
-    _MiningDeadline,
-    _CollarResupplyDeadline,
-    _MiningLifeChanged,
-    _BudgetSession,
     normalize_dfs_strategy,
     BranchSpec,
     ShaftEdge,
@@ -170,17 +170,21 @@ class _RunnerMixin:
             if scoped.ore_breaks:
                 result["ore_breaks"] = scoped.ore_breaks
             return result
-        except _MiningLifeChanged:
+        except (_MiningLifeChanged, _MiningMovementInterrupted) as exc:
             self._explore_backtrack_stop = None
+            if act == "explore" and self._preserve_interrupted_branch(scoped, deadline_failure=None):
+                self._archive_current_shaft_to_ledger(mark_exhausted=False)
+            movement = exc if isinstance(exc, _MiningMovementInterrupted) else None
             result = {
                 "ok": False,
                 "requires_replan": True,
                 "action": act,
                 "strategy": self.strategy,
-                "stop_reason": "life_changed",
+                "stop_reason": movement.stop_reason if movement else "life_changed",
+                "dug_count": scoped.dug_count,
                 "pos_before": scoped.first_pos,
-                "pos_after": scoped.last_status.get("raw_pos", scoped.last_status.get("pos")),
-                "message": "本轮因生命状态或维度变化结束。请先确认当前位置和背包，再决定如何继续。",
+                "pos_after": movement.position if movement else scoped.last_status.get("raw_pos", scoped.last_status.get("pos")),
+                "message": "本轮采矿已中断。请核对当前站位和背包，再决定如何继续。",
                 "tree": self.snapshot(),
             }
             if scoped.ore_breaks:
@@ -1914,4 +1918,3 @@ class _RunnerMixin:
         if self._utility_blocks_backtrack(stop_reason):
             out_res["message"] = "目标层的矿道受阻。请根据阻挡坐标从同层绕行或清理可安全移除的障碍，再继续 explore。"
         return out_res
-
