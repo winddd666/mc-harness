@@ -256,7 +256,7 @@ class SubcorticalInstinctController:
         env.invalidate_block_cache()
         try:
             confirmed = all(
-                env._creeper_cover_blocks_exposure(settled["pos"], point, cover["cover_cells"], deadline=deadline)
+                env._cover_column_blocks_hitbox(settled["pos"], point, cover["cover_cells"], deadline=deadline)
                 for point in current.values()
             )
         except _TerrainProbeExpired:
@@ -1428,7 +1428,10 @@ class SubcorticalInstinctController:
                         self._last_flee_at = now_flee
                     if (
                         not flee_ok and fl.get("reason") == "no_safe_retreat" and not fl.get("respawned")
-                        and fl.get("moved_dist") == 0.0 and enclosure == "open_cave" and exposed_melee
+                        and fl.get("moved_dist") == 0.0 and exposed_melee
+                        and (enclosure == "open_cave" or (
+                            enclosure == "surface" and str(st.get("dimension") or "").removeprefix("minecraft:") == "overworld"
+                        ))
                         and not has_shield and not has_weapon and env.arrow_cover_material(counts) is not None
                         and mob_name in {"zombie", "zombie_villager", "husk"} and isinstance(mob_id, int)
                         and time.monotonic() + 2.0 < deadline

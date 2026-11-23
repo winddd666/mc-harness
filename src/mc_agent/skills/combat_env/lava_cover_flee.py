@@ -738,7 +738,7 @@ class _LavaCoverFleeMixin:
         return all(self._blocks_shot(sample, threat_pos, **probe_kwargs) for sample in samples)
 
 
-    def _creeper_cover_blocks_exposure(
+    def _cover_column_blocks_hitbox(
         self, pos: Sequence[float], threat: Sequence[float], column: Collection[tuple[int, int, int]], *,
         deadline: float | None, planned_cover: Collection[tuple[int, int, int]] = (),
     ) -> bool:
@@ -838,9 +838,9 @@ class _LavaCoverFleeMixin:
             to_place = [cell for cell, block in zip(cells, blocks) if block in AIR_LIKE_BLOCKS]
             if not to_place or len(to_place) > counts[filler]:
                 continue
-            if blast and not all(
-                self._creeper_cover_blocks_exposure(origin, mob, cells, deadline=deadline, planned_cover=to_place)
-                for mob in blast_threats
+            if (melee or blast) and not all(
+                self._cover_column_blocks_hitbox(origin, mob, cells, deadline=deadline, planned_cover=to_place)
+                for mob in blast_threats or (threat,)
             ):
                 continue
             break
@@ -885,7 +885,7 @@ class _LavaCoverFleeMixin:
             try:
                 confirmed = (
                     all(
-                        self._creeper_cover_blocks_exposure(after["pos"], mob, cells, deadline=deadline)
+                        self._cover_column_blocks_hitbox(after["pos"], mob, cells, deadline=deadline)
                         for mob in blast_threats
                     ) if blast else self._blocks_shot(after["pos"], threat)
                 )
