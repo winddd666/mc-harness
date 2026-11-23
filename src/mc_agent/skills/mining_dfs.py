@@ -310,6 +310,41 @@ class MiningDFSEngine(
                 pass
         return route
 
+    def _recover_collar_side_step(
+        self, pos: tuple[int, int, int], blockers: dict[str, dict[str, Any]], *,
+        geofence: Any, deadline: float, min_hp_ref: list[float],
+    ) -> tuple[tuple[int, int, int], list[str], dict[str, Any] | None]:
+        failure = {"stop_reason": "no_viable_collar_direction", "collar_blockers": blockers}
+        candidates = [_floor_pos(row["safe_side_step"]) for row in blockers.values() if "safe_side_step" in row]
+        if not candidates or pos[1] <= self.target_y + 10 or deadline - time.monotonic() < 2.0:
+            return pos, [], failure
+        if self._probe_dry_descent(pos, directions=(), geofence=geofence, min_hp_ref=min_hp_ref) is None:
+            return pos, [], failure
+
+        for stand in candidates:
+            try:
+                if not self._level_walk_is_clear(pos, stand):
+                    continue
+                directions = self._probe_collar_dirs(stand, geofence=geofence, dry_only=True)
+            except ApiError:
+                continue
+            if not directions:
+                continue
+            try:
+                self._move_short_distance(stand, deadline=deadline)
+            except ApiError:
+                pass
+            branches = self._probe_dry_descent(
+                stand, directions=tuple(directions), geofence=geofence, min_hp_ref=min_hp_ref,
+            )
+            if branches:
+                return stand, [branch.direction for branch in branches], None
+            current = _floor_pos(self.bot.status()["pos"])
+            if current != pos:
+                return current, [], {"stop_reason": "no_viable_collar_direction"}
+            break
+        return pos, [], failure
+
     def _repair_recorded_descent_floor(self, start: tuple[int, int, int], step: tuple[int, int, int]) -> bool:
         x, y, z = step
         if start[1] != y + 1 or abs(start[0] - x) + abs(start[2] - z) != 1:

@@ -756,7 +756,7 @@ class _CollarRadarMixin:
         dirs_final = self._probe_collar_dirs(pos, geofence=geofence, blockers=blockers)
         if dirs_final:
             return pos, dirs_final, None
-        return pos, [], {"stop_reason": "no_viable_collar_direction", "collar_blockers": blockers}
+        return self._recover_collar_side_step(pos, blockers, geofence=geofence, deadline=deadline, min_hp_ref=min_hp_ref)
 
 
     def _align_legacy_soul_sand_collar(self, status: dict[str, Any]) -> None:

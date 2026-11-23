@@ -2,6 +2,55 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("approach", ["dry", "no_descent", "wet_landing", "rejected"])
+def test_blocked_collar_takes_one_verified_dry_side_step(monkeypatch, approach) -> None:
+    start, side, ore = (0, 12, 0), (1, 12, 0), (2, 11, 0)
+    world = _MockMineWorld(
+        start_pos=(0.5, 12.0, 0.5), surface_y=64,
+        inventory_items=[{"name": "iron_pickaxe", "count": 1, "slot": 9}],
+    )
+    for x, y, z in (start, side):
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    for x, z in ((0, 1), (0, -1), (-1, 0), (0, 0), (1, -1), (1, 1)):
+        world.blocks[(x, 10, z)] = "bedrock"
+    world.blocks[(1, 10, 0)] = world.blocks[(1, 9, 0)] = "air"
+    if approach == "no_descent":
+        world.blocks[(2, 10, 0)] = "bedrock"
+    world.blocks[ore] = "diamond_ore"
+    approaches = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if endpoint == "find_blocks" and "dirt" in body.get("types", []):
+            return httpx.Response(200, json={"ok": True, "result": {"blocks": []}})
+        if endpoint == "move_to" and (body.get("x"), body.get("y"), body.get("z")) == (1.5, 12.0, 0.5):
+            approaches.append(side)
+            if approach == "rejected":
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        response = world.handler(request)
+        if approach == "wet_landing" and endpoint == "status" and world.pos == [1.5, 12.0, 0.5]:
+            status = response.json()
+            status["result"]["in_water"] = True
+            return httpx.Response(200, json=status)
+        return response
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="DryCollarSidestep", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        result = engine.run(target="diamond", target_y=-54, goal_count=1, max_duration_s=20, strategy="radar")
+
+    assert approaches == ([] if approach == "no_descent" else [side])
+    if approach == "dry":
+        assert result["stop_reason"] == "quota_reached" and result["target_gained"] == world._count("diamond") == 1
+        assert world.visited_blocks[:2] == [side, ore]
+        assert engine.nodes[engine.collar_node_id].anchor == side
+    else:
+        assert result["stop_reason"] == "no_viable_collar_direction"
+        assert engine.collar_node_id is None and not world.dig_log and not world.place_log
+        assert result["pos_after"] == list(side if approach == "wet_landing" else start)
+
+
 @pytest.mark.parametrize("floor", ["stone", "water", "air"])
 @pytest.mark.parametrize("strategy", ["radar", "fishbone"])
 def test_blocked_shallow_spine_rejoins_from_a_dry_ledge(monkeypatch, floor, strategy) -> None:
