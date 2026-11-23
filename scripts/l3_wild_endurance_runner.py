@@ -2396,9 +2396,9 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
             f"dim={dim} pos={pos}{footing} expected {scene.dim}@({scene.x:.1f},{scene.y:.1f},{scene.z:.1f})",
             flush=True,
         )
-        if local_fixture:
+        if local_fixture or (scene.stage == "bare" and dim == scene.dim and st.get("jumping") is True and not (st.get("in_water") or st.get("in_lava"))):
             try:
-                bot.call("stop", {}, timeout_s=5.0)
+                bot.call("stop" if local_fixture else "posture", {}, timeout_s=5.0)
             except Exception:
                 pass
         try:
