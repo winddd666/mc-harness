@@ -124,7 +124,6 @@ class _StaircaseMixin:
         falling_set = {"gravel", "sand", "red_sand", "suspicious_gravel", "suspicious_sand"}
         ore_types = ["iron_ore", "deepslate_iron_ore", "coal_ore", "deepslate_coal_ore", "copper_ore"]
         iron_names = {"iron_ore", "deepslate_iron_ore"}
-        filler_candidates = STAIR_FILLER_BLOCKS
 
         def _bname(pos_xyz: list[int]) -> str:
             res = self.bot.call("get_block", {"pos": pos_xyz})
@@ -132,6 +131,10 @@ class _StaircaseMixin:
 
         def _pick_filler() -> str | None:
             counts = _inventory_counts(self.bot)
+            filler_candidates = STAIR_FILLER_BLOCKS
+            if _best_pickaxe_in_inv(counts)[1] < PICKAXE_TIERS["stone_pickaxe"]:
+                stone_inputs = {"cobblestone", "cobbled_deepslate", "blackstone"}
+                filler_candidates = tuple(sorted(filler_candidates, key=lambda name: name in stone_inputs))
             for cand in filler_candidates:
                 if counts.get(cand, 0) >= 1:
                     return cand
@@ -162,6 +165,7 @@ class _StaircaseMixin:
         steps_done = 0
         dug_count = 0
         placed_count = 0
+        placed_materials: dict[str, int] = {}
         stop_reason = "completed"
         blocker_info: dict[str, Any] | None = None
         last_error: dict[str, Any] | None = None
@@ -316,6 +320,9 @@ class _StaircaseMixin:
                             self.bot.call("place", {"item": filler, "pos": [bx, by, bz]})
                             placed_ok = True
                             placed_count += 1
+                            placed_materials[filler] = placed_materials.get(filler, 0) + 1
+                            if isinstance(self.bot, _StairSession):
+                                self.bot.progress.update(placed_count=placed_count, placed_materials=placed_materials)
                             break
                         except ApiError as perr:
                             if perr.code == "blocked_by_self":
@@ -342,7 +349,6 @@ class _StaircaseMixin:
                     break
 
                 settled_up = False
-                cur_pos = [bx + 0.5, float(by), bz + 0.5]
                 for _ in range(8):
                     time.sleep(0.05)
                     st_after_step = self.bot.status()
@@ -362,7 +368,7 @@ class _StaircaseMixin:
 
                 steps_done += 1
                 if isinstance(self.bot, _StairSession):
-                    self.bot.progress.update(steps_done=steps_done, dug_count=dug_count, placed_count=placed_count)
+                    self.bot.progress.update(steps_done=steps_done, dug_count=dug_count)
                 if steps_done >= 2:
                     surface_evidence = _confirm_pillar_surface(cur_pos)
                     if surface_evidence:
@@ -396,6 +402,7 @@ class _StaircaseMixin:
             "steps_done": steps_done,
             "dug_count": dug_count,
             "placed_count": placed_count,
+            "placed_materials": placed_materials,
             "stop_reason": stop_reason,
             "pos_before": pos_before,
             "pos_after": end_pos,
@@ -1257,6 +1264,7 @@ class _StaircaseMixin:
             out_stair["last_error"] = last_error
         if stop_reason == "pillar_fallback":
             out_stair["fallback"] = "pillar"
+            out_stair["placed_materials"] = recovery["placed_materials"]
             if fallback_count >= 2:
                 out_stair["requires_replan"] = True
                 out_stair["hint"] = "同一站位已两次自动垫高。请用 mc_move_to 或 mc_skill_unstick 换到有支撑的站位，再规划阶梯。"

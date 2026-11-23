@@ -71,6 +71,7 @@ def test_pillar_stops_when_footing_or_column_is_lost(monkeypatch, scenario, reas
     assert result["ok"] is False and result["requires_replan"] is True
     assert result["stop_reason"] == reason and result["steps_done"] == 0
     assert result["placed_count"] == placed_count
+    assert result["placed_materials"] == ({"cobblestone": 1} if placed_count else {})
     assert placements == [origin] * placed_count
     assert postures == ([] if reason == "unsafe_pillar_footing" else [True, False])
     assert movements == ([base] if scenario == "fall_during_centering" else [])
