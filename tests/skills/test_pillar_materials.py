@@ -96,3 +96,76 @@ def test_pillar_preserves_first_stone_pickaxe_materials_when_possible(monkeypatc
             pick = json.loads(tools.mc_skill_craft_gear("stone_pickaxe"))
             assert pick["ok"] and pick["equipped_slot"] == "hand"
             assert bag["stone_pickaxe"] == 1 and bag["cobblestone"] == bag["stick"] == 0
+
+
+@pytest.mark.parametrize("dirt_available", [True, False])
+def test_staircase_up_keeps_first_stone_pickaxe_material_when_it_digs_dirt(dirt_available) -> None:
+    pos = [403838.6, 62.0, 350971.4]
+    support = [403839, 62, 350971]
+    overhead = [403838, 64, 350971]
+    bag = {"cobblestone": 3, "stick": 2, "acacia_planks": 3, "wooden_pickaxe": 1}
+    writes = []
+    held = None
+
+    def handler(request):
+        nonlocal held
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "status":
+            result = {"pos": pos, "on_ground": True, "dimension": "overworld", "alive": True, "ready": True}
+        elif route == "inventory":
+            result = {"items": [{"name": name, "count": n} for name, n in bag.items() if n], "held": held}
+        elif route == "get_block":
+            name = "air"
+            if body["pos"] == [403839, 61, 350971]:
+                name = "stone"
+            if body["pos"] == overhead and dirt_available and "dig" not in writes:
+                name = "dirt"
+            result = {"name": name}
+        elif route == "dig":
+            assert body["pos"] == overhead
+            writes.append("dig")
+            bag["dirt"] = 1
+            result = {"dug": "dirt", "gained": {"dirt": 1}}
+        elif route == "place":
+            assert body["pos"] == support
+            filler = body["item"]
+            writes.append(filler)
+            bag[filler] -= 1
+            result = {"pos": support}
+        elif route == "move_to":
+            pos[:] = [body["x"], body["y"], body["z"]]
+            result = {"pos": pos}
+        elif route == "find_blocks":
+            result = {"blocks": [{"pos": [403840, 63, 350971], "dist": 1.0}]}
+        elif route == "craft":
+            writes.append("craft")
+            assert body == {"item": "stone_pickaxe", "count": 1}
+            bag["cobblestone"] -= 3
+            bag["stick"] -= 2
+            bag["stone_pickaxe"] = 1
+            result = {"crafted": "stone_pickaxe", "gained": 1}
+        elif route == "equip":
+            assert body["slot"] == "hand" and bag[body["item"]] == 1
+            held = {"name": body["item"], "count": 1}
+            result = {"held": held}
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot)
+        stair = json.loads(tools.mc_skill_staircase(direction="east", vertical="up", steps=1))
+        assert stair["ok"] and stair["steps_done"] == 1 and pos == [403839.5, 63, 350971.5]
+        expected_filler = "dirt" if dirt_available else "cobblestone"
+        assert writes[-1] == expected_filler
+        assert stair["placed_materials"] == {expected_filler: 1}
+        crafted = json.loads(tools.mc_skill_craft_gear("stone_pickaxe", equip_slot="hand"))
+
+    if dirt_available:
+        assert writes == ["dig", "dirt", "craft"]
+        assert crafted["ok"] and crafted["equipped_item"] == held
+        assert bag["cobblestone"] == bag["stick"] == 0 and bag["acacia_planks"] == 3
+    else:
+        assert writes == ["cobblestone"] and bag["cobblestone"] == 2
+        assert crafted["missing_materials"] == {"cobblestone": 1}

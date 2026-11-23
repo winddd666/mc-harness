@@ -1268,12 +1268,18 @@ def _summarize_uncollected_drops(
             "请放弃这堆掉落物，改采同层、近处且有支撑的目标。"
         )
     elif dy <= -2.0:
-        steps_down = min(10, max(3, int(abs(dy) + 1)))
-        approach_hint = (
-            f"地面掉落物 {best.get('item')} 掉落在下方低处 [{tx},{ty},{tz}](相对朝向={bearing}, dy={dy:+.1f})；"
-            f"请朝 {bearing} 调 mc_skill_staircase(direction='{bearing}', vertical='down', steps={steps_down}, stop_on_ore=False) "
-            "安全下探到该高度后再调 mc_skill_collect_drops 拾取，切勿继续在悬崖上方挖掘以免更多掉落物坠坑。"
-        )
+        approach_hint = f"地面掉落物 {best.get('item')} 位于下方 [{tx},{ty},{tz}]（朝向 {bearing}，高度差 {dy:+.1f} 格）。"
+        if gathering:
+            steps_down = min(10, max(3, int(abs(dy) + 1)))
+            approach_hint += (
+                f"请朝 {bearing} 调 mc_skill_staircase(direction='{bearing}', vertical='down', steps={steps_down}, stop_on_ore=False) "
+                "安全下探到该高度后再调 mc_skill_collect_drops 拾取，切勿继续在悬崖上方挖掘以免更多掉落物坠坑。"
+            )
+        else:
+            approach_hint += (
+                "只沿已确认干燥、有支撑的通道换到同层站位，再调 mc_skill_collect_drops 重新扫描。"
+                "找不到安全通道时，改采当前层可达的目标。"
+            )
     elif dy >= 2.0:
         steps_up = min(10, max(3, int(abs(dy) + 1)))
         approach_hint = (

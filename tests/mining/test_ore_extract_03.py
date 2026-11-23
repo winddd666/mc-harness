@@ -1,6 +1,96 @@
 from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
+
+@pytest.mark.parametrize("strategy", ["radar", "v5"])
+@pytest.mark.parametrize(("target_y", "root", "wet_approach"), [
+    (-54, False, False), (-54, True, False), (11, False, False), (-54, False, True),
+])
+def test_unseen_deeper_ore_redirects_an_existing_spine(monkeypatch, strategy, target_y, root, wet_approach) -> None:
+    import mc_agent.skills.mining_dfs as mining
+
+    clock = _MiningClock()
+    monkeypatch.setattr(mining.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mining.time, "sleep", clock.sleep)
+    old_tip = (0, 11, 0)
+    world = _MockMineWorld(
+        start_pos=(0.5, 11.0, 0.5), surface_y=67,
+        inventory_items=[{"name": "diamond_pickaxe", "count": 1, "slot": 9}],
+    )
+    for x, y, z in (old_tip, (0, 12, -1)):
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    if wet_approach:
+        world.blocks[(0, 9, 1)] = "water"
+
+    def handler(request):
+        if request.url.path.endswith("/dig"):
+            clock.now += 0.55
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="UnseenDeepOre", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine.target_y = 16
+        collar = None if root else engine._create_node(
+            kind="collar", anchor=(0, 12, -1), parent_id=None, edge_from_parent=None, branches=[],
+        )
+        old_edge = None if root else ShaftEdge("stair_down", "south", [collar.anchor, old_tip])
+        branch = mining.BranchSpec("spine_forward", "south", 4)
+        spine = engine._create_node(
+            kind="spine", anchor=old_tip, parent_id=collar.node_id if collar else None,
+            edge_from_parent=old_edge, branches=[mining.BranchSpec("branch_leaf", "east", 8), branch],
+        )
+        collar = collar or spine
+        engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, 67
+        args = dict(target="diamond", target_y=target_y, goal_count=1, max_duration_s=14, strategy=strategy)
+        first = engine.run(**args)
+        second = engine.run(**args)
+
+    assert first["stop_reason"] == second["stop_reason"] == "time_slice_progress"
+    assert first["target_gained"] == second["target_gained"] == 0
+    assert not engine.radar_targets
+    assert engine.collar_node_id == collar.node_id and spine.edge_from_parent is old_edge
+    if wet_approach:
+        assert (0, 10, 1) not in world.visited_blocks
+        assert second["pos_after"][1] < old_tip[1]
+    elif target_y < old_tip[1]:
+        assert world.visited_blocks[0] == (0, 10, 1)
+        assert second["pos_after"][1] < first["pos_after"][1] < old_tip[1]
+        assert branch.status == "pending"
+    else:
+        assert world.visited_blocks[0] == (1, 11, 0)
+        assert first["pos_after"][1] == second["pos_after"][1] == old_tip[1]
+
+
+def test_corridor_ore_retry_stops_without_the_required_main_hand_pickaxe() -> None:
+    ore = (1, 20, 0)
+    world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=64, inventory_items=[
+        {"name": "stone_pickaxe", "count": 1, "slot": 41},
+        {"name": "iron_pickaxe", "count": 1, "slot": 44},
+    ])
+    world.offhand = {"name": "shield", "count": 1, "slot": 45}
+    world.blocks[ore] = "diamond_ore"
+    digs = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "dig":
+            digs.append(tuple(json.loads(request.content)["pos"]))
+            if len(digs) == 1:
+                world.held = dict(world.items[0])
+                return httpx.Response(200, json={"ok": False, "error": {"code": "invalid_tool"}})
+        if endpoint == "equip" and digs:
+            return httpx.Response(200, json={"ok": False, "error": {"code": "missing_item"}})
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="UnconfirmedCorridorPickaxe", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        ok, reason, _, _ = engine._dig_cell_safely(ore, collect_rock=True, parent_node_id=0, cache={})
+
+    assert not ok and reason == "insufficient_pickaxe_tier"
+    assert digs == [ore] and world.block_at(ore) == "diamond_ore"
+    assert world.held["name"] == "stone_pickaxe" and world.offhand["name"] == "shield"
+
+
 @pytest.mark.parametrize("floor", ["stone", "water", "air"])
 @pytest.mark.parametrize(("start", "spine_y", "old_target_y"), [((5, 14, 0), 16, 16), ((-8, -24, 0), -21, -54)])
 def test_diamond_explore_resumes_below_an_unreachable_spine(monkeypatch, floor, start, spine_y, old_target_y) -> None:

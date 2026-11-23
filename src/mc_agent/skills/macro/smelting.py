@@ -9,12 +9,9 @@ if TYPE_CHECKING:
 
 from mc_agent.skills.macro._base import (
     copy,
-    partial,
-    inspect,
     math,
     re,
     time,
-    SimpleNamespace,
     Any,
     Callable,
     httpx,
@@ -42,15 +39,12 @@ from mc_agent.skills.macro._base import (
     NETHER_SCOUT_TARGET_ENTITIES,
     NETHER_TUNNEL_UNSUPPORTED_FLOORS,
     SURFACE_SCOUT_PATH_ERRORS,
-    rejected_find_block,
-    AXE_PRIORITY,
     PICKAXE_TIERS,
     STAIR_FILLER_BLOCKS,
     BLOCK_MIN_PICKAXE_TIER,
     ORE_COUNTERPARTS,
     EXPECTED_BLOCK_DROPS,
     _expected_drops_for_blocks,
-    TABLE_RECIPES,
     _WORKBENCH_OPEN_ERRORS,
     DEFAULT_EQUIP_SLOTS,
     _REUSABLE_CRAFT_ITEMS,
@@ -94,7 +88,6 @@ from mc_agent.skills.macro._base import (
     _MINING_RETENTION_CAPS,
     _inventory_retention_plan,
     _UNSTACKABLE_ITEMS,
-    _CRAFT_SLOT_INPUTS,
     craft_material_shortage,
     _reserved_craft_materials,
     explain_material_craft_error,
@@ -1108,10 +1101,20 @@ class _SmeltingMixin:
                     break
                 sections = view.get("sections") or {}
                 inputs_left = sum(int(x.get("count") or 0) for x in (sections.get("input") or []))
-                out_total = sum(int(x.get("count") or 0) for x in (sections.get("output") or []))
-                if out_total >= smelt_n or (inputs_left == 0 and not (view.get("info") or {}).get("burning")):
+                outputs = sections.get("output") or []
+                out_total = sum(int(x.get("count") or 0) for x in outputs)
+                burning = (view.get("info") or {}).get("burning")
+                if out_total >= smelt_n or (inputs_left == 0 and not burning):
                     break
                 observed = progress.get("last_furnace_observation") or {}
+                # Even if the current item finishes immediately, each following item needs a full furnace cycle.
+                if (
+                    expected == "iron_ingot" and burning is True and out_total >= 3
+                    and observed.get("input_item") == progress["input"]
+                    and all(_clean_block(row.get("name")) == expected for row in outputs)
+                    and (min(inputs_left, smelt_n - out_total) - 1) * 10.0 > poll_until - time.monotonic()
+                ):
+                    break
                 if inputs_left > 0 and observed.get("burning") is False and observed.get("fuel") == 0:
                     try:
                         refill = None if "refilled_fuel" in progress else self._plan_furnace_refill(

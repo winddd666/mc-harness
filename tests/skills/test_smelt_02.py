@@ -524,6 +524,89 @@ def test_skill_smelt_stops_pending_furnace_view_after_timeout(monkeypatch) -> No
     assert result["collected"] == []
 
 
+def test_sync_iron_smelt_takes_ready_pick_material_before_an_oversized_batch_finishes(monkeypatch) -> None:
+    from mc_agent.harness.mc_tools import McToolset
+
+    now = 0.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    furnace = [356940, 12, 404128]
+    bag = {"raw_iron": 11, "coal": 2, "stick": 2, "crafting_table": 1}
+    unprocessed = produced = 0
+    writes = []
+    views = 0
+
+    def window():
+        return {
+            "window": "furnace", "info": {"burning": bool(unprocessed)},
+            "sections": {
+                "input": [{"name": "raw_iron", "count": unprocessed}] if unprocessed else [],
+                "fuel": [{"name": "coal", "count": 1}] if unprocessed else [],
+                "output": [{"name": "iron_ingot", "count": produced}] if produced else [],
+            },
+        }
+
+    def handler(request):
+        nonlocal unprocessed, produced, views
+        route = request.url.path.rsplit("/", 1)[-1]
+        if route == "status":
+            result = {"pos": [356939.5, 12, 404128.5], "dimension": "overworld", "health": 20, "food": 20}
+        elif route == "inventory":
+            result = {"items": [{"name": item, "count": n} for item, n in bag.items() if n], "empty_slots": 21}
+        elif route == "find_blocks":
+            result = {"blocks": [{"pos": furnace, "dist": 1}]}
+        elif route == "stop":
+            result = {"released": False}
+        else:
+            body = json.loads(request.content)
+            assert body["target"] == {"pos": furnace}
+            if route == "view":
+                views += 1
+                if views == 1:
+                    sleep(34.0)
+                    unprocessed, produced = 8, 3
+                elif unprocessed and request.extensions["timeout"]["read"] <= 12.0:
+                    sleep(request.extensions["timeout"]["read"])
+                    raise httpx.ReadTimeout("mock extra poll reaches its cap", request=request)
+                result = window()
+            else:
+                assert route == "act"
+                writes.append(body["ops"])
+                if body["ops"][0]["op"] == "put":
+                    unprocessed = bag["raw_iron"]
+                    bag["raw_iron"] = bag["coal"] = 0
+                    result = {}
+                else:
+                    assert body["ops"] == [{"op": "take", "from": "output", "count": produced}]
+                    taken, produced = produced, 0
+                    bag["iron_ingot"] = bag.get("iron_ingot", 0) + taken
+                    result = {"done": [{"took": {"iron_ingot": taken}}], "window": window()}
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot)
+        partial = json.loads(tools.mc_skill_smelt("raw_iron", count=11))
+        assert partial["error"] == "partial_smelt" and partial["furnace_state"] == "processing"
+        assert partial["collected"] == [{"name": "iron_ingot", "count": 3}]
+        assert partial["enough_for_iron_pickaxe"] is True and now == 34.0
+        assert tools.world_memory.get_in_conversion_counts() == {"iron_ingot": 8}
+        assert bag["iron_ingot"] == 3 and bag["raw_iron"] == 0 and unprocessed == 8
+
+        produced, unprocessed = unprocessed, 0
+        final = json.loads(tools.mc_skill_smelt("raw_iron", count=11))
+        assert final["ok"] and final["resumed_pending_batch"]
+        assert final["collected"] == [{"name": "iron_ingot", "count": 8}]
+        assert tools.world_memory.get_in_conversion_counts() == {}
+
+    assert [ops[0]["op"] for ops in writes] == ["put", "take", "take"]
+    assert bag["iron_ingot"] == 11 and bag["stick"] == 2 and bag["crafting_table"] == 1
+
+
 def test_smelt_collect_survives_read_timeout() -> None:
     """BUG-035: a transient ReadTimeout in world-job collection killed the run."""
     from mc_agent.harness.world_memory import WorldMemory

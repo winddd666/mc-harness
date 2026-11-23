@@ -84,7 +84,7 @@ def test_craft_gear_clears_its_own_table_from_a_narrow_mine(monkeypatch, placeme
 
 
 @pytest.mark.parametrize("phase", [
-    "alive", "craft", "cleanup_dead", "cleanup_death", "cleanup_partial", "equip", "equip_partial",
+    "alive", "cleanup_failed", "craft", "cleanup_dead", "cleanup_death", "cleanup_partial", "equip", "equip_partial",
 ])
 def test_craft_gear_separates_completed_furnace_from_life_loss(phase):
     from mc_agent.harness.mc_tools import McToolset
@@ -92,9 +92,11 @@ def test_craft_gear_separates_completed_furnace_from_life_loss(phase):
     table = [1, 15, 0]
     bag = {"cobblestone": 8, "crafting_table": 1}
     writes = []
+    holding_furnace = False
     equip_interrupted = phase in {"equip", "equip_partial"}
 
     def handle(request):
+        nonlocal holding_furnace
         route = request.url.path.rsplit("/", 1)[-1]
         if route in {"place", "craft", "dig", "equip"}:
             writes.append(route)
@@ -102,6 +104,8 @@ def test_craft_gear_separates_completed_furnace_from_life_loss(phase):
             result = {"pos": [0.5, 15, 0.5], "dimension": "overworld", "alive": True, "health": 20}
         elif route == "inventory":
             result = {"items": [{"name": item, "count": n} for item, n in bag.items()]}
+            if holding_furnace:
+                result["held"] = {"name": "furnace"}
         elif route == "find_blocks":
             result = {"blocks": []}
         elif route == "place":
@@ -116,11 +120,17 @@ def test_craft_gear_separates_completed_furnace_from_life_loss(phase):
                 bag.clear()
         elif route == "get_block":
             result = {"name": "crafting_table"}
+        elif route == "dig" and phase == "cleanup_failed":
+            return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
         elif route == "dig" and (phase in {"alive", "cleanup_partial"} or equip_interrupted):
+            bag["crafting_table"] = 1
             result = {"dug": "crafting_table", "gained": {"crafting_table": 1}}
             if phase == "cleanup_partial":
                 result["interrupted_by"] = "death"
                 bag.clear()
+        elif route == "equip" and phase == "cleanup_failed":
+            holding_furnace = True
+            result = {"equipped": "furnace"}
         elif route == "equip" and phase == "equip_partial":
             bag.clear()
             result = {"interrupted_by": "death"}
@@ -133,20 +143,32 @@ def test_craft_gear_separates_completed_furnace_from_life_loss(phase):
         return httpx.Response(200, json={"ok": True, "result": result})
 
     with BotSession("offline", transport=httpx.MockTransport(handle)) as bot:
-        result = json.loads(McToolset(bot).mc_skill_craft_gear(
-            "furnace", equip_slot="hand" if phase == "cleanup_death" or equip_interrupted else None,
+        tools = McToolset(bot)
+        result = json.loads(tools.mc_skill_craft_gear(
+            "furnace", equip_slot="hand" if phase in {"cleanup_failed", "cleanup_death"} or equip_interrupted else None,
         ))
+        inventory = json.loads(tools.mc_inventory())
 
+    assert inventory["ok"]
+    current_counts = {row["name"]: row["count"] for row in inventory["result"]["items"]}
     assert result["gained"] == 1 and result["crafted"] == "furnace"
     if phase == "alive":
         assert result["ok"] and result["inventory"] == {"furnace": 1}
+        assert current_counts == {"furnace": 1, "crafting_table": 1}
         assert result["crafting_table_cleanup"] == [{"pos": table, "removed": True, "recovered": 1}]
         assert writes == ["place", "craft", "dig"]
+    elif phase == "cleanup_failed":
+        assert result["ok"] and result["equipped_slot"] == "hand"
+        assert result["inventory"] == current_counts == {"furnace": 1}
+        assert result["crafting_table_cleanup"] == [{
+            "pos": table, "removed": False, "recovered": 0, "error": "path_not_found",
+        }]
+        assert writes == ["place", "craft", "dig", "equip"]
     else:
         assert not result["ok"] and result["requires_replan"] and result["craft_completed"]
         assert result["stop_reason"] == "life_changed"
         assert result["inventory_before_interrupt"] == {"furnace": 1}
-        assert "inventory" not in result and not bag
+        assert "inventory" not in result and current_counts == {}
         if not equip_interrupted:
             cleanup, = result["crafting_table_cleanup"]
             assert cleanup["error"] == ("dead" if phase == "cleanup_dead" else "death")
@@ -627,6 +649,61 @@ def test_craft_gear_missing_materials_fail_before_any_mutation(item, counts, mis
     assert item in result["message"]
     assert "缺少材料" in result["message"]
     assert calls == ["inventory"]
+
+
+@pytest.mark.parametrize("planks,logs", [(3, 0), (4, 0), (3, 1)])
+def test_crafting_table_checks_wood_before_retention_discard(planks, logs):
+    from mc_agent.harness.mc_tools import McToolset
+
+    bag = {"oak_planks": planks, "oak_log": logs, "cobblestone": 251, "raw_iron": 4,
+           "iron_ingot": 1, "coal": 9, "stick": 4}
+    writes = []
+    discarded = 0
+
+    def handler(request):
+        nonlocal discarded
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "inventory":
+            result = {"items": [{"name": item, "count": min(64, count - i)}
+                                for item, count in bag.items() for i in range(0, count, 64)]}
+        elif route == "drop":
+            assert body["item"] == "cobblestone"
+            writes.append("drop")
+            discarded += body["count"]
+            bag["cobblestone"] -= body["count"]
+            result = {}
+        elif route == "craft":
+            item, count = body["item"], body["count"]
+            writes.append(item)
+            if item == "oak_planks":
+                assert count == 4 and bag["oak_log"] == 1
+                bag["oak_log"] -= 1
+                bag[item] += count
+            else:
+                assert item == "crafting_table" and count == 1 and bag["oak_planks"] >= 4
+                bag["oak_planks"] -= 4
+                bag[item] = 1
+            result = {"crafted": item, "gained": count}
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot)
+        result = json.loads(tools.mc_skill_craft_gear("crafting_table"))
+        if planks == 3 and not logs:
+            bag["cobblestone"] += discarded  # Model a discard picked up after the failure receipt.
+            inventory = json.loads(tools.mc_inventory())
+            checked = sum(row["count"] for row in inventory["result"]["items"] if row["name"] == "cobblestone")
+            assert result["error"] == "missing_ingredients" and result["requires_replan"]
+            assert result["missing_materials"] == {"any_planks": 1}
+            assert result["inventory"]["cobblestone"] == checked == 251
+            assert writes == []
+        else:
+            assert result["ok"] and bag["crafting_table"] == 1
+            assert ("oak_planks" in writes) is bool(logs)
+    assert bag["stick"] == 4 and bag["raw_iron"] == 4
 
 
 def test_recipe_preflight_handles_stone_alternatives_and_batch_yield() -> None:

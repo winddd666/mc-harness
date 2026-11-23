@@ -76,6 +76,8 @@ from mc_agent.harness.mc_tools._base import (
     _compactify_tool,
     _build_window_target,
 )
+from mc_agent.harness.mc_tools.equipment import has_carried_shield, restore_offhand_pickaxe
+from mc_agent.skills.macro._base import PICKAXE_TIERS
 
 
 class _ActionsMixin:
@@ -711,21 +713,25 @@ class _ActionsMixin:
             if err.get("code") == "missing_item":
                 try:
                     inv = self.bot.inventory()
-                    offhand = inv.get("offhand") if isinstance(inv, dict) else None
-                    off_name = str(offhand.get("name") or "").removeprefix("minecraft:") if isinstance(offhand, dict) else ""
-                    if off_name and off_name == norm_item:
-                        if norm_slot == "off-hand":
-                            return json.dumps(
-                                {"ok": True, "already_equipped": True, "item": norm_item, "slot": "off-hand"},
-                                ensure_ascii=False,
-                            )
-                        parsed["hint"] = (
-                            f"{norm_item} 当前已装备在副手(off-hand slot 45)，服务端 /equip 仅查主背包槽位；"
-                            "请先将盾牌/方块等其他物品装备到 off-hand 腾出该物品，或改用背包内其他工具。"
+                except (ApiError, httpx.HTTPError):
+                    return raw
+                offhand = inv.get("offhand") if isinstance(inv, dict) else None
+                off_name = str(offhand.get("name") or "").removeprefix("minecraft:") if isinstance(offhand, dict) else ""
+                if off_name and off_name == norm_item:
+                    if norm_slot == "off-hand":
+                        return json.dumps(
+                            {"ok": True, "already_equipped": True, "item": norm_item, "slot": "off-hand"},
+                            ensure_ascii=False,
                         )
-                        return json.dumps(parsed, ensure_ascii=False)
-                except Exception:
-                    pass
+                    if norm_slot == "hand" and norm_item in PICKAXE_TIERS and has_carried_shield(inv):
+                        budget_s, imminent = self._clamp_tool_budget(8.0)
+                        if not imminent and (restored := restore_offhand_pickaxe(self.bot, norm_item, budget_s)) is not None:
+                            return json.dumps(restored, ensure_ascii=False)
+                    parsed["hint"] = (
+                        f"{norm_item} 当前已装备在副手(off-hand slot 45)，服务端 /equip 仅查主背包槽位；"
+                        "请先将盾牌/方块等其他物品装备到 off-hand 腾出该物品，或改用背包内其他工具。"
+                    )
+                    return json.dumps(parsed, ensure_ascii=False)
         return raw
 
 

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from mc_agent.skills.mining._budget import (
+    _BudgetSession,
+    _CollarResupplyDeadline,
+    _MiningDeadline,
+    _MiningLifeChanged,
+    _MiningMovementInterrupted,
+)
 from mc_agent.skills.mining._base import (
-    deque,
-    Callable,
     copy,
     dataclasses,
-    inspect,
     json,
     math,
     os,
@@ -60,6 +64,7 @@ from mc_agent.skills.mining._base import (
     OFFSET_RETRY_STEPS,
     NODE_REJOIN_DISTANCE,
     SPINE_DESCEND_MIN_DELTA,
+    RADAR_SPINE_DESCEND_MIN_DELTA,
     RECRAFT_PICK_DURABILITY,
     MAX_IDLE_ITERATIONS,
     MAX_IDLE_SECONDS,
@@ -73,10 +78,6 @@ from mc_agent.skills.mining._base import (
     FLUID_ABORT_REASONS,
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
-    _MiningDeadline,
-    _CollarResupplyDeadline,
-    _MiningLifeChanged,
-    _BudgetSession,
     normalize_dfs_strategy,
     BranchSpec,
     ShaftEdge,
@@ -170,16 +171,21 @@ class _RunnerMixin:
             if scoped.ore_breaks:
                 result["ore_breaks"] = scoped.ore_breaks
             return result
-        except _MiningLifeChanged:
+        except (_MiningLifeChanged, _MiningMovementInterrupted) as exc:
+            self._explore_backtrack_stop = None
+            if act == "explore" and self._preserve_interrupted_branch(scoped, deadline_failure=None):
+                self._archive_current_shaft_to_ledger(mark_exhausted=False)
+            movement = exc if isinstance(exc, _MiningMovementInterrupted) else None
             result = {
                 "ok": False,
                 "requires_replan": True,
                 "action": act,
                 "strategy": self.strategy,
-                "stop_reason": "life_changed",
+                "stop_reason": movement.stop_reason if movement else "life_changed",
+                "dug_count": scoped.dug_count,
                 "pos_before": scoped.first_pos,
-                "pos_after": scoped.last_status.get("raw_pos", scoped.last_status.get("pos")),
-                "message": "本轮因生命状态或维度变化结束。请先确认当前位置和背包，再决定如何继续。",
+                "pos_after": movement.position if movement else scoped.last_status.get("raw_pos", scoped.last_status.get("pos")),
+                "message": "本轮采矿已中断。请核对当前站位和背包，再决定如何继续。",
                 "tree": self.snapshot(),
             }
             if scoped.ore_breaks:
@@ -429,6 +435,16 @@ class _RunnerMixin:
             }
 
 
+    def _water_reentry_refusal(self, action: str, stance: dict[str, Any]) -> dict[str, Any]:
+        pos = stance.get("raw_pos", stance.get("pos"))
+        return {
+            "ok": False, "requires_replan": True, "action": action, "strategy": self.strategy,
+            "stop_reason": "water_reentry_avoided", "pos_before": pos, "pos_after": pos,
+            "message": "旧矿道刚被积水中断。请沿干地离开进水点，选一个有支撑的干燥入口再 explore。",
+            "tree": self.snapshot(),
+        }
+
+
     @staticmethod
     def _report_explore_depth(
         result: dict[str, Any], *, target_y: int, budget: float, ascent_levels: set[int],
@@ -535,21 +551,6 @@ class _RunnerMixin:
         }
 
 
-    def _recover_failed_shaft_rejoin(
-        self, node: ShaftNode, pos: tuple[int, int, int], reason: str | None, *, min_hp_ref: list[float],
-    ) -> bool:
-        if reason != "cannot_reach_nearest_node" or pos[1] >= node.anchor[1] or not self._active_deep_branch_pending():
-            return False
-        current = _floor_pos(self.bot.status()["pos"])
-        if current[1] > pos[1]:
-            return False
-        if pos[1] > self.target_y + SPINE_DESCEND_MIN_DELTA:
-            return self._resume_explore_at_depth(node, current, min_hp_ref=min_hp_ref)
-        # Ore collection can leave the bot on a dry ledge just below the working spine.
-        if node.kind == "spine" and node.anchor[1] - current[1] <= SCAN_BAND:
-            return self._resume_local_branch(node.node_id, min_hp_ref=min_hp_ref)
-        return False
-
     def _run(
         self,
         *,
@@ -571,12 +572,13 @@ class _RunnerMixin:
             progressed_inward = self._climb_fence_progress(climb)
             progressed_on_route = self._climb_recorded_route_progress(climb)
             made_progress = climb["climbed"] > 0 or progressed_inward or progressed_on_route
-            ok_climb = bool(climb["reached"])
+            interrupted = climb.get("interrupted_by")
+            ok_climb = bool(climb["reached"]) and not interrupted
             # Never hand control back while the bot is floating: live n0152 drowned during the
             # model's next (empty) turns after unstick left it in_water.
             wet_after = False
             try:
-                if bool(self.bot.status().get("in_water")):
+                if not interrupted and self.bot.status().get("in_water"):
                     esc = self.skills.escape_water()
                     wet_after = bool(esc.get("in_water"))
                     if wet_after:
@@ -601,18 +603,18 @@ class _RunnerMixin:
                 "action": "climb_out",
                 "strategy": self.strategy,
                 "stop_reason": "surface_reached" if ok_climb else (
-                    "climb_progress" if made_progress else "climb_blocked"
+                    "climb_progress" if made_progress else interrupted or "climb_blocked"
                 ),
                 "climb": climb,
                 "message": (
-                    self._climb_arrival_message(climb)
-                    if ok_climb
+                    "沿记录路线回撤时受伤，已停止本轮。请先确认附近威胁和站位。" if interrupted
+                    else self._climb_arrival_message(climb) if ok_climb
                     else (self._climb_progress_message(climb)
                           if made_progress else "所有爬升方向均无法推进，请先处理障碍或换位置，避免原地重复 climb_out。")
                 ),
                 "tree": self.snapshot(),
             }
-            if not ok_climb and made_progress:
+            if not ok_climb and made_progress and not interrupted:
                 result["next_action"] = "climb_out"
             return result
         if act == "status":
@@ -874,17 +876,7 @@ class _RunnerMixin:
             self._scan_ore_radar(cur_pos, target_blocks=target_blocks, max_tier=max_tier0, geofence=geofence, force=True)
 
         if not self._switch_to_dry_collar_after_preemption(st0, cur_pos, geofence=geofence):
-            return {
-                "ok": False,
-                "requires_replan": True,
-                "action": act,
-                "strategy": self.strategy,
-                "stop_reason": "water_reentry_avoided",
-                "pos_before": st0.get("raw_pos", st0.get("pos")),
-                "pos_after": st0.get("raw_pos", st0.get("pos")),
-                "message": "旧矿道刚被积水中断。请沿干地离开进水点，选一个有支撑的干燥入口再 explore。",
-                "tree": self.snapshot(),
-            }
+            return self._water_reentry_refusal(act, st0)
 
         # A failed restore leaves its return route loaded. Recheck the queued descent on the next explore too.
         needs_layer_plan = replan_layer or self._has_stale_descent(
@@ -953,6 +945,8 @@ class _RunnerMixin:
                 self._init_collar(solid_pos, target_y=self.target_y, geofence=geofence, viable_dirs=viable_dirs)
         else:
             collar = self.nodes[self.collar_node_id]
+            if st0.get("on_ground") and not st0.get("in_water") and not st0.get("in_lava"):
+                self._resume_pending_ancestor_after_retreat(cur_pos)
             active = self.nodes.get(self.active_node_id or -1)
             if not self._tree_has_pending_branches():
                 self._archive_current_shaft_to_ledger(mark_exhausted=True)
@@ -1220,6 +1214,7 @@ class _RunnerMixin:
         last_excavated = len(self.excavated_positions)
         last_node_count = len(self.nodes)
         last_active_node = self.active_node_id
+        spine_descent_gap = RADAR_SPINE_DESCEND_MIN_DELTA if self.radar_enabled else SPINE_DESCEND_MIN_DELTA
         while stop_reason != "quota_reached" and time.monotonic() < deadline:
             # Spin guard: this loop is deadline-bounded only, so an iteration that neither
             # excavates, nor grows the tree, nor switches nodes would burn the whole slice
@@ -1245,15 +1240,22 @@ class _RunnerMixin:
                     # Stuck tree: try one in-slice relocation to a fresh collar before giving up,
                     # otherwise the next LLM round would hit the same dead end again.
                     if auto_relocations_this_slice < 1 and time.monotonic() + 8.0 < deadline:
+                        cur_now = _floor_pos(self.bot.status()["pos"])
+                        if self._below_collar_relocation_height(cur_now[1]):
+                            if self.active_node_id in self.nodes and self._resume_local_branch(
+                                self.active_node_id, min_hp_ref=min_hp_ref,
+                            ):
+                                continue
+                            stop_reason = "shaft_rejoin_blocked"
+                            break
                         auto_relocations_this_slice += 1
                         self._archive_current_shaft_to_ledger(mark_exhausted=True)
-                        self._clear_active_tree_only()
-                        cur_now = _floor_pos(self.bot.status().get("pos") or [0, 64, 0])
                         new_site = self._relocate_to_fresh_collar_site(
                             cur_now, geofence=geofence, deadline=deadline, min_hp_ref=min_hp_ref
                         )
                         new_dirs = self._probe_collar_dirs(new_site, geofence=geofence)
                         if new_site != cur_now and new_dirs:
+                            self._clear_active_tree_only()
                             self._init_collar(new_site, target_y=self.target_y, geofence=geofence, viable_dirs=new_dirs)
                             continue
                     stop_reason = "no_progress"
@@ -1292,12 +1294,16 @@ class _RunnerMixin:
 
             edge = node.edge_from_parent
             if (
-                node.kind == "spine" and edge is not None and not self.radar_enabled
-                and node.anchor[1] - self.target_y > SPINE_DESCEND_MIN_DELTA
+                node.kind == "spine" and (edge is not None or self.radar_enabled)
+                and node.anchor[1] - self.target_y > spine_descent_gap
                 and not any(b.kind == "stair_down" and b.branch_target_y == self.target_y for b in node.branches)
+                and (not self.radar_enabled or self._best_radar_target_for_anchor(node.anchor, at_spine=True) is None)
             ):
                 # An existing spine can still have the branch plan from its old target layer.
-                plan = self._spine_branches(edge.direction, node.anchor, geofence)
+                forward = edge.direction if edge is not None else next(
+                    (branch.direction for branch in node.branches if branch.kind == "spine_forward"), "north",
+                )
+                plan = self._spine_branches(forward, node.anchor, geofence)
                 if plan and plan[0].kind == "stair_down":
                     node.branches.insert(0, plan[0])
 
@@ -1401,11 +1407,7 @@ class _RunnerMixin:
                     # to unfinished work below it before walking up the shaft.
                     if self._resume_deepest_branch(node, min_hp_ref=min_hp_ref, descendants_only=True):
                         continue
-                ascent_ceiling = self._explore_backtrack_ceiling(min(cur_pos[1], node.anchor[1]))
-                if (
-                    (parent is not None and parent.anchor[1] > ascent_ceiling)
-                    or any(waypoint[1] > ascent_ceiling for waypoint in edge.waypoints)
-                ):
+                if self._backtrack_exceeds_explore_limit(edge, parent, min(cur_pos[1], node.anchor[1])):
                     if self._resume_local_branch(node.node_id, min_hp_ref=min_hp_ref):
                         continue
                     stop_reason = "shaft_rejoin_blocked"
@@ -1529,9 +1531,7 @@ class _RunnerMixin:
             catch_placed += int(edge_res["catch_placed"])
             deferred_added += int(edge_res["deferred_added"])
             mined_ores.extend(edge_res["mined_ores"])
-            if is_level and any(pt[1] != node.anchor[1] for pt in edge_res["waypoints"]):
-                # A sidestep or level corridor cannot connect nodes on different floors.
-                next_branch.status = "pending"
+            if is_level and self._preserve_displaced_level_edge(node, next_branch, edge_res):
                 stop_reason = er if er in {"hurt", "not_ready", "pickaxe_low"} else "movement_not_confirmed"
                 break
             if er == "dig_cell_avoided":
@@ -1577,7 +1577,7 @@ class _RunnerMixin:
                 if not is_up:
                     waypoints = edge_res["waypoints"]
                     verified_route = _descending_waypoint_prefix(waypoints, node.anchor[1])
-                    if len(verified_route) < len(waypoints):
+                    if end_anchor != waypoints[-1] or len(verified_route) < len(waypoints):
                         next_branch.status = "pending"
                         if verified_route and verified_route[0] == node.anchor:
                             descent = node.anchor[1] - verified_route[-1][1]
@@ -1917,4 +1917,3 @@ class _RunnerMixin:
         if self._utility_blocks_backtrack(stop_reason):
             out_res["message"] = "目标层的矿道受阻。请根据阻挡坐标从同层绕行或清理可安全移除的障碍，再继续 explore。"
         return out_res
-

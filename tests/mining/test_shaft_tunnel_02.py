@@ -71,15 +71,66 @@ def test_exhausted_descent_stops_before_compounding_short_backtracks(monkeypatch
                 branches=[BranchSpec("stair_down", d, 20, status="pruned", offset_tried=True) for d in DIRECTIONS],
             )
         result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=6)
+        world.pos[2] += 0.3
+        retry = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=6)
         explore_steps = list(world.visited_blocks)
         retreat = engine.run(action="return_collar", max_duration_s=10)
 
     assert result["stop_reason"] == "shaft_rejoin_blocked"
     assert result["pos_after"][1] == 45
+    assert retry["stop_reason"] == "shaft_rejoin_blocked" and retry["pos_after"][1] == 45
     assert min(y for _, y, _ in explore_steps) <= 39
     assert max(y for _, y, _ in explore_steps) == 45
     assert engine.collar_node_id == collar.node_id
     assert retreat["pos_after"][1] == collar_y
+
+
+def test_explore_after_retreat_skips_the_spent_tip_for_an_upper_pending_branch(monkeypatch) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec, DIRECTIONS
+
+    route = [(65 - y, y, 0) for y in range(65, 18, -1)]
+    world = _MockMineWorld(
+        start_pos=(46.5, 19.0, 0.5), surface_y=65,
+        inventory_items=[{"name": "diamond_pickaxe", "count": 1, "slot": 9}],
+    )
+    for x, y, z in route:
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    world.blocks[(20, 44, -1)] = "diamond_ore"
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+
+    with BotSession("tok", bot_username="ResumePendingAncestor", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=route[0], parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, 65
+        junction = engine._create_node(
+            kind="switchback", anchor=route[20], parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", route[:21]),
+            branches=[BranchSpec("stair_down", "north", 99, branch_target_y=-54)],
+        )
+        transit = engine._create_node(
+            kind="switchback", anchor=route[22], parent_id=junction.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", route[20:23]), branches=[],
+        )
+        spent = engine._create_node(
+            kind="switchback", anchor=route[-1], parent_id=transit.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", route[22:]),
+            branches=[BranchSpec("stair_down", d, 73, status="pruned", offset_tried=True) for d in DIRECTIONS],
+        )
+        args = dict(target="diamond", target_y=-54, goal_count=1, max_duration_s=20, strategy="fishbone")
+        blocked = engine.run(**args)
+        assert blocked["stop_reason"] == "shaft_rejoin_blocked"
+        assert blocked["pos_after"][1] == 19
+        assert not world.dig_log
+
+        world.pos[:] = [0.5, 65.0, 0.5]
+        world.visited_blocks.clear()
+        resumed = engine.run(**args)
+
+    assert resumed["stop_reason"] == "quota_reached"
+    assert resumed["target_gained"] == 1
+    assert min(y for _, y, _ in world.visited_blocks) >= 44
+    assert engine.collar_node_id == collar.node_id
+    assert engine.nodes[spent.node_id].edge_from_parent.waypoints == route[22:]
 
 
 @pytest.mark.parametrize("local_branch_available", [True, False])
@@ -515,8 +566,9 @@ def test_stair_control_aims_toward_the_landing(dz, dy, monkeypatch) -> None:
     assert len(controls) == 1
 
 
-@pytest.mark.parametrize("beyond", ["dry", "cliff", "unobserved", "deep_drop"])
-def test_descending_move_never_falls_back_to_unchecked_forward_control(monkeypatch, beyond) -> None:
+@pytest.mark.parametrize("beyond", ["dry", "cliff", "unobserved", "read_timeout", "deep_drop"])
+@pytest.mark.parametrize("recorded", [False, True], ids=["excavated", "recorded"])
+def test_descending_move_never_falls_back_to_unchecked_forward_control(monkeypatch, beyond, recorded) -> None:
     step_y = 78 if beyond == "deep_drop" else 82
     start, step = (0, 83, 0), (0, step_y, 1)
     world = _MockMineWorld(start_pos=(0.5, 83.0, 0.5), surface_y=100)
@@ -533,8 +585,11 @@ def test_descending_move_never_falls_back_to_unchecked_forward_control(monkeypat
         endpoint = request.url.path.rsplit("/", 1)[-1]
         if endpoint == "move_to":
             return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
-        if endpoint == "get_block" and beyond == "unobserved" and json.loads(request.content)["pos"] == [0, 81, 2]:
-            return httpx.Response(200, json={"ok": False, "error": {"code": "chunk_not_loaded"}})
+        if endpoint == "get_block" and json.loads(request.content)["pos"] == [0, 81, 2]:
+            if beyond == "unobserved":
+                return httpx.Response(200, json={"ok": False, "error": {"code": "chunk_not_loaded"}})
+            if beyond == "read_timeout":
+                raise httpx.ReadTimeout("runout block read timed out")
         if endpoint == "control":
             controls.append(json.loads(request.content))
             world.pos[:] = [0.5, 82.0, 1.5] if beyond == "dry" else [0.5, 60.0, 2.5]
@@ -542,14 +597,192 @@ def test_descending_move_never_falls_back_to_unchecked_forward_control(monkeypat
 
     with BotSession("tok", bot_username="StairRunout", transport=httpx.MockTransport(handler)) as bot:
         engine = MacroSkills(bot).mining_dfs
-        result = engine._move_excavated_step(step, from_cell=start, head_cells=[(0, step_y + 1, 1)], cache={},
-                                             deadline=math.inf, min_hp=20.0)
+        if recorded:
+            moved, _ = engine._walk_waypoints([start, step], min_hp_ref=[20.0])
+            assert moved is (beyond == "dry")
+        else:
+            failure = engine._move_excavated_step(step, from_cell=start, head_cells=[(0, step_y + 1, 1)], cache={},
+                                                   deadline=math.inf, min_hp=20.0)
+            assert failure == (None if beyond == "dry" else "movement_not_confirmed")
 
     if beyond == "dry":
-        assert result is None and len(controls) == 1
+        assert len(controls) == 1
         assert world.pos == [0.5, 82.0, 1.5]
     else:
         assert not controls
-        assert result == "movement_not_confirmed"
         assert world.pos == [0.5, 83.0, 0.5]
+
+
+@pytest.mark.parametrize("supported_runout", [True, False])
+def test_recorded_level_walk_checks_both_forward_fallbacks(monkeypatch, supported_runout) -> None:
+    start, landing = (0, 20, 0), (1, 20, 0)
+    world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=30)
+    for x in range(6):
+        world.blocks[(x, 20, 0)] = world.blocks[(x, 21, 0)] = "air"
+    if not supported_runout:
+        for y in range(8, 20):
+            world.blocks[(2, y, 0)] = "air"
+    controls = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "move_to":
+            return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        if endpoint == "control":
+            controls.append(json.loads(request.content))
+            if not supported_runout:
+                world.pos[:] = [2.5, 8.0, 0.5]
+            elif "yaw" in controls[-1]:
+                world.pos[:] = [1.5, 20.0, 0.5]
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="RecordedLevelRunout", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        walked, reason = engine._walk_waypoints([start, landing], min_hp_ref=[20.0], resume_edge_kind="branch_leaf")
+
+    assert len(controls) == (2 if supported_runout else 0)
+    assert walked is supported_runout
+    if supported_runout:
+        assert "yaw" not in controls[0] and "yaw" in controls[1]
+        assert world.pos == [1.5, 20.0, 0.5]
+    else:
+        assert reason.startswith("backtrack_blocked@1,20,0")
+        assert world.pos == [0.5, 20.0, 0.5]
+
+
+@pytest.mark.parametrize("runout_drop", [0, 1, 2])
+def test_excavated_level_step_checks_past_its_supported_landing(monkeypatch, runout_drop) -> None:
+    world = _MockMineWorld(start_pos=(0.5, 11.0, 0.5), surface_y=20)
+    start, landing = (0, 11, 0), (0, 11, 1)
+    for y in (11, 12):
+        world.blocks[(0, y, 0)] = "air"
+    for y in range(11 - runout_drop, 13):
+        world.blocks[(0, y, 2)] = "air"
+    controls = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "move_to":
+            return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        if endpoint == "control":
+            controls.append(json.loads(request.content))
+            world.pos[:] = [0.5, 11.0 - runout_drop, 2.5 if runout_drop else 1.5]
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="LevelRunout", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        edge = engine._dig_level_edge(direction="south", steps=1, target_blocks=(), parent_node_id=0,
+                                      geofence=None, deadline=math.inf, min_hp_ref=[20.0])
+
+    assert len(world.dig_log) == 2
+    assert len(controls) == int(not runout_drop)
+    assert edge["steps_done"] == int(not runout_drop)
+    assert edge["stop_reason"] == ("movement_not_confirmed" if runout_drop else "completed")
+    assert edge["waypoints"] == ([start] if runout_drop else [start, landing])
+
+
+@pytest.mark.parametrize("confirmed_steps", [0, 4])
+def test_failed_level_step_keeps_only_the_walked_route_for_return(monkeypatch, confirmed_steps) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    start = (0, 11, 0)
+    drop = (confirmed_steps + 2, 9, 0)
+    world = _MockMineWorld(start_pos=(0.5, 11.0, 0.5), surface_y=20)
+    world.blocks[start] = world.blocks[(0, 12, 0)] = "air"
+    for y in range(9, 13):
+        world.blocks[(drop[0], y, 0)] = "air"
+    dropped = False
+
+    def handler(request):
+        nonlocal dropped
+        target = json.loads(request.content) if request.url.path.endswith("/move_to") else {}
+        if (target.get("x"), target.get("y"), target.get("z")) == (confirmed_steps + 1.5, 11.0, 0.5):
+            assert not dropped
+            dropped = True
+            world.pos[:] = [drop[0] + 0.5, 9.0, 0.5]
+            return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="KeepWalkedLevelEdge", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        branch = BranchSpec("spine_forward", "east", 8)
+        collar = engine._create_node(kind="collar", anchor=start, parent_id=None, edge_from_parent=None, branches=[branch])
+        engine.collar_node_id = collar.node_id
+        engine.collar_ceiling_y = 11
+        engine.target_y = 11
+        result = engine.run(target="iron", target_y=11, goal_count=1)
+
+        assert dropped and result["stop_reason"] == "movement_not_confirmed"
+        assert result["pos_after"] == [drop[0] + 0.5, 9.0, 0.5]
+        assert drop not in engine.known_corridor_positions
+        tip = engine.nodes[engine.active_node_id]
+        if not confirmed_steps:
+            assert tip is collar and branch.status == "pending"
+            return
+
+        assert tip.anchor == (confirmed_steps, 11, 0)
+        assert tip.edge_from_parent.waypoints == [(x, 11, 0) for x in range(confirmed_steps + 1)]
+        assert tip.branches[0].steps == 8 - confirmed_steps
+        assert engine.ledger.saved_shafts[0]["active_node_id"] == tip.node_id
+
+        # A safe return onto the previously walked corridor makes that route usable again.
+        world.pos[:] = [confirmed_steps + 0.5, 11.0, 0.5]
+        before_return = list(world.dig_log)
+        returned = engine.run(action="return_collar")
+
+    assert returned["stop_reason"] == "returned_to_collar"
+    assert world.pos == [0.5, 11.0, 0.5]
+    assert world.dig_log == before_return
+
+
+@pytest.mark.parametrize("dry_descent", [True, False])
+def test_blocked_same_level_rejoin_uses_only_a_verified_descent(monkeypatch, dry_descent) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    original_collar, blocked, start = (0, 66, 0), (12, 54, 0), (9, 54, 0)
+    world = _MockMineWorld(start_pos=(9.5, 54.0, 0.5), surface_y=66)
+    for x, y, z in (start, blocked):
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    world.blocks[(12, 53, 0)] = "air"
+    world.blocks[(9, 52, 1)] = "stone" if dry_descent else "bedrock"
+    for x, z in ((8, 0), (10, 0), (9, -1)):
+        world.blocks[(x, 52, z)] = "bedrock"
+    world.blocks[(9, 53, 1)] = "iron_ore"
+    attempted_positions = []
+
+    def handler(request):
+        if request.url.path.endswith("/move_to"):
+            body = json.loads(request.content)
+            target = tuple(math.floor(body[axis]) for axis in "xyz")
+            attempted_positions.append(target)
+            if target == blocked:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "unsafe_landing"}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="DryRejoinAtSameDepth", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=original_collar, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, original_collar[1]
+        anchor = engine._create_node(
+            kind="switchback", anchor=blocked, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", [original_collar, blocked]),
+            branches=[BranchSpec("offset_retry", "east", 38, sidestep_dir="north", resume_kind="stair_down")],
+        )
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20)
+
+    assert attempted_positions[0] == blocked
+    if dry_descent:
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == 1 and result["pos_after"][1] == 53
+        assert engine.nodes[engine.collar_node_id].anchor == start
+        assert any(shaft["collar_anchor"] == list(original_collar) for shaft in engine.ledger.saved_shafts)
+    else:
+        assert result["stop_reason"] == "cannot_reach_nearest_node"
+        assert attempted_positions == [blocked]
+        assert not world.dig_log
+        assert engine.nodes[engine.active_node_id] is anchor
 

@@ -219,6 +219,97 @@ def test_mid_slice_dig_timeout_requires_confirmed_action_release(monkeypatch, re
     assert budget.dug_count == 1
 
 
+@pytest.mark.parametrize("displaced", [(6, 8, 1), (2, 21, 0)], ids=["deep_drop", "unconfirmed_adjacent"])
+def test_descent_deadline_only_preserves_confirmed_waypoints(monkeypatch, displaced) -> None:
+    import mc_agent.skills.mining_dfs as mining
+
+    clock = _MiningClock()
+    monkeypatch.setattr(mining.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mining.time, "sleep", clock.sleep)
+    start = (0, 24, 0)
+    confirmed = (2, 22, 0)
+    landing = [displaced[0] + 0.5, float(displaced[1]), displaced[2] + 0.5]
+    world = _MockMineWorld(start_pos=(0.5, 24.0, 0.5), surface_y=64)
+    world.blocks[start] = world.blocks[(0, 25, 0)] = "air"
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "move_to":
+            body = json.loads(request.content)
+            if (body.get("x"), body.get("y"), body.get("z")) == (3.5, 21.0, 0.5):
+                world.pos[:] = landing
+                world.blocks[displaced] = "air"
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        if endpoint == "status" and world.pos == landing:
+            clock.now = engine._deadline
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="TimedStairLanding", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine._init_collar(start, target_y=16, geofence=None, viable_dirs=["east"])
+        if displaced[1] == 8:
+            engine._record_corridor(displaced)  # Older corridor, disconnected from this stair.
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20, strategy="fishbone")
+
+    assert result["pos_after"] == landing and result["dug_count"] > 0
+    assert result["stop_reason"] == "time_slice_progress"
+    tip = engine.nodes[engine.active_node_id]
+    assert tip.anchor == confirmed
+    assert tip.edge_from_parent.waypoints == [start, (1, 23, 0), confirmed]
+    assert tip.branches[0].status == "pending" and tip.branches[0].steps == 6
+
+
+@pytest.mark.parametrize("movement", ["move_to", "control"])
+@pytest.mark.parametrize(("reply", "reason"), [
+    ({"ok": False, "error": {"code": "interrupted", "cause": "hurt"}}, "hurt"),
+    ({"ok": True, "result": {"interrupted_by": "hurt", "pos": [2.5, 62.0, 0.5]}}, "hurt"),
+    ({"ok": True, "result": {"interrupted_by": "stop"}}, "interrupted"),
+    ({"ok": False, "error": {"code": "dead"}}, "life_changed"),
+])
+def test_dfs_honors_movement_interruptions(monkeypatch, movement, reply, reason) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    world = _MockMineWorld(start_pos=(0.5, 64.0, 0.5), surface_y=64)
+    movements = []
+    interrupted = False
+
+    def handler(request):
+        nonlocal interrupted
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if interrupted and endpoint in {"move_to", "control", "look", "dig", "equip", "place"}:
+            pytest.fail(f"DFS sent {endpoint} after an interrupted movement")
+        if endpoint in {"move_to", "control"}:
+            movements.append(endpoint)
+            if len(movements) == 2 and movement == "control":
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+            if len(movements) == (2 if movement == "move_to" else 3):
+                interrupted = True
+                if "pos" in reply.get("result", {}):
+                    world.pos[:] = reply["result"]["pos"]
+                return httpx.Response(200, json=reply)
+        if endpoint == "look":
+            return httpx.Response(200, json={"ok": True, "result": {}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="InterruptedDescent", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=(0, 64, 0), parent_id=None,
+                                     edge_from_parent=None, branches=[BranchSpec("stair_down", "east", 8)])
+        engine.collar_node_id = collar.node_id
+        result = engine.run(target="iron", target_y=16, goal_count=1)
+        tip = engine.nodes[engine.active_node_id]
+
+    assert interrupted
+    assert movements[-1] == movement
+    assert result["stop_reason"] == reason
+    assert result["pos_after"] == reply.get("result", {}).get("pos")
+    assert result["ok"] is False and result["requires_replan"] is True
+    assert result["dug_count"] == len(world.dig_log) > 0
+    assert tip.anchor == (1, 63, 0)
+    assert tip.edge_from_parent.waypoints == [collar.anchor, tip.anchor]
+
+
 @pytest.mark.parametrize("other_branch_cooling", [False, True])
 def test_cooling_leaf_resumes_a_pending_branch_at_the_same_depth(monkeypatch, other_branch_cooling: bool) -> None:
     from mc_agent.skills.mining_dfs import BranchSpec
@@ -504,6 +595,8 @@ def test_budget_cutoff_preserves_partial_edge_for_the_next_call(monkeypatch, sta
             eng._record_corridor((0, 20, start_z))
             world.pos = [1.5, float(landing_y), start_z + 0.5]
             eng.bot.status()
+            if resumable:
+                eng._record_corridor((1, landing_y, start_z))
             clock.now = kwargs["deadline"]
             eng.bot.call("dig", {"pos": [2, 18, 0]})
 

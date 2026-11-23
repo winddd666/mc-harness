@@ -114,6 +114,20 @@ from mc_agent.skills.macro._base import (
 )
 
 
+def _stair_filler(counts: dict[str, int], excluded: set[str] | frozenset[str] = frozenset()) -> str | None:
+    candidates = STAIR_FILLER_BLOCKS
+    if _best_pickaxe_in_inv(counts)[1] < PICKAXE_TIERS["stone_pickaxe"]:
+        stone_inputs = {"cobblestone", "cobbled_deepslate", "blackstone"}
+        candidates = tuple(sorted(candidates, key=lambda name: name in stone_inputs))
+    for name in candidates:
+        if name not in excluded and counts.get(name, 0) >= 1:
+            return name
+    for name, count in sorted(counts.items()):
+        if name not in excluded and count >= 1 and name.endswith("_planks"):
+            return name
+    return None
+
+
 class _StaircaseMixin:
     def _dig_pillar_up(self, steps: int = 4, stop_on_ore: bool = True) -> dict[str, Any]:
         """Dig 1x1 overhead safely and jump-place underfoot blocks to climb straight up."""
@@ -128,20 +142,6 @@ class _StaircaseMixin:
         def _bname(pos_xyz: list[int]) -> str:
             res = self.bot.call("get_block", {"pos": pos_xyz})
             return str(res.get("name") or res.get("block") or "air").removeprefix("minecraft:")
-
-        def _pick_filler() -> str | None:
-            counts = _inventory_counts(self.bot)
-            filler_candidates = STAIR_FILLER_BLOCKS
-            if _best_pickaxe_in_inv(counts)[1] < PICKAXE_TIERS["stone_pickaxe"]:
-                stone_inputs = {"cobblestone", "cobbled_deepslate", "blackstone"}
-                filler_candidates = tuple(sorted(filler_candidates, key=lambda name: name in stone_inputs))
-            for cand in filler_candidates:
-                if counts.get(cand, 0) >= 1:
-                    return cand
-            for name, cnt in sorted(counts.items()):
-                if cnt >= 1 and name.endswith("_planks"):
-                    return name
-            return None
 
         def _confirm_pillar_surface(cur: list[float]) -> dict[str, Any] | None:
             cx, cy, cz = (math.floor(float(v)) for v in cur)
@@ -278,7 +278,7 @@ class _StaircaseMixin:
                 if dig_abort:
                     break
 
-                filler = _pick_filler()
+                filler = _stair_filler(_inventory_counts(self.bot))
                 if not filler:
                     stop_reason = "missing_step_support"
                     break
@@ -736,17 +736,6 @@ class _StaircaseMixin:
                 except ApiError:
                     pass
 
-        def _pick_step_filler(exclude: set[str] | None = None) -> str | None:
-            excluded = exclude or set()
-            counts = _inventory_counts(self.bot)
-            for cand in STAIR_FILLER_BLOCKS:
-                if cand not in excluded and counts.get(cand, 0) >= 1:
-                    return cand
-            for name, cnt in sorted(counts.items()):
-                if name not in excluded and cnt >= 1 and name.endswith("_planks"):
-                    return name
-            return None
-
         def _settled_position(cur: list[float]) -> list[float]:
             for _ in range(6):
                 time.sleep(0.1)
@@ -811,6 +800,7 @@ class _StaircaseMixin:
         steps_done = 0
         dug_count = 0
         placed_count = 0
+        placed_materials: dict[str, int] = {}
         stop_reason = "completed"
         matched_ores: list[dict[str, Any]] = []
         last_error: dict[str, Any] | None = None
@@ -1156,6 +1146,8 @@ class _StaircaseMixin:
                             steps_done += int(recovery.get("steps_done") or 0)
                             dug_count += int(recovery.get("dug_count") or 0)
                             placed_count += int(recovery.get("placed_count") or 0)
+                            _merge_counts(placed_materials, recovery.get("placed_materials") or {})
+                            self.bot.progress.update(placed_count=placed_count, placed_materials=placed_materials)
                             stop_reason = "pillar_fallback"
                             fallback_count += 1
                             self._pillar_fallbacks[column] = (fallback_count, time.monotonic() + 120.0)
@@ -1169,13 +1161,15 @@ class _StaircaseMixin:
                     # findItem (r13: cobblestone reported but place said none).
                     # Fall through to other solid fillers before giving up.
                     rejected_fillers: set[str] = set()
-                    filler = _pick_step_filler()
+                    filler = _stair_filler(_inventory_counts(self.bot))
                     placed_ok = False
                     place_failures = 0
                     while filler:
                         try:
                             self.bot.call("place", {"item": filler, "pos": [nx, by, nz]})
                             placed_count += 1
+                            placed_materials[filler] = placed_materials.get(filler, 0) + 1
+                            self.bot.progress.update(placed_count=placed_count, placed_materials=placed_materials)
                             placed_ok = True
                             break
                         except ApiError as err:
@@ -1190,7 +1184,7 @@ class _StaircaseMixin:
                             if err.code != "missing_item":
                                 break
                             rejected_fillers.add(filler)
-                            filler = _pick_step_filler(exclude=rejected_fillers)
+                            filler = _stair_filler(_inventory_counts(self.bot), rejected_fillers)
                     if not placed_ok:
                         stop_reason = "missing_step_support"
                         break
@@ -1258,13 +1252,13 @@ class _StaircaseMixin:
                     )
         if placed_count > 0:
             out_stair["placed_count"] = placed_count
+            out_stair["placed_materials"] = placed_materials
         if blocker_info is not None:
             out_stair["blocker"] = blocker_info
         if last_error is not None:
             out_stair["last_error"] = last_error
         if stop_reason == "pillar_fallback":
             out_stair["fallback"] = "pillar"
-            out_stair["placed_materials"] = recovery["placed_materials"]
             if fallback_count >= 2:
                 out_stair["requires_replan"] = True
                 out_stair["hint"] = "同一站位已两次自动垫高。请用 mc_move_to 或 mc_skill_unstick 换到有支撑的站位，再规划阶梯。"

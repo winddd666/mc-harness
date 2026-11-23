@@ -74,7 +74,12 @@ def test_staircase_up_retries_another_filler_when_server_rejects_item() -> None:
         if path == "status":
             result = {"pos": pos, "on_ground": True}
         elif path == "inventory":
-            result = {"items": [{"name": "cobblestone", "count": 8}, {"name": "netherrack", "count": 8}]}
+            result = {"items": [
+                {"name": "cobblestone", "count": 8}, {"name": "netherrack", "count": 8},
+                {"name": "stone_pickaxe", "count": 1},
+            ]}
+        elif path == "equip":
+            result = {"held": {"name": "stone_pickaxe", "count": 1}}
         elif path == "get_block":
             result = {"name": "stone" if body["pos"] == [0, 29, -1] else "air"}
         elif path == "place":

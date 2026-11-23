@@ -767,8 +767,30 @@ class _EscapeUnstickMixin:
             return {"ok": False, "reason": "no_roof_block"}
 
         st = self.bot.status()
-        pos = st.get("pos") or [0.0, 64.0, 0.0]
+        pos = st.get("pos")
+        if not pos:
+            return {"ok": False, "requires_replan": True, "reason": "position_unavailable"}
         bx, by, bz = math.floor(float(pos[0])), math.floor(float(pos[1])), math.floor(float(pos[2]))
+
+        def same_life(state: dict[str, Any]) -> bool:
+            return (
+                state.get("alive") is not False and state.get("ready") is not False
+                and all(state.get(key) == st.get(key) for key in ("last_death", "dimension"))
+            )
+
+        def grounded_in_shaft(state: dict[str, Any], feet_y: int) -> bool:
+            cur = state.get("pos")
+            grounded = state.get("on_ground")
+            # Compare world-space bounds so a wall-touching coordinate survives float subtraction error.
+            return bool(
+                cur and (grounded is True if urgent else grounded is not False)
+                and not (state.get("in_water") or state.get("in_lava"))
+                and feet_y - 0.2 <= cur[1] <= feet_y + 0.2
+                and bx + 0.3 <= cur[0] <= bx + 0.7 and bz + 0.3 <= cur[2] <= bz + 0.7
+            )
+
+        if not same_life(st):
+            return {"ok": False, "requires_replan": True, "reason": "life_unavailable", "life_unavailable": True}
 
         fluid_or_bedrock = {"water", "lava", "flowing_water", "flowing_lava", "bedrock"}
         non_solid_floor = {"air", "cave_air", "void_air", "water", "lava", "flowing_water", "flowing_lava"}
@@ -836,12 +858,14 @@ class _EscapeUnstickMixin:
 
         # A bot straddling the edge remains supported by its neighbor when
         # the nominal foot block is dug. Center it before opening the shaft.
-        body_t = (st.get("last_death") or {}).get("t")
         for _ in range(5):
             actual = self.bot.status()
-            cur = actual.get("pos") or pos
-            if (math.floor(cur[0]), math.floor(cur[1]), math.floor(cur[2])) != (bx, by, bz) or (actual.get("last_death") or {}).get("t") != body_t:
-                return {"ok": False, "requires_replan": True, "reason": "position_changed_before_dig", "pos_after": cur}
+            cur = actual.get("pos")
+            if not same_life(actual) or not cur or tuple(map(math.floor, cur[:3])) != (bx, by, bz):
+                return {"ok": False, "requires_replan": True, "reason": "position_changed_before_dig",
+                        "pos_after": cur, "life_unavailable": not same_life(actual)}
+            if urgent and actual.get("on_ground") is not True:
+                return {"ok": False, "requires_replan": True, "reason": "not_grounded", "pos_after": cur}
             if max(abs(cur[0] - bx - 0.5), abs(cur[2] - bz - 0.5)) <= 0.16:
                 break
             try:
@@ -882,20 +906,25 @@ class _EscapeUnstickMixin:
             try:
                 # An urgent bunker already has roof material. Chasing drops
                 # between each dig can add eight seconds per block.
-                self.bot.call("dig", {"pos": s_pos, "collect": not urgent, "stop_on": ["hurt", "death"]})
-                dug.append({"pos": s_pos, "block": b_name})
+                result = self.bot.call("dig", {"pos": s_pos, "collect": not urgent, "stop_on": ["hurt", "death"]})
+                interrupted = result.get("interrupted_by")
+                if not interrupted or result.get("dug"):
+                    dug.append({"pos": s_pos, "block": b_name})
+                if interrupted:
+                    dead = interrupted in {"death", "died", "dead"}
+                    return {"ok": False, "requires_replan": True, "reason": "dig_failed", "dug": dug,
+                            "failed_pos": s_pos, "error": "dead" if dead else "interrupted",
+                            "message": f"dig interrupted by {interrupted}", "life_unavailable": dead}
                 # The dig response is not evidence the bot fell into its hole.
                 # Never close the roof over an empty shaft next to the bot.
                 for _ in range(10):
                     fell = self.bot.status()
-                    fallen_pos = fell.get("pos") or pos
-                    if fell.get("alive") is False or (fell.get("last_death") or {}).get("t") != body_t:
-                        break
-                    if abs(float(fallen_pos[1]) - s_pos[1]) <= 0.2 and max(abs(fallen_pos[0] - bx - 0.5), abs(fallen_pos[2] - bz - 0.5)) <= 0.2 and fell.get("on_ground") is not False:
+                    if not same_life(fell) or grounded_in_shaft(fell, s_pos[1]):
                         break
                     time.sleep(0.1)
-                if fell.get("alive") is False or (fell.get("last_death") or {}).get("t") != body_t or abs(float(fallen_pos[1]) - s_pos[1]) > 0.2 or max(abs(fallen_pos[0] - bx - 0.5), abs(fallen_pos[2] - bz - 0.5)) > 0.2:
-                    return {"ok": False, "requires_replan": True, "reason": "shaft_entry_not_confirmed", "dug": dug, "pos_after": fallen_pos}
+                if not same_life(fell) or not grounded_in_shaft(fell, s_pos[1]):
+                    return {"ok": False, "requires_replan": True, "reason": "shaft_entry_not_confirmed", "dug": dug,
+                            "pos_after": fell.get("pos"), "life_unavailable": not same_life(fell)}
             except ApiError as exc:
                 return {
                     "ok": False,
@@ -912,6 +941,10 @@ class _EscapeUnstickMixin:
         roof_placed = False
         roof_error: dict[str, str] | None = None
         if roof_item:
+            before_roof = self.bot.status()
+            if not same_life(before_roof) or not grounded_in_shaft(before_roof, by - 3):
+                return {"ok": False, "requires_replan": True, "reason": "shaft_entry_not_confirmed", "dug": dug,
+                        "pos_after": before_roof.get("pos"), "life_unavailable": not same_life(before_roof)}
             try:
                 self.bot.call("place", {"item": roof_item, "pos": roof_pos})
                 roof_placed = _block_name(roof_pos) == roof_item
@@ -919,12 +952,14 @@ class _EscapeUnstickMixin:
                 roof_error = {"code": exc.code, "message": exc.message}
 
         st_after = self.bot.status()
-        final_pos = st_after.get("pos") or pos
-        inside = abs(float(final_pos[1]) - (by - 3)) <= 0.2 and max(abs(final_pos[0] - bx - 0.5), abs(final_pos[2] - bz - 0.5)) <= 0.2
+        life_unavailable = not same_life(st_after)
+        inside = not life_unavailable and grounded_in_shaft(st_after, by - 3)
         return {
             "ok": roof_placed and inside,
             "requires_replan": not (roof_placed and inside),
             "inside_shaft": inside,
+            "life_unavailable": life_unavailable,
+            **({"reason": "shaft_entry_not_confirmed"} if not inside else {}),
             "origin": [bx, by, bz],
             "floor_pos": floor_pos,
             "floor_block": floor_block,
