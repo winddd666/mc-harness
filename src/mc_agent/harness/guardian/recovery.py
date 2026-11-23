@@ -749,7 +749,11 @@ class _RecoveryMixin:
                 if not result.get("already_dry") or result.get("respawned"):
                     return {**result, "ok": bool(recovery.get("ok")), "mode": "lava_escape"}
         ranged_target = (self._extract_hostile_info({"nearest_hostile": attacker})[0] or nh_name) in RANGED_MOBS
-        retreat_only = ranged or low_health or ranged_target or (
+        airborne_retreat = (
+            dimension == "overworld" and status.get("on_ground") is False
+            and not (status.get("in_water") or status.get("in_lava"))
+        )
+        retreat_only = airborne_retreat or ranged or low_health or ranged_target or (
             dimension == "overworld" and isinstance(skills, MacroSkills)
             and best_melee_weapon_in_inv(counts) is None and not self._inside_own_shaft()
         )
@@ -923,8 +927,9 @@ class _RecoveryMixin:
                         **({"other_shooters": other_shooters} if other_shooters else {}),
                         **({"other_melee": other_melee} if other_melee else {}),
                         **({"use_nearest_hostile": False} if resolve_melee and pos is None else {}),
-                        **({"verify_live_shooters": True, "expected_life": (status.get("dimension"), status.get("last_death"))}
-                           if ranged and verify_live_shooters else {}),
+                        **({"verify_live_shooters": True} if ranged and verify_live_shooters else {}),
+                        **({"expected_life": (status.get("dimension"), status.get("last_death"))}
+                           if airborne_retreat or (ranged and verify_live_shooters) else {}),
                     )
             except _RecoveryBudgetExceeded:
                 self._stop_after_recovery_timeout()

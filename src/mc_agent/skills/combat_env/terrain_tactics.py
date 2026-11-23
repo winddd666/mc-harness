@@ -514,7 +514,7 @@ class _TerrainTacticsMixin:
 
 
     def douse_in_adjacent_water(self, before: dict[str, Any]) -> dict[str, Any]:
-        """Reach adjacent shallow water only across verified, supported terrain."""
+        """Reach nearby shallow water only across verified, supported terrain."""
         ox, oy, oz = before["pos"][:3]
         bx, by, bz = math.floor(ox), math.floor(oy + 0.05), math.floor(oz)
         self.invalidate_block_cache()
@@ -523,7 +523,9 @@ class _TerrainTacticsMixin:
             block = self._get_block_name(x, y, z, strict=True)
             return bool(block) and block not in HAZARD_BLOCK_TYPES and _is_solid_ground(block)
 
-        for dx, dz in CARDINAL_VECTORS.values():
+        adjacent = tuple(CARDINAL_VECTORS.values())
+        offsets = (*adjacent, (1, 1), (1, -1), (-1, 1), (-1, -1), *((2 * dx, 2 * dz) for dx, dz in adjacent))
+        for dx, dz in offsets:
             wx, wz = bx + dx, bz + dz
             water_y = next((y for y in (by, by - 1) if self._get_block_name(wx, y, wz, strict=True) == "water"), None)
             if water_y is None or not safe_floor(wx, water_y - 1, wz):
@@ -554,7 +556,7 @@ class _TerrainTacticsMixin:
                 return {"ok": False, "reason": "position_or_hazard_changed"}
             try:
                 self.bot.call(
-                    "move_to", {"x": x, "y": water_y, "z": z, "range": 0.2, "timeout": 650, "stop_on": ["death"]},
+                    "move_to", {"x": x, "y": water_y, "z": z, "range": 0.2, "timeout": 650 if (dx, dz) in adjacent else 850, "stop_on": ["death"]},
                     timeout_s=0.95, allow_reauth=False,
                 )
             except (ApiError, httpx.HTTPError) as error:

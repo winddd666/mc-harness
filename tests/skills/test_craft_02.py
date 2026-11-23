@@ -101,7 +101,10 @@ def test_craft_gear_separates_completed_furnace_from_life_loss(phase):
         if route in {"place", "craft", "dig", "equip"}:
             writes.append(route)
         if route == "status":
-            result = {"pos": [0.5, 15, 0.5], "dimension": "overworld", "alive": True, "health": 20}
+            result = {
+                "pos": [0.5, 15, 0.5], "dimension": "overworld",
+                "on_ground": True, "alive": True, "health": 20,
+            }
         elif route == "inventory":
             result = {"items": [{"name": item, "count": n} for item, n in bag.items()]}
             if holding_furnace:
@@ -119,7 +122,11 @@ def test_craft_gear_separates_completed_furnace_from_life_loss(phase):
                 result["interrupted_by"] = "death"
                 bag.clear()
         elif route == "get_block":
-            result = {"name": "crafting_table"}
+            pos = json.loads(request.content)["pos"]
+            if pos == [1, 14, 0]:
+                result = {"name": "stone"}
+            else:
+                result = {"name": "crafting_table" if pos == table and writes else "air"}
         elif route == "dig" and phase == "cleanup_failed":
             return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
         elif route == "dig" and (phase in {"alive", "cleanup_partial"} or equip_interrupted):

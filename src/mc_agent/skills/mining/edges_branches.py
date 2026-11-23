@@ -135,7 +135,6 @@ class _EdgesBranchesMixin:
 
         next_stance = self.bot.status()
         confirmed = start_anchor = _floor_pos(next_stance["pos"])
-        self._record_corridor(start_anchor)
         waypoints.append(start_anchor)
 
         for _ in range(max_steps):
@@ -155,6 +154,11 @@ class _EdgesBranchesMixin:
                 min_hp_ref[0] = float(hp_now)
 
             cur = _floor_pos(st["pos"])
+            if cur != confirmed or not st.get("on_ground", True) or st.get("in_water") or st.get("in_lava"):
+                stop_reason = "unsafe_stance"
+                break
+            if not steps_done:
+                self._record_corridor(start_anchor)
             bx, by, bz = cur
             if by <= target_y:
                 stop_reason = "reached_target_y"
@@ -1284,10 +1288,10 @@ class _EdgesBranchesMixin:
                     status.get("in_water") or status.get("in_lava")
                     or status.get("alive") is False or status.get("ready") is False
                 ):
-                    # A pickup or a jump can briefly take the bot off its new stair.
-                    # Only skip those observations if every step to the final stance is known.
+                    # A pickup can finish beside the stair. Preserve every connected,
+                    # observed step of the stair without treating the pickup stance as a waypoint.
                     connected = self._confirmed_straight_descent(node.anchor, branch.direction, route[1:])
-                    if connected[-1] == route[-1] and connected[-1][1] < verified_route[-1][1]:
+                    if connected[-1][1] < verified_route[-1][1]:
                         verified_route = connected
                 route = verified_route
             steps_taken = node.anchor[1] - route[-1][1]

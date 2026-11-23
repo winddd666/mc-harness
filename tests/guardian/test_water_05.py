@@ -263,8 +263,9 @@ def test_ranged_knockback_into_water_goes_to_shore_in_same_poll(monkeypatch, res
                 return {"items": []}
             return {"ok": True}
 
-    def fall_into_water(_pos, *, wait_for_ground):
+    def fall_into_water(_pos, *, wait_for_ground, expected_life):
         assert wait_for_ground is True
+        assert expected_life == ("overworld", {"t": 1})
         status.update(in_water=True, health=1.5, pos=[-1.5, 62.6, 0.5])
         if respawned:
             status["last_death"] = {"t": 2}

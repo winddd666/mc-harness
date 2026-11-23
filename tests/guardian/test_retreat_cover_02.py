@@ -237,6 +237,64 @@ def test_bug_009_stationary_failed_creeper_retreat_only_cancels_again_on_change(
     assert len(attempts) == 3
 
 
+@pytest.mark.parametrize("change", [
+    "stationary", "closer", "new_hurt", "different_target", "new_life", "shield_down", "unconfirmed_distance",
+])
+def test_stationary_creeper_retreat_with_already_raised_shield(monkeypatch, change):
+    clock = [1000.0]
+    monkeypatch.setattr("mc_agent.harness.guardian.time.monotonic", lambda: clock[0])
+    creeper = {"id": 3314602, "name": "creeper", "dist": 4.3, "pos": [376230.8, 73, 387171.5]}
+    shield = {"name": "shield", "slot": 45, "count": 1}
+    status = {
+        "pos": [376226.5, 73, 387171.5], "health": 20, "food": 20, "dimension": "overworld",
+        "on_ground": True, "alive": True, "ready": True, "blocking": True,
+        "offhand": shield, "last_death": {"t": 1},
+    }
+    hits = []
+
+    class CreeperBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return {**status, "nearest_hostile": dict(creeper)}
+            if action == "events":
+                return {"events": [hit for hit in hits if hit["seq"] > kwargs["params"]["since"]]}
+            if action == "inventory":
+                return {"items": [], "offhand": shield}
+            return {"ok": True}
+
+    guard = GenerationGuard(CreeperBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard.combat_env, "has_los", lambda *_: {"clear": True})
+
+    def cornered(_env, trigger):
+        assert trigger["source"] == "pre_hurt_creeper"
+        repeated = clock[0] > 1000.0
+        if repeated and change == "new_hurt":
+            hits.append({"type": "hurt", "seq": 1, "source": "arrow"})
+        if repeated and change == "new_life":
+            status["last_death"] = {"t": 2}
+        status["blocking"] = True
+        distance = None if repeated and change == "unconfirmed_distance" else creeper["dist"]
+        return {"handled": True, "mode": "creeper_evade", "latched_guard": True, "actions": [
+            {"action": "raise_shield_creeper", "ok": True},
+            {"action": "retreat_from_creeper", "ok": False, "moved": 0.0,
+             "reason": "no_safe_retreat", "creeper_distance": distance},
+        ]}
+
+    monkeypatch.setattr(guard.combat_slot, "handle", cornered)
+    assert guard.poll()["requires_replan"] is True
+
+    clock[0] += 15.0
+    if change == "closer":
+        creeper.update(dist=3.9, pos=[376230.4, 73, 387171.5])
+    elif change == "different_target":
+        creeper["id"] += 1
+    elif change == "shield_down":
+        status["blocking"] = False
+    second = guard.poll()
+    assert "pre_hurt_creeper" in second["reasons"]
+    assert second["requires_replan"] is (change != "stationary")
+
+
 @pytest.mark.parametrize("change", ["stationary", "regenerated", "dropped_health", "hurt", "moved", "shooter_closed_in"])
 def test_bug_009_failed_distant_ranged_retreat_keeps_generation_if_unchanged(monkeypatch, change):
     shooter = {"id": 4920712, "name": "skeleton", "dist": 11.2, "pos": [5267.6, 23, -7421.5]}

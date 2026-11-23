@@ -9,7 +9,6 @@ if TYPE_CHECKING:
 
 from mc_agent.skills.macro._base import (
     copy,
-    partial,
     inspect,
     math,
     re,
@@ -341,7 +340,7 @@ class _GatherMixin:
                 item = _normalize_drop_name(ent.get("item"))
                 row = {"id": entity_id, "item": ent.get("item"), "item_pos": pos}
                 dy = pos[1] - origin[1]
-                step_down = dig_pickup and dy < -0.65
+                step_down = dy < -0.65 and (dig_pickup or status.get("on_ground") is True)
                 key = (
                     normalize_dimension(status.get("dimension")), entity_id,
                     tuple(math.floor(v * 4) for v in origin[:3]),
@@ -355,6 +354,8 @@ class _GatherMixin:
                     reason = "height_difference"
                 elif math.dist(origin[:3], pos) > min(4.5, radius):
                     reason = "outside_short_pickup_range"
+                elif dy < -0.65 and not step_down:
+                    reason = "unsafe_route"
                 else:
                     yaw = _yaw_toward(origin[0], origin[2], pos[0], pos[2])
                     route = terrain.probe_retreat(

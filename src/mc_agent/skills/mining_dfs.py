@@ -291,12 +291,49 @@ class MiningDFSEngine(
 
     def _below_collar_relocation_height(self, y: int) -> bool:
         collar = self.nodes.get(self.collar_node_id)
-        if collar is None:
+        ceiling = self.collar_ceiling_y
+        if collar is not None:
+            ceiling = collar.anchor[1] if ceiling is None else max(ceiling, collar.anchor[1])
+        return ceiling is not None and y <= ceiling - 20
+
+    def _connect_descent_entry(
+        self, anchor: tuple[int, int, int], route: list[tuple[int, int, int]],
+    ) -> list[tuple[int, int, int]]:
+        if not route:
+            return route
+        entry = route[0]
+        if entry[1] == anchor[1] and math.dist(anchor, entry) == 1:
+            try:
+                if self._level_walk_is_clear(entry, anchor):
+                    return [anchor, *route]
+            except ApiError:
+                pass
+        return route
+
+    def _repair_recorded_descent_floor(self, start: tuple[int, int, int], step: tuple[int, int, int]) -> bool:
+        x, y, z = step
+        if start[1] != y + 1 or abs(start[0] - x) + abs(start[2] - z) != 1:
             return False
-        ceiling = collar.anchor[1]
-        if self.collar_ceiling_y is not None:
-            ceiling = max(ceiling, self.collar_ceiling_y)
-        return y <= ceiling - 20
+        support, head = (x, y - 1, z), (x, y + 1, z)
+        cache: dict[tuple[int, int, int], str] = {}
+        try:
+            stance = self.bot.status()
+            if (
+                stance.get("alive") is False or stance.get("ready") is False
+                or stance.get("on_ground") is not True or stance.get("in_water") or stance.get("in_lava")
+                or not stance.get("pos") or _floor_pos(stance["pos"]) != start
+                or self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_rejoin") is not None
+                or self.skills._is_block_avoided(support)
+                or self._get_block_name(support, cache) not in AIR_BLOCKS
+                or any(self._get_block_name(cell, cache) not in PASSABLE_BLOCKS for cell in (step, head))
+                or not self._is_solid_floor((start[0], start[1] - 1, start[2]), cache)
+                or not self._is_solid_floor((x, y - 2, z), cache)
+                or self._adjacent_fluid_or_falling([head, step, support], cache) is not None
+            ):
+                return False
+            return self._place_bridge_block(support, cache, verify_support=True)
+        except ApiError:
+            return False
 
     def _active_deep_branch_pending(self) -> bool:
         active = self.nodes.get(self.active_node_id)
