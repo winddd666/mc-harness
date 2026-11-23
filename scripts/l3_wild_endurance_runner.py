@@ -50,6 +50,8 @@ from typing import Any, TextIO
 WT_ROOT = pathlib.Path(__file__).resolve().parents[1]
 MAIN_ROOT = pathlib.Path("/home/xzq/projects/mc")
 sys.path.insert(0, str(WT_ROOT / "src"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from combat_drill_scenes import COMBAT_DRILL_FOCUS, COMBAT_DRILL_STAGES, combat_drill_ground_cmds, combat_drill_loadout_cmds  # noqa: E402
 
 BOT = "MapTest_01"
 TOKEN_FILE = MAIN_ROOT / ".state-maptest" / "tokens.json"
@@ -1085,14 +1087,7 @@ def prepare_scene_ground(
                 f"fill {ix - 5} {iy} {iz + 5} {ix + 5} {iy + 3} {iz + 5} minecraft:cobblestone",
                 f"fill {ix - 5} {iy} {iz - 4} {ix - 5} {iy + 3} {iz + 4} minecraft:cobblestone",
                 f"fill {ix + 5} {iy} {iz - 4} {ix + 5} {iy + 3} {iz + 4} minecraft:cobblestone",
-                f"setblock {ix - 4} {iy} {iz - 4} minecraft:torch",
-                f"setblock {ix + 4} {iy} {iz + 4} minecraft:torch",
-                f"setblock {ix + 4} {iy} {iz - 4} minecraft:torch",
-                f"setblock {ix - 4} {iy} {iz + 4} minecraft:torch",
-                f"setblock {ix} {iy} {iz - 4} minecraft:torch",
-                f"setblock {ix} {iy} {iz + 4} minecraft:torch",
-                f"setblock {ix - 4} {iy} {iz} minecraft:torch",
-                f"setblock {ix + 4} {iy} {iz} minecraft:torch",
+                *[f"setblock {ix + dx} {iy} {iz + dz} minecraft:torch" for dx, dz in ((-4, -4), (4, 4), (4, -4), (-4, 4), (0, -4), (0, 4), (-4, 0), (4, 0))],
                 # Scope the duplicate check to the arena so nearby wild mobs do not suppress the fixture.
                 f"execute unless entity @e[type=minecraft:zombie,{interior}] run summon minecraft:zombie {ix + 3.5} {iy} {iz + 0.5}",
                 f"execute unless entity @e[type=minecraft:skeleton,{interior}] run summon minecraft:skeleton {ix - 2.5} {iy} {iz + 3.5}",
@@ -1101,6 +1096,8 @@ def prepare_scene_ground(
             ]
         )
         return cmds
+    if stage in COMBAT_DRILL_STAGES:
+        return cmds + (combat_drill_ground_cmds(bot_name, stage, ix, iy, iz) or [])
     if stage in PROBE_HEIGHTS:
         py = PROBE_HEIGHTS[stage]
         pre = "execute in minecraft:overworld run"
@@ -1372,25 +1369,10 @@ def stage_loadout_cmds(bot_name: str, stage: str, sx: float, sy: float, sz: floa
             ]
         )
     elif stage == "cave_combat":
-        cmds.extend(
-            [
-                f"advancement grant {bot_name} only minecraft:story/mine_stone",
-                f"advancement grant {bot_name} only minecraft:story/upgrade_tools",
-                f"advancement grant {bot_name} only minecraft:story/smelt_iron",
-                f"advancement grant {bot_name} only minecraft:story/iron_tools",
-                f"give {bot_name} minecraft:iron_sword 1",
-                f"give {bot_name} minecraft:iron_pickaxe 1",
-                f"give {bot_name} minecraft:shield 1",
-                f"give {bot_name} minecraft:bow 1",
-                f"give {bot_name} minecraft:arrow 24",
-                f"give {bot_name} minecraft:iron_helmet 1",
-                f"give {bot_name} minecraft:iron_chestplate 1",
-                f"give {bot_name} minecraft:iron_leggings 1",
-                f"give {bot_name} minecraft:iron_boots 1",
-                f"give {bot_name} minecraft:torch 16",
-                f"give {bot_name} minecraft:cooked_beef 24",
-            ]
-        )
+        cmds.extend([f"advancement grant {bot_name} only minecraft:story/{a}" for a in ("mine_stone", "upgrade_tools", "smelt_iron", "iron_tools")])
+        cmds.extend([f"give {bot_name} minecraft:{it} {n}" for it, n in (("iron_sword", 1), ("iron_pickaxe", 1), ("shield", 1), ("bow", 1), ("arrow", 24), ("iron_helmet", 1), ("iron_chestplate", 1), ("iron_leggings", 1), ("iron_boots", 1), ("torch", 16), ("cooked_beef", 24))])
+    elif stage in COMBAT_DRILL_STAGES:
+        cmds.extend(combat_drill_loadout_cmds(bot_name, stage))
     elif stage == "probe_iron_y16":
         cmds.extend(
             [
@@ -1464,7 +1446,7 @@ def stage_loadout_cmds(bot_name: str, stage: str, sx: float, sy: float, sz: floa
 
 
 NETHER_STAGES = frozenset(NETHER_STRUCTURES)
-LOCAL_FIXTURE_STAGES = frozenset({"brewing_alchemy", "cave_combat", "enchant_anvil", "village_trade", *PROBE_STAGES})
+LOCAL_FIXTURE_STAGES = frozenset({"brewing_alchemy", "cave_combat", "combat_tunnel", "enchant_anvil", "village_trade", *PROBE_STAGES})
 
 # Surface slices where a night start is pure mob-farm noise (fleet passes --keep-time to every bot
 # except the first, so without this the village/brewing scenes would open at night).
@@ -1786,12 +1768,13 @@ def restock_scene(
 ) -> None:
     """Death-return / drift-return: teleport back to the scene anchor, and re-issue loadout on death."""
     ix, iy, iz = math.floor(scene.x), int(round(scene.y)), math.floor(scene.z)
+    resist_s = 3 if scene.stage in COMBAT_DRILL_STAGES else 20
     cmds = [
         f"gamemode survival {bot_name}",
         f"effect clear {bot_name}",
         f"effect give {bot_name} minecraft:instant_health 1 10 true",
         f"effect give {bot_name} minecraft:saturation 1 20 true",
-        f"effect give {bot_name} minecraft:resistance 20 4 true",
+        f"effect give {bot_name} minecraft:resistance {resist_s} 4 true",
     ]
     if clear_inventory:
         cmds.insert(1, f"clear {bot_name}")
@@ -2586,6 +2569,7 @@ SCENE_FOCUS: dict[str, dict[str, Any]] = {
         "extra_tools": ("mc_posture",),
         "advancement_id": "minecraft:adventure/kill_a_mob",
     },
+    **COMBAT_DRILL_FOCUS,
     "probe_iron_y16": {
         "key": "probe_iron_y16_throughput",
         "title": "效率压测：Y=16 地下高吞吐挖铁",
@@ -3496,6 +3480,7 @@ def main() -> int:
             "enchant_anvil",
             "brewing_alchemy",
             "cave_combat",
+            *sorted(COMBAT_DRILL_STAGES),
             "deep_water",
             *PROBE_STAGES,
         ],
@@ -3649,7 +3634,7 @@ def _run_live(args: argparse.Namespace) -> int:
             else:
                 starting_site = select_dry_isolated_wild_site(
                     bot, bot_name, start_idx=args.site_index, day1=args.day1,
-                    stable_bare_floor=args.stage == "bare", diagonal_fallback=args.stage in ("nether", "cave_combat"),
+                    stable_bare_floor=args.stage == "bare", diagonal_fallback=args.stage in ("nether", "cave_combat", *COMBAT_DRILL_STAGES),
                 )
         except Exception as exc:
             msg = str(exc) or exc.__class__.__name__
@@ -3843,7 +3828,9 @@ def _run_live(args: argparse.Namespace) -> int:
                     toolset, scene, dimension=st_cur.get("dimension"), pos=p_cur, supervisor=sup,
                     alternate_anchors=shared_anchors,
                 )
-                if wrong_dim or (scene.dim in dim_cur and dist > scene.drift_limit):
+                if scene.stage in COMBAT_DRILL_STAGES:
+                    restock_scene(bot_name, scene, reason="combat_drill_episode_reset", clear_inventory=True, revoke_advancement="minecraft:adventure/kill_a_mob")
+                elif wrong_dim or (scene.dim in dim_cur and dist > scene.drift_limit):
                     restock_scene(bot_name, scene, reason="episode_anchor_pullback")
                     print(
                         f"[Scene Pullback] {bot_name} dim={dim_cur} dist={dist:.0f}m -> reset to "
