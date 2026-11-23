@@ -1493,12 +1493,8 @@ class _NavigationMixin:
 
 
     def _should_resume_at_depth(self, node: ShaftNode, pos: tuple[int, int, int]) -> bool:
-        collar = self.nodes[self.collar_node_id]
-        ceiling = collar.anchor[1]
-        if self.collar_ceiling_y is not None:
-            ceiling = max(ceiling, self.collar_ceiling_y)
         return (
-            self.target_y - SCAN_BAND <= pos[1] <= ceiling - 20
+            self._below_collar_relocation_height(pos[1])
             and node.anchor[1] > max(pos[1], self.target_y) + DEPTH_RESET_THRESHOLD
         )
 

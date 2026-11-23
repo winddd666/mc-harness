@@ -2,6 +2,56 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("from_archive", [False, True])
+@pytest.mark.parametrize("pending_at_depth", [False, True])
+def test_explore_below_the_scan_band_does_not_resume_a_shallow_saved_tip(monkeypatch, from_archive, pending_at_depth) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    stairs = [(0, y, 12 - y) for y in range(88, 11, -1)]
+    bottom, continuation = stairs[-1], (2, 12, 0)
+    world = _MockMineWorld(start_pos=(0.5, 12.0, 0.5), surface_y=88)
+    for x, y, z in [*stairs, (1, 12, 0), continuation]:
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    if pending_at_depth:
+        world.blocks[(3, 12, 0)] = "iron_ore"
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="ExploreBelowScanBand", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=stairs[0], parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, 88
+        shallow = engine._create_node(
+            kind="switchback", anchor=stairs[26], parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "south", stairs[:27]),
+            branches=[BranchSpec("stair_down", "north", 46)],
+        )
+        deep = engine._create_node(
+            kind="spine", anchor=bottom, parent_id=shallow.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "south", stairs[26:]), branches=[],
+        )
+        engine._create_node(
+            kind="spine", anchor=continuation, parent_id=deep.node_id,
+            edge_from_parent=ShaftEdge("spine_forward", "east", [bottom, (1, 12, 0), continuation]),
+            branches=[BranchSpec("spine_forward", "east", 4)] if pending_at_depth else [],
+        )
+        engine.active_node_id = shallow.node_id
+        if from_archive:
+            engine._archive_current_shaft_to_ledger()
+            engine._clear_active_tree_only()
+
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20, strategy="fishbone")
+
+        assert all(y <= 12 for _, y, _ in world.visited_blocks)
+        assert result["pos_after"][1] == 12 and engine.collar_node_id == collar.node_id
+        if pending_at_depth:
+            assert result["stop_reason"] == "quota_reached" and result["target_gained"] == world._count("raw_iron") == 1
+        else:
+            assert result["stop_reason"] == "needs_surface_climb" and not world.dig_log
+            returned = engine.run(action="return_collar", max_duration_s=20)
+            assert returned["stop_reason"] == "returned_to_collar" and returned["pos_after"][1] == 88
+            assert not world.dig_log
+
+
 @pytest.mark.parametrize("gap", ["air", "water", "deep", "unconfirmed"])
 def test_return_repairs_a_single_missing_floor_on_a_recorded_descent(monkeypatch, gap) -> None:
     spine, missing, tip = (0, 15, 0), (2, 17, 0), (6, 21, 0)
