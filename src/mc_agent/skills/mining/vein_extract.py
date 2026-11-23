@@ -658,7 +658,7 @@ class _VeinExtractMixin:
                 return "unsafe_floor_or_cave"
         except ApiError:
             return "unknown_block"
-        verify_runout = step_pt[1] < from_cell[1]
+        verify_runout = step_pt[1] <= from_cell[1]
         if self._move_exact(step_pt, verify_runout=verify_runout):
             return None
         blocked = "movement_not_confirmed"

@@ -564,3 +564,35 @@ def test_descending_move_never_falls_back_to_unchecked_forward_control(monkeypat
         assert not controls
         assert world.pos == [0.5, 83.0, 0.5]
 
+
+@pytest.mark.parametrize("runout_drop", [0, 1, 2])
+def test_excavated_level_step_checks_past_its_supported_landing(monkeypatch, runout_drop) -> None:
+    world = _MockMineWorld(start_pos=(0.5, 11.0, 0.5), surface_y=20)
+    start, landing = (0, 11, 0), (0, 11, 1)
+    for y in (11, 12):
+        world.blocks[(0, y, 0)] = "air"
+    for y in range(11 - runout_drop, 13):
+        world.blocks[(0, y, 2)] = "air"
+    controls = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "move_to":
+            return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        if endpoint == "control":
+            controls.append(json.loads(request.content))
+            world.pos[:] = [0.5, 11.0 - runout_drop, 2.5 if runout_drop else 1.5]
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="LevelRunout", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        edge = engine._dig_level_edge(direction="south", steps=1, target_blocks=(), parent_node_id=0,
+                                      geofence=None, deadline=math.inf, min_hp_ref=[20.0])
+
+    assert len(world.dig_log) == 2
+    assert len(controls) == int(not runout_drop)
+    assert edge["steps_done"] == int(not runout_drop)
+    assert edge["stop_reason"] == ("movement_not_confirmed" if runout_drop else "completed")
+    assert edge["waypoints"] == ([start] if runout_drop else [start, landing])
+

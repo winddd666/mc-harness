@@ -700,6 +700,7 @@ class _NavigationMixin:
 
     def _control_runout_is_safe(self, pos: list[float], cell: tuple[int, int, int], *, ms: int, jump: bool) -> bool:
         x, y, z = cell
+        descending = y < math.floor(pos[1])
         dx, dz = x + 0.5 - pos[0], z + 0.5 - pos[2]
         distance = math.hypot(dx, dz)
         if distance < 0.05 or abs(math.floor(pos[1]) - y) > 1:
@@ -723,7 +724,7 @@ class _NavigationMixin:
                     return False
                 floor = (bx, y - 1, bz)
                 if not self._is_solid_floor(floor, cache):
-                    if not (reached and y == cell[1] and cache[floor] in AIR_BLOCKS
+                    if not (descending and reached and y == cell[1] and cache[floor] in AIR_BLOCKS
                             and self._is_solid_floor((bx, y - 2, bz), cache)):
                         return False
                     y -= 1
