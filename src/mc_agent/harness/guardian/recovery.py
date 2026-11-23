@@ -1056,8 +1056,8 @@ class _RecoveryMixin:
             return {"ok": False, "reason": "time_budget", "entity_id": target_id}
 
 
-    def _disengage_shore_pursuer(
-        self, before: dict[str, Any], shore_pos: Sequence[float], attacker_id: int | None,
+    def _disengage_landed_pursuer(
+        self, before: dict[str, Any], landed_pos: Sequence[float], attacker_id: int | None,
     ) -> dict[str, Any] | None:
         controller = self.combat_slot.controller
         if not isinstance(controller, SubcorticalInstinctController):
@@ -1068,7 +1068,7 @@ class _RecoveryMixin:
         if (
             not self._same_life(before, landing) or landing.get("on_ground") is not True
             or any(landing.get(key) for key in ("in_water", "submerged", "in_lava", "busy", "on_fire", "blocking"))
-            or not self._same_observed_melee_position(shore_pos, landing.get("pos"))
+            or not self._same_observed_melee_position(landed_pos, landing.get("pos"))
             or not isinstance(health, (int, float)) or not 0 < health <= 8.0
             or name not in PRE_HURT_MELEE_MOBS or not 0 <= distance <= 3.5 or target_id is None
             or (attacker_id is not None and target_id != attacker_id)

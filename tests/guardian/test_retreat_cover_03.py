@@ -607,7 +607,7 @@ def test_poll_follows_unarmed_retreat_when_close_melee_threat_remains(monkeypatc
         assert incident["actions"][-1]["result"]["target_distance_after"] == 3.0
 
 
-@pytest.mark.parametrize("landing", ["grounded", "airborne", "new_life", "new_enemy", "unsupported", "moved"])
+@pytest.mark.parametrize("landing", ["grounded", "grounded_at_14_hp", "airborne", "new_life", "new_enemy", "unsupported", "moved"])
 def test_unarmed_melee_retries_a_zero_movement_retreat_after_confirmed_landing(monkeypatch, landing):
     air_pos = [164991.2, 102.2, 157674.4]
     floor_pos = [164991.2, 102, 157674.5]
@@ -641,7 +641,7 @@ def test_unarmed_melee_retries_a_zero_movement_retreat_after_confirmed_landing(m
 
     def blocked_flee(*args, **kwargs):
         assert kwargs["wait_for_ground"] is True
-        status.update(pos=floor_pos, on_ground=landing != "airborne", health=7.333)
+        status.update(pos=floor_pos, on_ground=landing != "airborne", health=14.0 if landing == "grounded_at_14_hp" else 7.333)
         if landing == "new_life":
             status["last_death"] = {"t": 2}
         if landing == "new_enemy":
@@ -656,10 +656,11 @@ def test_unarmed_melee_retries_a_zero_movement_retreat_after_confirmed_landing(m
     result = guard.poll()
 
     followups = [a for a in result["actions"] if a["action"] == "followup_melee_retreat"]
-    assert pulses == ([{"forward": True, "ms": 220, "stop_on": ["death"]}] if landing == "grounded" else [])
-    if landing in {"grounded", "unsupported"}:
+    can_step = landing in {"grounded", "grounded_at_14_hp"}
+    assert pulses == ([{"forward": True, "ms": 220, "stop_on": ["death"]}] if can_step else [])
+    if can_step or landing == "unsupported":
         followup, = followups
-        assert followup["ok"] is (landing == "grounded")
+        assert followup["ok"] is can_step
         assert followup["result"]["entity_id"] == spider["id"]
     else:
         assert not followups

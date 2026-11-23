@@ -171,3 +171,81 @@ def test_arrow_interrupt_with_close_melee_checks_retreat_before_digging(monkeypa
         assert writes == ["cover_pocket"]
         assert action["action"] == "cover_pocket" and action["ok"]
 
+
+@pytest.mark.parametrize("scene", ["pursuit", "cleared_by_short_step", "respawned", "different_enemy", "no_safe_route"])
+def test_ob3_night_retreat_continues_when_short_step_does_not_gain_clearance(monkeypatch, scene):
+    from mc_agent.skills.combat_env._base import yaw_to_unit_xz
+
+    origin = [403831.2, 80, 356971.4]
+    landing = [403826.6, 80, 356971.4]
+    zombie = {"id": 2758782, "name": "zombie", "dist": 3.0, "pos": [origin[0] + 3, *origin[1:]]}
+    status = {
+        "pos": origin, "dimension": "overworld", "last_death": {"t": 1}, "health": 11.1667, "food": 20,
+        "ready": True, "alive": True, "on_ground": True, "is_day": False, "nearest_hostile": zombie,
+    }
+    controls = []
+    yaw = 0.0
+    short_status_read = False
+
+    class FieldBot:
+        def call(self, action, body=None, **kwargs):
+            nonlocal yaw, short_status_read
+            if action == "status":
+                snapshot = dict(status)
+                if len(controls) == 1 and not short_status_read:
+                    short_status_read = True
+                    if scene == "respawned":
+                        status.update(last_death={"t": 2}, pos=[403836.5, 83, 356993.5])
+                    if scene == "different_enemy":
+                        status["nearest_hostile"] = {**status["nearest_hostile"], "id": 2}
+                return snapshot
+            if action == "events":
+                event = {"seq": 1, "type": "hurt", "source": "mob_attack", "source_entity": zombie}
+                return {"events": [] if kwargs["params"]["since"] else [event]}
+            if action == "inventory":
+                return {"items": []}
+            if action == "get_entities":
+                return {"entities": [status["nearest_hostile"]]}
+            if action == "get_block":
+                x, y, z = body["pos"]
+                supported = scene != "no_safe_route" or not controls or (x, z) == (403826, 356971)
+                return {"name": "stone" if y == 79 and supported else "air"}
+            if action == "look":
+                yaw = body["yaw"]
+            if action == "control" and body.get("forward"):
+                controls.append(body)
+                dx, dz = yaw_to_unit_xz(yaw)
+                travel = 2.3 if body.get("sprint") else 0.6
+                x, y, z = status["pos"]
+                point = [x + travel * dx, y, z + travel * dz]
+                target = status["nearest_hostile"]["pos"]
+                if len(controls) == 1 and scene != "cleared_by_short_step":
+                    target = [point[0] + 3.0, *point[1:]]
+                status.update(pos=point, nearest_hostile={**zombie, "pos": target, "dist": math.dist(point, target)})
+            assert action not in {"move_to", "dig", "place", "attack"}
+            return {"ok": True}
+
+    guard = GenerationGuard(FieldBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+
+    def flee(*_args, **_kwargs):
+        status.update(pos=landing, health=6.1667, nearest_hostile={**zombie, "pos": [landing[0] + 3.0, *landing[1:]]})
+        return {"ok": True, "mode": "flee", "moved_dist": 4.6, "pos_after": landing}
+
+    monkeypatch.setattr(guard, "_defend_or_flee", flee)
+    incident = guard.poll()
+
+    followups = [action["result"] for action in incident["actions"] if action["action"] == "followup_melee_retreat"]
+    assert followups[0]["moved_dist"] == 0.6
+    if scene in {"pursuit", "no_safe_route"}:
+        short, ranked = followups
+        assert short["reason"] == "melee_clearance_unconfirmed"
+        assert ranked["ok"] is (scene == "pursuit")
+        if scene == "pursuit":
+            assert controls[1]["sprint"] is True
+            assert ranked["target_distance_after"] > 3.5
+        else:
+            assert ranked["reason"] == "no_safe_retreat"
+    else:
+        assert len(followups) == 1
+    assert len(controls) == (2 if scene == "pursuit" else 1)
+
