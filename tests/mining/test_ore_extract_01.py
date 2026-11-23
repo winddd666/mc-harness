@@ -203,7 +203,8 @@ def test_mining_dfs_deep_descent_two_stone_two_iron_zero_cobble_finds_diamond() 
     assert res["stop_reason"] == "quota_reached"
     assert res["target_gained"] >= 2
     assert world._count("diamond") >= 2
-    assert world.offhand is not None or any(entry.endswith(":off-hand") for entry in world.equip_log)
+    assert "iron_pickaxe:off-hand" in world.equip_log
+    assert (world.offhand or {}).get("name") != "iron_pickaxe"
     assert res["breaches_sealed"] >= 1
     diamond_digs = [h for _, bn, h in world.dig_log if bn == "deepslate_diamond_ore"]
     assert len(diamond_digs) >= 2

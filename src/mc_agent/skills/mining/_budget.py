@@ -31,7 +31,10 @@ class _MiningMovementInterrupted(Exception):
 
     def __init__(self, cause: str, pos: Any) -> None:
         super().__init__(cause)
-        self.stop_reason = {"hurt": "hurt", "dead": "life_changed", "death": "life_changed"}.get(cause, "interrupted")
+        self.stop_reason = {
+            "hurt": "hurt", "dead": "life_changed", "death": "life_changed",
+            "not_ready": "not_ready", "not_grounded": "unsafe_stance",
+        }.get(cause, "interrupted")
         self.position = None
         if isinstance(pos, (list, tuple)) and len(pos) == 3 and all(
             type(coord) in (int, float) and math.isfinite(coord) for coord in pos
@@ -53,6 +56,9 @@ class _BudgetSession:
         self.dig_timeout_s = float(dig_timeout_s)
         self.pickup_budget_remaining = 6.0
         self.pickup_stop_deadline: float | None = None
+        self.pickaxe_handoff_deadline: float | None = None
+        self.original_offhand: str | None = None
+        self.pickaxe_handoff: dict[str, Any] | None = None
         self.confirmed_ascent_levels: set[int] = set()
         self.first_pos: list[float] | None = None
         self.last_status: dict[str, Any] = {}
@@ -76,6 +82,16 @@ class _BudgetSession:
         # A recovery reconnect owns a separate, much longer lifecycle budget. Leave that
         # to the caller, rather than letting BotSession.call start it inside mining.
         self.session._recovering_quarantine = True
+
+    def reserve_pickaxe_handoff(self, original_offhand: str | None) -> bool:
+        if self.pickaxe_handoff_deadline is None:
+            if self.deadline - time.monotonic() <= 3.0:
+                return False
+            self.pickaxe_handoff_deadline = self.deadline
+            self.original_offhand = original_offhand
+            self.deadline -= 2.0
+            self.session._mining_deadline = self.deadline
+        return True
 
     def release_timed_out_action(self) -> bool:
         try:
@@ -135,7 +151,8 @@ class _BudgetSession:
         if self.normalize_stance:
             status = self.last_status = self._align_soul_sand(status)
             pos = status.get("pos")
-        if pos and status.get("on_ground", True):
+        if (pos and status.get("on_ground", True) and status.get("ready") is not False and status.get("alive") is not False
+                and not (status.get("in_water") or status.get("in_lava") or status.get("submerged"))):
             cell = _floor_pos(pos)
             if not self.positions or cell != self.positions[-1]:
                 self.positions.append(cell)

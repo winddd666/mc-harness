@@ -376,7 +376,8 @@ def test_mc_dig_skips_only_confirmed_air_and_rechecks_same_position(block_read, 
 
 
 @pytest.mark.parametrize("case", [
-    "picked_up", "native", "collect_false", "wrong_item", "too_far", "pit", "move_timeout", "status_timeout", "inventory_timeout",
+    "picked_up", "native", "collect_false", "no_entity", "wrong_item", "too_far", "too_high", "pit", "no_support",
+    "move_timeout", "status_timeout", "inventory_timeout",
 ])
 def test_mc_dig_only_adds_a_bounded_pickup_after_confirmed_break(monkeypatch, case) -> None:
     from mc_agent.harness.mc_tools import McToolset
@@ -384,9 +385,16 @@ def test_mc_dig_only_adds_a_bounded_pickup_after_confirmed_break(monkeypatch, ca
     clock = [20.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
-    pos = [0.5, 64.0, 0.5]
-    target = [1, 65, 0]
-    drop = [4.1 if case == "too_far" else 1.5, 62.0 if case == "pit" else 64.0, 0.5]
+    target = [431234, 72, 384394]
+    pos = [431234.5, 69.0, 384394.5]
+    drop = [431235.5, 69.0, 384394.5]
+    if case == "too_high":
+        drop = [pos[0], 72.0, pos[2]]
+    elif case == "too_far":
+        drop[0] = pos[0] + 3.6
+    elif case == "pit":
+        drop[1] -= 2
+    dig_gained = {"oak_log": 1} if case == "native" else {} if case == "too_high" else {"dirt": 1}
     calls, picked = [], 0
 
     def handle(request):
@@ -398,17 +406,21 @@ def test_mc_dig_only_adds_a_bounded_pickup_after_confirmed_break(monkeypatch, ca
             clock[0] += sum(request.extensions["timeout"].values())
             raise httpx.ReadTimeout("offline pickup read timed out", request=request)
         if route == "get_block":
-            name = "oak_log" if len(calls) == 1 else "stone" if body["pos"][1] < 64 else "air"
+            name = "stone" if body["pos"][1] < 69 and case != "no_support" else "air"
+            if len(calls) == 1:
+                name = "oak_log"
             result = {"name": name}
         elif route == "dig":
             assert body == {"pos": target, "collect": case != "collect_false"}
-            result = {"dug": "oak_log", "gained": {"oak_log": 1} if case == "native" else {"dirt": 1}}
+            result = {"dug": "oak_log", "gained": dig_gained}
         elif route == "status":
             result = {"pos": list(pos), "dimension": "overworld"}
         elif route == "get_entities":
             assert body == {"radius": 4, "types": ["item"]}
-            item = "spruce_log" if case == "wrong_item" else "oak_log"
-            result = {"entities": [{"id": 8, "item": item, "pos": drop}]}
+            entities = [{"id": 9, "item": "spruce_log", "pos": pos}]
+            if case not in {"wrong_item", "no_entity"}:
+                entities.append({"id": 8, "item": "oak_log", "pos": drop})
+            result = {"entities": [] if case == "no_entity" else entities}
         elif route == "inventory":
             result = {"items": [{"name": "oak_log", "count": picked + 2}]}
         elif route == "move_to":
@@ -434,7 +446,9 @@ def test_mc_dig_only_adds_a_bounded_pickup_after_confirmed_break(monkeypatch, ca
     assert calls.count("dig") == 1 and clock[0] <= 21.0
     if case == "picked_up":
         assert calls.count("move_to") == 1 and picked == 1
+        assert calls.count("inventory") == 2
         assert result["result"]["gained"] == {"oak_log": 1, "dirt": 1}
+        assert result["pickup_after_dig"]["skipped"] == []
     elif case == "move_timeout":
         assert calls.count("move_to") == calls.count("stop") == 1
         assert result["pickup_after_dig"]["stop_confirmed"] is False
@@ -446,6 +460,19 @@ def test_mc_dig_only_adds_a_bounded_pickup_after_confirmed_break(monkeypatch, ca
     else:
         assert "move_to" not in calls
         assert ("get_entities" not in calls) is (case in {"native", "collect_false"})
+        assert result["result"]["gained"] == dig_gained
+        if case in {"too_high", "pit", "too_far", "no_support"}:
+            reasons = {"too_high": "height_difference", "pit": "height_difference",
+                       "too_far": "outside_short_pickup_range", "no_support": "unsafe_route"}
+            pickup = result["pickup_after_dig"]
+            rejection = {"id": 8, "item": "oak_log", "item_pos": drop, "reason": reasons[case]}
+            if case in {"too_high", "pit"}:
+                rejection["height_difference"] = drop[1] - pos[1]
+            assert pickup["skipped"] == [rejection]
+            assert pickup["attempts"] == [] and pickup["gained"] == {}
+            assert "mc_skill_collect_drops" in pickup["hint"]
+        else:
+            assert "pickup_after_dig" not in result
 
 
 def test_mc_dig_timeout_temporarily_avoids_same_cell() -> None:
