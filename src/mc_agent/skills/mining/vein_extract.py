@@ -948,33 +948,32 @@ class _VeinExtractMixin:
         return True
 
 
-    def _switch_to_dry_collar_after_preemption(
-        self,
-        stance: dict[str, Any],
-        cur_pos: tuple[int, int, int],
-        *,
-        geofence: Any,
-    ) -> bool:
+    def _active_water_shaft(self, stance: dict[str, Any]) -> _WaterInterruptedShaft | None:
         wet_shaft = self._water_interrupted_shaft
         if wet_shaft is None:
-            return True
+            return None
         if (
             wet_shaft.until <= time.monotonic()
-            or wet_shaft.observed_life != (stance.get("dimension"), stance.get("last_death"))
+            or ("dimension" in stance and wet_shaft.observed_life != (stance.get("dimension"), stance.get("last_death")))
         ):
             self._water_interrupted_shaft = None
-            return True
+            return None
         collar = self.nodes.get(self.collar_node_id)
-        if collar is None or collar.anchor != wet_shaft.collar:
-            return True
+        return wet_shaft if collar is not None and collar.anchor == wet_shaft.collar else None
+
+    def _dry_shaft_reentry(
+        self, wet_shaft: _WaterInterruptedShaft, stance: dict[str, Any], cur_pos: tuple[int, int, int] | None, *, geofence: Any,
+    ) -> tuple[list[str], bool] | None:
+        if (
+            cur_pos is None or stance.get("on_ground") is not True or stance.get("in_water") or stance.get("in_lava")
+            or stance.get("alive") is False or stance.get("ready") is False
+        ):
+            return None
         x, y, z = cur_pos
         wet_x, wet_y, wet_z = wet_shaft.water_cell
-        surface_y = self.collar_ceiling_y if self.collar_ceiling_y is not None else collar.anchor[1]
-        if (
-            stance.get("on_ground") is not True or stance.get("in_water") or stance.get("in_lava")
-            or self._geofence_blocked(geofence, x, z, action="mine_dfs_collar") is not None
-        ):
-            return False
+        surface_y = self.collar_ceiling_y if self.collar_ceiling_y is not None else wet_shaft.collar[1]
+        if self._geofence_blocked(geofence, x, z, action="mine_dfs_collar") is not None:
+            return None
         offset_x, offset_z = x - wet_x, z - wet_z
         horizontal_distance = math.hypot(offset_x, offset_z)
         local_at_depth = y <= surface_y - 20
@@ -985,10 +984,10 @@ class _VeinExtractMixin:
                 horizontal_distance < 6.0 or abs(y - wet_y) > 2
                 or abs(y - self.target_y) > DEPTH_RESET_THRESHOLD
             ):
-                return False
+                return None
             probe_directions = tuple(d for d, (dx, dz) in DIRECTIONS.items() if dx * offset_x + dz * offset_z >= 0)
         elif horizontal_distance < NODE_REJOIN_DISTANCE:
-            return False
+            return None
 
         cache: dict[tuple[int, int, int], str] = {}
         try:
@@ -996,14 +995,24 @@ class _VeinExtractMixin:
                 not self._is_solid_floor((x, y - 1, z), cache)
                 or any(self._get_block_name((x, y + dy, z), cache) not in PASSABLE_BLOCKS for dy in (0, 1))
             ):
-                return False
+                return None
             directions = self._probe_collar_dirs(
                 cur_pos, geofence=geofence, cache=cache, directions=probe_directions, dry_only=True,
             )
         except ApiError:
+            return None
+        return (directions, local_at_depth) if directions else None
+
+    def _switch_to_dry_collar_after_preemption(
+        self, stance: dict[str, Any], cur_pos: tuple[int, int, int], *, geofence: Any,
+    ) -> bool:
+        wet_shaft = self._active_water_shaft(stance)
+        if wet_shaft is None:
+            return True
+        reentry = self._dry_shaft_reentry(wet_shaft, stance, cur_pos, geofence=geofence)
+        if reentry is None:
             return False
-        if not directions:
-            return False
+        directions, local_at_depth = reentry
 
         self._archive_current_shaft_to_ledger(mark_exhausted=False)
         self._clear_active_tree_only()

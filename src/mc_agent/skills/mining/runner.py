@@ -434,6 +434,16 @@ class _RunnerMixin:
             }
 
 
+    def _water_reentry_refusal(self, action: str, stance: dict[str, Any]) -> dict[str, Any]:
+        pos = stance.get("raw_pos", stance.get("pos"))
+        return {
+            "ok": False, "requires_replan": True, "action": action, "strategy": self.strategy,
+            "stop_reason": "water_reentry_avoided", "pos_before": pos, "pos_after": pos,
+            "message": "旧矿道刚被积水中断。请沿干地离开进水点，选一个有支撑的干燥入口再 explore。",
+            "tree": self.snapshot(),
+        }
+
+
     @staticmethod
     def _report_explore_depth(
         result: dict[str, Any], *, target_y: int, budget: float, ascent_levels: set[int],
@@ -880,17 +890,7 @@ class _RunnerMixin:
             self._scan_ore_radar(cur_pos, target_blocks=target_blocks, max_tier=max_tier0, geofence=geofence, force=True)
 
         if not self._switch_to_dry_collar_after_preemption(st0, cur_pos, geofence=geofence):
-            return {
-                "ok": False,
-                "requires_replan": True,
-                "action": act,
-                "strategy": self.strategy,
-                "stop_reason": "water_reentry_avoided",
-                "pos_before": st0.get("raw_pos", st0.get("pos")),
-                "pos_after": st0.get("raw_pos", st0.get("pos")),
-                "message": "旧矿道刚被积水中断。请沿干地离开进水点，选一个有支撑的干燥入口再 explore。",
-                "tree": self.snapshot(),
-            }
+            return self._water_reentry_refusal(act, st0)
 
         # A failed restore leaves its return route loaded. Recheck the queued descent on the next explore too.
         needs_layer_plan = replan_layer or self._has_stale_descent(

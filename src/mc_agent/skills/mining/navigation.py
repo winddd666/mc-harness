@@ -132,11 +132,14 @@ class _NavigationMixin:
             ref_y = had_collar[1]
         if deep_ceiling is not None:
             ref_y = int(deep_ceiling) if ref_y is None else max(ref_y, int(deep_ceiling))
+        st_chk: dict[str, Any] = {}
+        reset_pos = None
         if ref_y is not None:
             try:
                 st_chk = self.bot.status()
-                if st_chk.get("pos") and _floor_pos(st_chk["pos"])[1] <= ref_y - 20:
-                    now_y = _floor_pos(st_chk["pos"])[1]
+                reset_pos = _floor_pos(st_chk["pos"]) if st_chk.get("pos") else None
+                if reset_pos is not None and reset_pos[1] <= ref_y - 20:
+                    now_y = reset_pos[1]
                     # Underground reset would orphan the tree with no surface anchor and no shaft
                     # to climb; live s01 burned 8 resets at y=-54 and never found ore, and s03
                     # cleared the tree at y=8 then spun on no_progress.
@@ -156,6 +159,9 @@ class _NavigationMixin:
                     }
             except (ApiError, ValueError, KeyError):
                 pass
+        wet_shaft = self._active_water_shaft(st_chk)
+        if wet_shaft is not None and self._dry_shaft_reentry(wet_shaft, st_chk, reset_pos, geofence=geofence) is None:
+            return self._water_reentry_refusal("reset", st_chk)
 
         for node in (collar, active):
             if node is not None:
@@ -179,7 +185,7 @@ class _NavigationMixin:
 
         relocated_from: list[int] | None = None
         relocated_to: list[int] | None = None
-        if had_collar is not None:
+        if had_collar is not None and wet_shaft is None:
             try:
                 st = self.bot.status()
                 if st.get("alive") is not False and st.get("ready") is not False and st.get("pos"):
