@@ -27,12 +27,16 @@
 
 ## 当前主线基线与验收摘要（2026-11-23 01:02 更新）
 
+- **W24 正式收官。** `00a8ef0` 实载，15 槽全验证入场并完成。145 集、37 验证、47 死亡。12 裸装槽 110 集、34 验证、40 死亡，9 槽终包保铁镐，GLM HY1 保钻靴及 1 散钻。铁 DFS 正向包差 **111／4,454.41s**，约 **1.50 粗铁／工具分钟**；钻目标 **5／2,220.83s**，约 **0.14 钻／工具分钟**，另有 GLM HY5 的一钻仅在后续独立盘点确认。BUG-163 的垫材候选已通过 D1 离线，P2-51 是同波发现的隧道虚报铁镐。 [正式验收](../../s-triage/docs/D1-r11-triage.md#4pv-w24-正式收官与九票验收)
+- **W23 正式收官。** `2665c0c` 实载，15 份终档中 14 槽跑完、1 槽选址未就绪。135 集、34 达成、明确死亡 73、独立重生或 spawn 78。裸装 114 集、31 达成、65 死，四槽终包铁镐。BUG-047 工具 p99 86.038s、BUG-057 单集热地板伤 12 未过；BUG-058 单集峰 3、BUG-059 爬升进展／达标 4:7 通过对应门。W23 新立 BUG-162，由窗口实取后同参合成仍被旧缺料短路触发。 [正式验收](../../s-triage/docs/D1-r11-triage.md#4ps-w23-正式收官与九票验收)
+- **W22 正式收官。** `2fa1195` 实载，15/15 槽终档，90 集、19 目标达成、20 次死亡、23 条重生或 spawn、0 硬 429。八裸装槽 44 集、13 达成、18 死，终包三槽有铁镐，一槽保 2 钻。BUG-047 工具 p99 86.173s、BUG-058 单集峰 7、BUG-059 爬升进展／达标 3:1 均未过。取消冷却申报 269.496s，超过 200s。 [逐集及门禁](../../s-triage/docs/D1-r11-triage.md#4pm-w22-正式收官与九票验收)
 - **服务端 API**：`5ease` 已升级至 `mc-agent-api v1.3.21` (`a9d5ceb`) — 支持 `find_blocks(radius=128)`（实测 5.8ms 命中 89.5m 目标）、`move_to(range=0.0)`（实测 0.000m 对齐）与 `allow_partial=True`。
 - **并发限流**：`BUG-150` 跨进程 2 槽 `flock` 闸门已扩展覆盖 `hy4` 与 `nju`（按网关 `base_url` 共享组锁），防止多路触发 `Harness group concurrency limit: 2`。
 - **10/10 RCON 微场景实机 PASS**（`scripts/verify_historical_bugs_live.py`）：`BUG-002`、`BUG-007`、`BUG-129`、`BUG-134`、`BUG-138`、`BUG-142`、`BUG-154`、`BUG-155`、`find_blocks(128)`、`allow_partial=True` 均在真实 `5ease` 服通过并已归档。
 - **Wave 21 补跑 6/12 正式终档（正式槽共 1 死，另六槽缺终档）**：`glm_village_30m=135`、`glm_nether_fortress_30m=195`、`nju_midgame_30m=135`、`glm_bare_20m=25`、`hy4_bare_20m=15`、`nju_bare_20m=5`。三个 20m 均 0 死，NJU OB2 中期 EP04 明确箭伤 1 死。 [死亡原迹](../runs/l1_w21_v1321_20261123/nju_ob_2_midgame_30m/20261123-003325-689127.events.jsonl#L994)
 - **D1 验收范围**。BUG-155 的底层坐标微场景覆盖显式 2.0 和 0.0。当前 `e7ff425` 用完整 actor 入口仍复现默认半径误判、精确零的部分推进被误标已到、占位 Y0 被外层重复计入。整局工具回执门仍待。 [微测入口](../scripts/verify_historical_bugs_live.py#L240) · [actor 外层判断](../src/mc_agent/harness/agent.py#L738)
 - **D1 网关候选复验**。BUG-150 `88177ee` 定向 1/1，同网关 HY4 和 NJU 默认共享 2 槽。全局覆盖继续共享，单 provider 显式覆盖分组，不同网关独立。退避持锁范围未改。 [网关键](../src/mc_agent/harness/model.py#L583) · [共享槽夹具](../tests/test_v2_harness.py#L4033)
+- **W23 在途，NJU 两槽闸门后的组限仍可复现。** `2665c0c` 只对 NJU 默认启用两槽。NJU OB1 EP04 请求 13 等本地槽 3.466s 后仍遇七次 429 退避，152.0054s 后以 `Harness group concurrency limit: 2` 硬失败。首轮同端点另有已成功请求等待 120.633s。先核实际网关分组和本地持锁生命周期，保留 W23 前后路由差异。 [本地等待和首次重试](../runs/l1_w23_bare_focus_20261123/nju_ob_1_bare_30m/20261123-025206-493090.events.jsonl#L226) · [硬失败](../runs/l1_w23_bare_focus_20261123/nju_ob_1_bare_30m/20261123-025206-493090.events.jsonl#L234) · [最长已获槽等待](../runs/l1_w23_bare_focus_20261123/nju_ob_3_bare_30m/20261123-025252-784954.events.jsonl#L54)
 - **W22 裸装复现归档 BUG-052／090，交 Slice C。** NJU OB1 EP02 实收 3 粗铁。开集只有 2 棍、1 板且未携台，自动熔炼消耗两棍，末次读炉确认停火、输入余 2、输出 1，本次取 0。按该包态调用 `2fa1195` 的燃料计划同样选 `stick ×2`。短缺台料时首镐保护退回原库存，随后选不足量燃料。验收覆盖两棍一板、无随身台时保留两棍并提示补料，以及煤足的正例。同炉仍有成品时核对实际取货和包差。 [开包](../runs/l1_w22_modular_20261123/nju_ob_1_bare_20m/20261123-021510-595951.events.jsonl#L17) · [实收粗铁](../runs/l1_w22_modular_20261123/nju_ob_1_bare_20m/20261123-021510-595951.events.jsonl#L92) · [炉末实读](../runs/l1_w22_modular_20261123/nju_ob_1_bare_20m/20261123-021510-595951.events.jsonl#L127) · [燃料计划](../src/mc_agent/skills/macro/mining_container.py#L847) · [历史工单](archive/BUG_BOARD_ARCHIVE.md#bug-052--p1--slice-c4-integrator1--状态-open16-路过夜轨迹全量复盘)
 - **BUG-052 接力交 Integrator。** C 在本地候选下专项 77 项通过，全量稳定露出裸手零 LLM 全链回归。包有三板、无棍、石镐、三粗铁，近处有台时，resolver 按总木料跳过采煤，首镐燃料保护又禁止动已预留的木料。C 候选待协调。建议让 resolver 按实际燃料计划判断并复用现有补煤分支，再过全链夹具。 [备料燃料判定](../src/mc_agent/skills/ensure.py#L1071) · [零 LLM 全链测试](../tests/test_l3_scheduler.py)
 - **W22 对照归档 BUG-151，交 Slice C／D2。** 重开 HY9 裸装 EP04 两炉分别真取得 2+1 锭，独立包有三锭、两棍、一台；Y20 矿道旁格不可用，安全门拒绝放台。后续分段退出至 Y53 时预算不足，终包保三锭，无铁镐。验收覆盖安全侧龛或已确认可达工作台的接力，保留窄道放置拦截。 [第三锭](../runs/l1_w22_modular_20261123/hy_5e_9_bare_20m/20261123-023033-872909.events.jsonl#L248) · [实包](../runs/l1_w22_modular_20261123/hy_5e_9_bare_20m/20261123-023033-872909.events.jsonl#L266) · [放台拒绝](../runs/l1_w22_modular_20261123/hy_5e_9_bare_20m/20261123-023033-872909.events.jsonl#L291) · [窄道判据](../src/mc_agent/skills/macro/inventory_station.py#L1551) · [终包](../runs/l1_w22_modular_20261123/hy_5e_9_bare_20m/wild-endurance-wild-20261123-021712.json)
@@ -40,23 +44,48 @@
 
 ---
 
-## 一、活跃 P0 工单（5 条）
+## 一、本轮高优分发（基于 W22–W24 32 份 `bare` 深度挖掘，请各 Slice 优先认领）
+
+### BUG-164 | P0 | `mine_dfs` 0 矿切片占 62.7%（8,008s），其中 67.1% 耗在下井过慢（86s 仅降 23 格）与卡在目标层上方 10+ 格下不去 | Slice A（`skills/mining/`）| 状态: OPEN（W22–W24 32 份 `bare` 量化实证）
+- **量化证据（118 次 0 矿 `explore` 切片，总 8,008s）**：
+  - **A 类（正常下井途中，47.3% / 3,789s / 46 次）**：86s 挖 66 块石头仅从 Y=64 降到 Y=41（降 23 格），下到 Y=-54 需 4 个 90s 切片（~6 分钟纯挖楼梯）。样本：`runs/l1_w22_modular_20261123/glm_hy_5e_1_bare_20m/20261123-021124-902656.events.jsonl`。
+  - **B 类（卡在目标层上方 10+ 格下不去，19.8% / 1,583s / 36 次）**：目标钻石 `Y=-54` 时 87s 仅挖 21 块从 `Y=-18` 挪到 `Y=-19`，被洞/水/回溯挡死在半路。样本：`runs/l1_w22_modular_20261123/glm_hy_5e_1_bare_20m/20261123-021612-093573.events.jsonl`。
+  - **对照（已到层效率极高）**：到层后工具慢仅占 **0.3%（21s）**，其余 32.6% 为自然矿脉稀疏。
+- **验收标准**：1) 优化下井阶梯每步探查/移动冗余开销，显著提升单 90s 切片垂直下降格数；2) 在目标层上方 >10 格遇洞/水受阻时，优先快速换向继续下探，禁止在 `Y=-18` 等中间层连续多个切片平层空转；补离线单测跑通 `tests/mining/`。
+
+### BUG-165 | P1 | 地表开局微摩擦（`harvest_logs:partial_collection` 506s + `unreachable_targets` + `mine_blocks:no_drops_collected` 290s）致 `bootstrap_stone_age` 仅 27.9% 单集通过 | Slice C（`skills/macro/gather.py`）| 状态: OPEN（W22–W24 32 份 `bare` 实证）
+- **日志证据**：W23/W24 多路 `bare` 耗时 374–757s 才拿到石镐（如 `runs/l1_w23_bare_focus_20261123/hy_5e_10_bare_30m/20261123-024516-051728.events.jsonl`、`runs/l1_w24_bare_focus_20261123/hy_5e_2_bare_30m/` `unreachable_targets ×6`），拖到天黑刷怪直接引发 40–63 次地表 Guardian 抢占。
+- **验收标准**：`harvest_logs` 遇到坡地/悬空高木 `unreachable_targets` 时立即跳过该树干改选同层可站立树干（不在单棵高树上耗尽预算）；`mine_blocks` 掉物卡坡/低 1 格时自动快速贴近回收；跑通 `tests/skills/`。
+
+### BUG-152（W24 死亡实证补充）| P0 | 夜间地表 `Y=62~93` 遇怪时 Guardian 动作连环失败（W22=28 / W23=94 / W24=65 死）| Slice B（`harness/guardian/`, `skills/combat_env/`）| 状态: OPEN
+- **W24 实机锚点**：
+  - `runs/l1_w24_bare_focus_20261123/glm_nju_ob_3_bare_30m/20261123-033212-292177.events.jsonl#L67,#L75,#L224`：死前 Guardian 动作清一色 `['combat_or_flee:ok', 'followup_melee_retreat:fail', 'emergency_bunker:fail']` 与 4 连 `combat_or_flee:fail`。
+  - `runs/l1_w24_bare_focus_20261123/glm_hy_5e_8_nether_fortress_30m/20261123-032549-497671.events.jsonl#L590`：4 连 `combat_or_flee:fail`。
+- **排查重点**：结合刚合入的 `s-skills` 地堡选镐修复（W25 实测中），重点排查夜间地表平地/缓坡上 `combat_or_flee` 与 `followup_melee_retreat` 为何仍连环报 `fail`。
 
 ---
 
-### BUG-159 | P1 | `mine_dfs` `shaft_rejoin_blocked`/`no_progress` 与 `reset_needs_surface` 提示语自相矛盾死循环，且钻石探索在 `Y=-18` 停滞 230s 不下 `Y=-54` | Slice A（`skills/mining/`）| 状态: OPEN（W22 人工精读实证）
+## 二、活跃 P0/P1 工单（含 W22–W24 跟踪）
+
+---
+
+### BUG-159 | P1 | `mine_dfs` `shaft_rejoin_blocked`/`no_progress` 与 `reset_needs_surface` 提示语自相矛盾死循环 | Slice A（`skills/mining/`）| 状态: FIXED（`4dea0f5` 已合入，W24/W25 验收中）
 - **日志证据**：
   - `runs/l1_w22_modular_20261123/glm_hy_5e_1_bare_20m/20261123-021612-093573.events.jsonl`（178s 在 Y=-18 拿到 2 钻后，267s/362s/395s/409s 连续 4 轮滞留 Y=-18~-19 耗 230s；395s `no_progress` 提示继续 `explore`，415s `reset` 提示 `reset_needs_surface` 又叫模型继续 `explore`，423s 撞 `repeated_identical_failure_blocked`）
   - `runs/l1_w22_modular_20261123/hy_5e_9_bare_20m/20261123-022033-725030.events.jsonl`（527s `shaft_rejoin_blocked` → 532s `reset_needs_surface` 教唆继续 `explore` → 535s 立即再撞 `shaft_rejoin_blocked`）
 - **根因与验收**：1) 当 `mine_dfs` 刚返回 `shaft_rejoin_blocked` / `no_progress` 时，`reset_needs_surface` 禁止再教唆原位 `explore`，应明确引导 `climb_out` 或水平开新支巷；2) 钻石探索在 `Y=-18` 距 `target_y=-54` 仍有 36 格时不应连续 4 轮平层停滞。
+- **D1 配对复算。** HY1 EP03 从首个实收 2 钻回执到最后一次探钻回执相隔 231.135s，其中四个实派探钻占 210.24s、破 78 格、实收零。A 的 `ab4b5b6` 已进入 `64fab58`，用于复验同一目的站位的重复下探；原位重置提示及确定可行的后续路线继续单验。 [入包](../runs/l1_w22_modular_20261123/glm_hy_5e_1_bare_20m/20261123-021612-093573.events.jsonl#L55) · [末次实派](../runs/l1_w22_modular_20261123/glm_hy_5e_1_bare_20m/20261123-021612-093573.events.jsonl#L146) · [重置回执](../runs/l1_w22_modular_20261123/glm_hy_5e_1_bare_20m/20261123-021612-093573.events.jsonl#L162) · [定向夹具](../tests/mining/test_dfs_core_01.py#L212)
 
-### BUG-160 | P1 | `mine_dfs(action="climb_out", max_duration_s=55)` 仅运行 1.0s 爬 1 格即返回 `ok=True, climb_progress`，诱发模型改调非法 `mc_skill_staircase(direction="up")` | Slice A（`skills/mining/climb_drops.py`）| 状态: OPEN（W22 人工精读实证）
+### BUG-160 | P1 | `mine_dfs(action="climb_out", max_duration_s=55)` 仅运行 1.0s 爬 1 格即返回 `ok=True, climb_progress` | Slice A（`skills/mining/climb_drops.py`）| 状态: FIXED（`0afe8f1` 已合入，W24/W25 验收中）
 - **日志证据**：`runs/l1_w22_modular_20261123/glm_hy_5e_1_bare_20m/20261123-021612-093573.events.jsonl`（533.1s `climb_out(max_duration_s=55)` 仅耗 1.0s 从 Y=32 到 Y=33 即返回 `ok=True, sr=climb_progress`，模型误以为卡死转调 `staircase(direction="up")` 超时结集）。
 - **根因与验收**：排查 `climb_out` 仅爬 1 格即早退的原因（是否是剩余集预算截断未注明 `episode_deadline_imminent`），确保早退时给出明确原因。
+- **D1 核对末片预算与实派。** 540s 集内于 532.1412s 派发，距绝对截止约 7.86s；工具层预留 4s，传入实现的预算至多约 3.86s。0.9886s 实爬一格，回执给 `climb_progress` 和 `method=interrupted`，缺实际预算／中止阶段。后续 `direction=up` 实派后归一为 `south`，回 `time_budget`，破一格、阶梯完成零。复验应覆盖请求预算、实际剩余与提前结束原因，以及 actor 选择是否仍可派发。 [派发](../runs/l1_w22_modular_20261123/glm_hy_5e_1_bare_20m/20261123-021612-093573.events.jsonl#L234) · [爬升回执](../runs/l1_w22_modular_20261123/glm_hy_5e_1_bare_20m/20261123-021612-093573.events.jsonl#L237) · [实派阶梯](../runs/l1_w22_modular_20261123/glm_hy_5e_1_bare_20m/20261123-021612-093573.events.jsonl#L253) · [预算](../src/mc_agent/harness/mc_tools/skills_bridge.py#L866)
 
-### BUG-161 | P1 | `bare` 首次 `mc_skill_smelt(raw_iron, 3)` 因燃料不足停火报 `partial_smelt` 后未能自动补木料续烧，导致整集 600s 滞留 | Slice C（`skills/macro/smelting.py`）| 状态: OPEN（W22 人工精读实证）
+### BUG-161 | P0（升级：W22–W24 显性失败耗时 #1，累计 1,018.7s / 22 次）| `bare` 首次 `mc_skill_smelt(raw_iron, 3)` 因燃料不足停火报 `partial_smelt` 后未能自动补木料续烧，导致整集 600s 滞留 | Slice C（`skills/macro/smelting.py`）+ Integrator（`skills/ensure.py` 接力）| 状态: OPEN（W22–W24 实证）
 - **日志证据**：`runs/l1_w22_modular_20261123/nju_ob_1_bare_20m/20261123-021510-595951.events.jsonl`（78.2s 仅用 56s 挖齐 3 粗铁，142.0s `smelt(raw_iron, 3)` 耗 48s 报 `partial_smelt`“停火且燃料槽空”，随后整集 600s 未能拿到铁镐）。
 - **根因与验收**：`smelt` 在装炉前或中途燃料耗尽时，若包内有木板/原木/木棍/木镐等可燃物应自动续料，避免停火空等。
+- **D1 同炉复盘及首镐材料限制。** 同炉确实已有一锭，actor 最终从 output 取一，余下两粗铁仍留 input。下一笔再走背包熔炼，因包内粗铁零拒绝。新增补燃料动作须先按首镐配方核库存，保住两棍及台料。没有足量可用燃料时保留原料与可回收的成品，并给明确缺口，合并验收归档 BUG-052／090 的两个分支。 [实取](../runs/l1_w22_modular_20261123/nju_ob_1_bare_20m/20261123-021510-595951.events.jsonl#L235) · [背包熔炼拒绝](../runs/l1_w22_modular_20261123/nju_ob_1_bare_20m/20261123-021510-595951.events.jsonl#L277) · [实包](../runs/l1_w22_modular_20261123/nju_ob_1_bare_20m/20261123-021510-595951.events.jsonl#L290)
+- **W23 HY7 有足燃料且同炉回收实际生效。** EP03 投 6 粗铁、一煤，先实取 3 锭，炉窗输出 1、输入 2、仍燃。模型下一笔误重投遭缺料拒绝。继续 DFS 的前置从同炉真收 2，回执包累计 5 锭，余一份仍待对账。此例覆盖燃烧中复读和后续回收，和无燃料停火分别验。 [首炉](../runs/l1_w23_bare_focus_20261123/hy_5e_7_bare_30m/20261123-025126-663621.events.jsonl#L214) · [重投失败](../runs/l1_w23_bare_focus_20261123/hy_5e_7_bare_30m/20261123-025126-663621.events.jsonl#L234) · [同炉实收两锭](../runs/l1_w23_bare_focus_20261123/hy_5e_7_bare_30m/20261123-025126-663621.events.jsonl#L276)
 
 ---
 
@@ -64,6 +93,7 @@
 
 - **实证。** 六个 `midgame`／`village` 槽的 17 集合计 **10554.986s**，0 目标验证，无实证当集跨维。`mc_skill_build_portal` 实派 **3 次**。Long2 H1 EP04 两次黑曜石／打火石为 4／1、9／1，Long3 OB3 EP07 为 4／0，均缺料早返。4 次机会暂停含 Long1 OB3 EP03 和 EP05 各在 3.203s／2.400s 被交易抢占，另两次是睡觉。梯／隧道 30 次围栏拒绝全在 Long2 H1，同一围栏中心，目标距 213.5–250.1m 超过安全半径 212m，另有 8 次其他动作拒绝。 [差一块黑曜石](../runs/l2_long2_20261122/hy_5e_1_midgame/20261122-114507-902852.events.jsonl#L1288) · [Long3 缺双料](../runs/l2_long3_20261122/nju_ob_3_village/20261122-124520-307017.events.jsonl#L481) · [超距实据](../runs/l2_long2_20261122/hy_5e_1_midgame/20261122-121741-513412.events.jsonl#L574) · [交易抢占](../runs/l2_long1_20261122/nju_ob_3_village/20261122-104050-819036.json)
 - **最小修复与验收。** D2 处理门户目标内可达补料，算准黑曜石和打火石缺口，改沿圈内航点，材料齐立即建门。压住该目标中不必要的交易抢占，继续保留紧急生存。离线覆盖 9→10、确有村民但门户不中断和真实危险。实机验建门写、入门后的当前维度和正式目标验证。 [配方门禁](../src/mc_agent/skills/library.py#L8855) · [机会抢占入口](../src/mc_agent/harness/curriculum.py#L2677)
+- **W22 预配正例与自然中期对照。** HY12 EP06 实耗并放 10 黑曜石，回 `entered_nether=true`，正式验证加 30。该场景预配 14 黑曜石。NJU OB2 自然中期仍以 4 黑曜石、0 打火石结束。C `c33e8ec` 与 D2 `a6f5369` 已进入 `64fab58`，终档实跑早于合入，下一波仍需验可达补料。 [HY12 实建并进门](../runs/l1_w22_modular_20261123/hy_5e_12_nether_20m/20261123-022331-522139.events.jsonl#L20) · [终档验证](../runs/l1_w22_modular_20261123/hy_5e_12_nether_20m/wild-endurance-wild-20261123-021807.json#L273) · [OB2 缺打火石](../runs/l1_w22_modular_20261123/nju_ob_2_midgame_20m/20261123-022315-599510.events.jsonl#L108)
 
 ---
 
@@ -89,6 +119,7 @@
 
 ### BUG-143 | P0 | W16 裸装返场固定在悬空 Y80，连续七次重生即摔至 6–7 HP | Slice D2（Runner）+ Integrator | 状态: OPEN
 
+- **W23 裸装近敌与候补早段。** NJU OB1 EP02 两次近战死亡，均回 `[325983.5,64.1,333356.5]` 并同批再次受近战伤。NJU OB2 EP01 两次箭死，均回 `[356008.5,72.1,309180.5]` 后继续中箭，后据 stdout 换至 Y78 的已验证候补。HY3 也从 Y82 主锚换至 Y88 候补，第二次回执为 `[330428.5,88.1,328498.5]`。分别验证切换触发、实落点和候补后仍受伤的情况。 [OB1 再受近战伤](../runs/l1_w23_bare_focus_20261123/nju_ob_1_bare_30m/20261123-024649-055769.events.jsonl#L111) · [OB2 再中箭](../runs/l1_w23_bare_focus_20261123/nju_ob_2_bare_30m/20261123-024547-645661.events.jsonl#L96) · [OB2 换候补](../runs/l1_w23_bare_focus_20261123/nju_ob_2_bare_30m/stdout.log#L158) · [HY3 实际重生](../runs/l1_w23_bare_focus_20261123/hy_5e_3_bare_30m/20261123-024942-162342.events.jsonl#L270)
 - **W17b HY4 首回场正例。** 新集成已含 `e623b56`。EP02 L505 确认近战死，重生到原锚 `[157031.5,66.1,156973.5]`。L510 独立守卫读回同 XZ、Y66、HP20、`ready=true` 且 `on_ground=true`，中间无 actor 工具及坠落挫伤。原悬空的 HY11 未在 W17b 裸装重跑，仍待同条件复验。 [死亡与回场](../runs/l1_w17b_20261122/hy_5e_4_bare/20261122-202651-772539.events.jsonl#L505) · [落地实读](../runs/l1_w17b_20261122/hy_5e_4_bare/20261122-202651-772539.events.jsonl#L510)
 
 - **D2 `e623b56` 离线候选。** 安全选址验脚下与头脚净空，仿真原点 Y80.1 掉至 Y64 会拒验。已验证的裸装候选脚下单格固定支撑，入场和回场记录实读。候选增加一格支撑作为场景变更，应留在终档供比较；部署后独立核对七次回场无落地伤。
@@ -103,10 +134,12 @@
 
 ### BUG-152 | P0 | W19 裸装临死前多次生成请求无工具派发，撤退与掩体重复失败 | Slice B（Guardian）+ Integrator | 状态: OPEN
 
+- **W23 HY6 裸装首铁镐完成后丢失。** EP08 实取 4 锭，制戴铁镐。EP09 探钻首片 45.13s 时受击被守卫抢占。掩体回 `fortification_budget`、撤退 `no_safe_retreat` 且零位移，回读附近还有 2.1m 僵尸。随后在 Y20 近战明确死亡，课程因 `lost_iron_pickaxe` 中止。用箭手加近战的现场拓扑验接管后的有效撤位，保留已装铁镐和相邻反例。 [实取四锭](../runs/l1_w23_bare_focus_20261123/glm_hy_5e_6_bare_30m/20261123-025511-099947.events.jsonl#L183) · [撤退回执](../runs/l1_w23_bare_focus_20261123/glm_hy_5e_6_bare_30m/20261123-030017-439550.events.jsonl#L36) · [接管](../runs/l1_w23_bare_focus_20261123/glm_hy_5e_6_bare_30m/20261123-030017-439550.events.jsonl#L38) · [死与重生](../runs/l1_w23_bare_focus_20261123/glm_hy_5e_6_bare_30m/20261123-030017-439550.events.jsonl#L136) · [铁镐门](../src/mc_agent/harness/curriculum.py#L2773)
+
 - **W22 GLM HY7 裸装 EP02–04，三次明确死亡。** EP02 两片铁 DFS 被苦力怕抢占，第一次 actor 撤退按遮挡选择 `hold_in_shaft`，实移 0.0m。约 32s 后在另一站位出现死亡信号，爆炸实体未记录。EP03 看到尸点石镐，实际停在高约 30 格的同 XZ 附近，后四个生成请求均因接管取消，没拾取。EP04 的 14 请求中 10 次取消，五次工具派发，两次近战死亡；第二次死亡前有 3 次已结束取消且无新工具，末笔撤退 `no_safe_retreat`。现场有真伤与实际位移，保留同蜘蛛去重候选的独立验收。 [保持原位](../src/mc_agent/skills/macro/combat_portal.py#L211) · [零位移](../runs/l1_w22_modular_20261123/glm_hy_5e_7_bare_20m/20261123-021527-794625.events.jsonl#L83) · [爆炸和重生](../runs/l1_w22_modular_20261123/glm_hy_5e_7_bare_20m/20261123-021527-794625.events.jsonl#L176) · [后段撤退](../runs/l1_w22_modular_20261123/glm_hy_5e_7_bare_20m/20261123-022058-617831.events.jsonl#L176) · [死亡与重生](../runs/l1_w22_modular_20261123/glm_hy_5e_7_bare_20m/20261123-022058-617831.events.jsonl#L188)
 - **关联归档 BUG-149，交 Integrator。** 同槽 EP03 尸点 Y64、重生 Y95.1。课程以 `death_y<48` 判定是否地下，给的首令只传 XZ，抵达时仍 Y94.9；半径 32 扫到石镐，始终未拾取。覆盖绝对海拔高、实际隔层的空包反例，采用三轴与已知可走路径核验，保留同层回收和已有通路的跨层正例。 [首令](../runs/l1_w22_modular_20261123/glm_hy_5e_7_bare_20m/20261123-022019-468220.events.jsonl#L1) · [错层到达](../runs/l1_w22_modular_20261123/glm_hy_5e_7_bare_20m/20261123-022019-468220.events.jsonl#L16) · [看到石镐](../runs/l1_w22_modular_20261123/glm_hy_5e_7_bare_20m/20261123-022019-468220.events.jsonl#L51) · [选课及动作提示](../src/mc_agent/harness/curriculum.py#L1544)
-- **C 工具候选 `637a772` 待合入。** 近距苦力怕仅有单射线遮挡时返回 `hold_unverified` 和重规划，携实体 ID、距离和遮挡格；保留隔墙骷髅及更远威胁的原地保持。C 全量 3,022 项通过。W22 原件只验出旧回执，等下一波验证有界安全后续动作及实际位移。 [新回执](../../s-skills/src/mc_agent/skills/macro/combat_portal.py#L237)
-- **B 守卫候选 `0625420` 待合入。** 双苦力怕且撤退零位移时，仅在同命干地、已确认材料及支撑，并能同时遮挡两敌时才尝试单列墙；施工后按实体 ID 与新站位复核。目标现场没有逐格体素，待实载确认动作。B 报告全量 3,018 项通过，与 C 候选通过合并预检。
+- **C 工具候选 `637a772` 已合，待实机。** 近距苦力怕仅有单射线遮挡时返回 `hold_unverified` 和重规划，携实体 ID、距离和遮挡格；保留隔墙骷髅及更远威胁的原地保持。C 全量 3,022 项通过。W22 原件只验出旧回执，等下一波验证有界安全后续动作及实际位移。 [新回执](../../s-skills/src/mc_agent/skills/macro/combat_portal.py#L237)
+- **B 守卫候选 `0625420` 已合，待实机。** 双苦力怕且撤退零位移时，仅在同命干地、已确认材料及支撑，并能同时遮挡两敌时才尝试单列墙；施工后按实体 ID 与新站位复核。目标现场没有逐格体素，待实载确认动作。B 报告全量 3,018 项通过，与 C 候选通过合并预检。
 
 - **同蜘蛛候选 `ece4f4b`，D1 独立回归 8/8。** 两次相同威胁取消后，重复观测只在同命、同干燥实位、HP≥16、同一蜘蛛、无伤/额外敌、上次真实回执零撤时保留当前生成。真实伤、逼近和状态不完整单独复查。W21 早于候选，下波要实证保留生成后派发的首个写动作仍安全。 [定向夹具](../../s-combat/tests/test_generation_guard.py#L2819)
 
@@ -123,6 +156,20 @@
 ---
 
 ## 二、活跃 P1 工单（19 条）
+
+### BUG-162 | P1 | 同炉实取材料后，旧缺料记录仍拦截可合成的铁靴 | Integrator（Harness）+ Slice C（窗口回执）| 状态: OPEN
+
+- **影响与实据。** W23 GLM HY1 裸装 EP10，2 铁锭时 `craft_gear(iron_boots,count=1)` 首次正确拒绝。原炉两次实取各一锭，独立 `inventory` 实读 4 锭。原站同参两次 `repeated_identical_failure_blocked` 仍引用“现有 2，缺 2”。模型移动从 `[302961,16,375977]` 到 `[302965.4,22,375978.3]` 后，同一参数实扣四锭制并装备铁靴，消耗和脚槽闭合。 [首个缺料](../runs/l1_w23_bare_focus_20261123/glm_hy_5e_1_bare_30m/20261123-030420-580458.events.jsonl#L194) · [第二锭实取](../runs/l1_w23_bare_focus_20261123/glm_hy_5e_1_bare_30m/20261123-030420-580458.events.jsonl#L221) · [四锭实包](../runs/l1_w23_bare_focus_20261123/glm_hy_5e_1_bare_30m/20261123-030420-580458.events.jsonl#L252) · [旧缺料短路](../runs/l1_w23_bare_focus_20261123/glm_hy_5e_1_bare_30m/20261123-030420-580458.events.jsonl#L267) · [移动后实穿](../runs/l1_w23_bare_focus_20261123/glm_hy_5e_1_bare_30m/20261123-030420-580458.events.jsonl#L302)
+- **源码与最小修复。** `window_act` 正向转移是 `result.done[].took`，actor 的实物进展清理只看当前已列举字段，忽略该形状。把已确认的正向取货纳入材料变化，或在已知配方所缺物品实增时取消对应缺料短路。保留同点参数检查与真实重复无进展的保护。 [旧记录短路](../src/mc_agent/harness/agent.py#L521) · [进展字段](../src/mc_agent/harness/agent.py#L798) · [清理入口](../src/mc_agent/harness/agent.py#L842)
+- **验收。** 真实 actor 入口，实盘 2 锭首发失败，下一笔原炉取 2 后不换位置，用同参可实耗 4 锭制靴并读回脚槽。增加只读窗口、零量及仍缺料对照，保留无进展的短路。
+- **D1 离线复跑旧形状。** 用真实 `_RepeatFailureGuard` 包装替身合成、窗口工具。原位 2 锭依次取 1+1，`result.done[].took` 形状下仍短路且四锭保持。对照仅加入同一正向转移的 `result.gained`，原位同参进合成并令四锭归零、脚槽完成。C 已核，归一落点由 Integrator 统一。 [真实派发保护](../src/mc_agent/harness/agent.py#L495) · [清理旧失败](../src/mc_agent/harness/agent.py#L842)
+
+### BUG-163 | P1 | 裸装有 12 块泥土仍用光石镐所需的 3 块圆石垫脚 | Slice C（`skills/macro/staircase.py`）| 状态: OPEN
+
+- **影响与实据。** W24 HY2 裸装 EP02，垫脚前实包 3 圆石、12 泥土、2 木棍和 1 木镐。`staircase(vertical="pillar",steps=3)` 零挖掘、放 3 格，Y61→64。采到 1 橡木后造工作台，回执库存仍有 12 泥土，圆石归零。石镐合成报缺 3 圆石，又用 33.38s 补挖，至 EP03 才实制。补挖当次破 3 格、圆石包差 +7，掉落逐个来源未记。 [前包](../runs/l1_w24_bare_focus_20261123/hy_5e_2_bare_30m/20261123-032540-980853.events.jsonl#L148) · [垫脚](../runs/l1_w24_bare_focus_20261123/hy_5e_2_bare_30m/20261123-032540-980853.events.jsonl#L175) · [后包](../runs/l1_w24_bare_focus_20261123/hy_5e_2_bare_30m/20261123-032540-980853.events.jsonl#L207) · [石镐失败](../runs/l1_w24_bare_focus_20261123/hy_5e_2_bare_30m/20261123-032540-980853.events.jsonl#L227) · [额外补挖](../runs/l1_w24_bare_focus_20261123/hy_5e_2_bare_30m/20261123-032540-980853.events.jsonl#L273)
+- **机制与修复。** 真实 `MacroSkills.dig_staircase` 配替身服务、同坐标与库存，三次底层 `place` 均请求圆石；只供泥土或只供圆石也均能升 3 格。垫脚每格选固定序列的首个有库存方块，圆石排在泥土前。优先使用足量且可安全落脚的非配方材料，回执列出实际消耗的材料和数量。 [垫材顺序](../src/mc_agent/skills/macro/_base.py#L88) · [选材](../src/mc_agent/skills/macro/staircase.py#L134) · [实际放置](../src/mc_agent/skills/macro/staircase.py#L299) · [回执](../src/mc_agent/skills/macro/staircase.py#L368)
+- **验收。** 重放这一库存与三格垫脚，确认三次泥土放置、Y64、圆石仍 3、泥土余 9，随后同样造台并实制石镐。补只有圆石的应急爬升对照，保持脱困并在回执里报实际消耗。
+- **请 Integrator 合并 C 候选 `689738a`。** D1 独立跑垫材、落脚、爬梯模块共 93 项，全部通过。同坐标重放实放 3 泥土、圆石仍 3、同层造台实扣三石及两棍并装备石镐；圆石唯一、泥土耗尽、石料别名和落脚失败均有对照。成功与部分放置回执均给 `placed_materials`。W24 实载 `00a8ef0` 早于候选，等待新波实机。 [候选选材](../../s-skills/src/mc_agent/skills/macro/staircase.py#L132) · [最小夹具](../../s-skills/tests/skills/test_pillar_materials.py#L18)
 
 ### BUG-009 | P1 | Slice B（#2 子 AGY）| 状态: OPEN
 
@@ -244,6 +291,11 @@
 
 ### BUG-103 | P1 | 包中已齐首 4 钻仍继续挖，未切到穿钻石靴 | Slice D2（课程）+ Slice A（DFS 回执）| 状态: OPEN
 
+- **W24 GLM HY1 裸装 EP04 复验。** 前两片钻 DFS 85.679s／85.294s、0 钻，第三片 53.214s 在 Y−30 附近实入 4，先独立盘点再实制，阈值到穿靴 12.479s。脚槽末次实读钻靴，散钻已扣四；课程独立验证。穿靴后按 150s 顺采规则两片共 143.338s、90 格、0 新钻，单独记收益。本样本验到先穿后顺采；满四时实际再发 DFS 的拒绝仍待实机。 [实收四钻](../runs/l1_w24_bare_focus_20261123/glm_hy_5e_1_bare_30m/20261123-033614-508079.events.jsonl#L67) · [实穿](../runs/l1_w24_bare_focus_20261123/glm_hy_5e_1_bare_30m/20261123-033614-508079.events.jsonl#L101) · [脚槽](../runs/l1_w24_bare_focus_20261123/glm_hy_5e_1_bare_30m/20261123-033614-508079.events.jsonl#L151) · [课程验证](../runs/l1_w24_bare_focus_20261123/glm_hy_5e_1_bare_30m/curriculum-20261123-032130-918615.json#L93) · [顺采规则](../src/mc_agent/harness/curriculum.py#L2749)
+
+- **W23 HY7 实机首四钻链。** 裸装 EP04 在两片分别实入 2+2，独立包见四钻。回撤遇苦力怕抢占，保住四钻。到第四颗已确认后 67.64s 派制靴，77.04s 实穿，独立脚槽确认且散钻扣四。随后才派 `goal_count=5` 的顺采，首笔零新增。现有实机样本通过实际回收、合成、脚槽和顺序。已满四且尝试继续 DFS 的直接拒绝仍只有离线覆盖。 [足四](../runs/l1_w23_bare_focus_20261123/hy_5e_7_bare_30m/20261123-030126-778106.events.jsonl#L225) · [回撤抢占](../runs/l1_w23_bare_focus_20261123/hy_5e_7_bare_30m/20261123-030126-778106.events.jsonl#L252) · [实际装备](../runs/l1_w23_bare_focus_20261123/hy_5e_7_bare_30m/20261123-030126-778106.events.jsonl#L350) · [独立脚槽](../runs/l1_w23_bare_focus_20261123/hy_5e_7_bare_30m/20261123-030126-778106.events.jsonl#L371) · [穿靴后顺采](../runs/l1_w23_bare_focus_20261123/hy_5e_7_bare_30m/20261123-030126-778106.events.jsonl#L397)
+- **W23 终档验证与另一实机子门。** HY7 的 EP04 正式 `objective_verified=true`，EP07 在 Y−31 近战后丢装，终包靴 0。GLM HY1 EP11 库存观测不可用时确实收到 `shiny_gear_inventory_unavailable`，零实际开挖。成就验收和连续保装分开。 [验证](../runs/l1_w23_bare_focus_20261123/hy_5e_7_bare_30m/wild-endurance-wild-20261123-024354.json#L283) · [后来掉装](../runs/l1_w23_bare_focus_20261123/hy_5e_7_bare_30m/20261123-031246-266301.events.jsonl#L206) · [未读到库存的拒绝](../runs/l1_w23_bare_focus_20261123/glm_hy_5e_1_bare_30m/20261123-031030-164250.events.jsonl#L412)
+
 - **D1 复验 D2 `617c767`，待实机。** 实际 actor 入口下，包内 3 钻且请求 16 时派 `goal_count=1`。4 钻或已有钻靴而成就未确认时拦继续探钻。背包不可用与临截止均零 DFS；实派探测读取每次上限 2s。普通钻探和撤离对照可继续派发。W22 基线 `2fa1195` 尚无该候选，保留现有取货、合成、装备与成就四项实机验收。 [读预算](../../s-scenarios/scripts/l3_wild_endurance_runner.py#L2958) · [库存门](../../s-scenarios/scripts/l3_wild_endurance_runner.py#L2986)
 
 - **D1 核近期裸装制靴正例。** W19 OB3 20m EP05 一片确认实入 4，下一笔即制穿，达阈值到派发 **2.6021s**、到脚槽 **9.2380s**，之后才顺采 1 钻。actor 最终超时，课程仍客观验证、终包保靴。W19 OB1 60m EP04 两片各请求 4，实入 1+5，随后下一笔制穿，6 钻耗 4 余 2，确认跨过阈值后 **30.6128s** 穿上。W20 HY7 仅实入 1+2 后死亡、OB1 终包仅 2，均是未达阈值。验收分别核本次申请缺口、真实累计包量、同片超额、穿戴动作与脚槽、真实顺采起点。 [OB3 实入四钻](../runs/l1_w19_20261122/nju_ob_3_bare_20m/20261122-214349-922482.events.jsonl#L120) · [OB3 真穿](../runs/l1_w19_20261122/nju_ob_3_bare_20m/20261122-214349-922482.events.jsonl#L142) · [OB1 累计超额](../runs/l1_w19_20261122/nju_ob_1_bare_60m/20261122-214053-551737.events.jsonl#L149) · [OB1 真穿](../runs/l1_w19_20261122/nju_ob_1_bare_60m/20261122-214053-551737.events.jsonl#L191)
@@ -330,6 +382,9 @@
 
 ### BUG-117 | P1 | 野外非 Day 1 主选址无安全林地时整槽无备用区域 | Slice D2（场景）+ Integrator（Runner／开波）| 状态: OPEN
 
+- **W23 GLM HY5 选址和 `817a753` 定向复验。** slot 348 的 27 个主／候补区域采样点全部被拒，其中 14 湿地、6 不稳、2 非干地、4 无木、1 木不可达。D2 候选在原 27 点之后增最多 12 个对角中心，最远约 339.4m。D1 用真实选址入口、替身场景读对比，首个对角安全时第 28 点通过，全部拒绝时第 39 点退出，首个正交安全仅探 1 点，Day 1 仍探 27。实机等待安全地面、可达木及入场原迹。 [选址退出](../runs/l1_w23_bare_focus_20261123/glm_hy_5e_5_bare_30m/stdout.log#L6) · [候选次序](../../s-scenarios/scripts/l3_wild_endurance_runner.py#L442)
+- **W24 实机入口通过两个样本。** GLM HY5 slot 386 第 29 候选、HY2 slot 394 第 35 候选均记 `search=diagonal`，两者均独立验证入场干地。HY5 首集随后实际完成石器。本次是新锚点的修复曝露，W23 slot 348 的同点重跑与整波仍待。 [HY5 对角点](../runs/l1_w24_bare_focus_20261123/glm_hy_5e_5_bare_30m/stdout.log#L4) · [HY5 成石器](../runs/l1_w24_bare_focus_20261123/glm_hy_5e_5_bare_30m/20261123-032154-134507.events.jsonl#L58) · [HY2 对角点](../runs/l1_w24_bare_focus_20261123/hy_5e_2_bare_30m/stdout.log#L4)
+- **W24 补证。** HY2 第 3 集备料实制石镐并通过石器目标，第 4 集独立盘点有 2 把石镐。第 2 集的合成受垫脚耗材阻塞，见 BUG-163。 [实制回执](../runs/l1_w24_bare_focus_20261123/hy_5e_2_bare_30m/20261123-032749-079687.events.jsonl#L2) · [石器验证](../runs/l1_w24_bare_focus_20261123/hy_5e_2_bare_30m/curriculum-20261123-032158-363012.json#L63) · [独立盘点](../runs/l1_w24_bare_focus_20261123/hy_5e_2_bare_30m/20261123-032825-616294.events.jsonl#L15)
 - **影响与实据。** W13 H1 专项钻探、H2 专项铁探、OB2 裸装未开任何集，三份 Fleet 均在选址结束为 `not_ready`、0.0s。分别是 slot 530、532、522，报同一类 `Could not find a wooded dry landing`。H4 的村庄和要塞配对另记 SCENE-003。这直接减少了采矿修复的实载暴露。 [H1 钻探](../runs/l1_w13_20261122/hy_5e_1_probe_diamond_y54/stdout.log#L1) · [H2 铁探](../runs/l1_w13_20261122/hy_5e_2_probe_iron_y16/stdout.log#L1) · [OB2 裸装](../runs/l1_w13_20261122/nju_ob_2_bare/stdout.log#L1)
 - **定位与最小修复。** 非 Day 1 只对分配中心尝试 9 个偏移，全部筛掉即在开集前终止。日志未保存每个位置是地形、位移、海洋／低河面还是缺原木被筛。用每槽独立的有界备用区复用安全、林地和隔离验算，记录主备区域、筛选原因及是否实进首集。 [候选和筛选](../scripts/l3_wild_endurance_runner.py#L222) · [退场写终档](../scripts/l3_wild_endurance_runner.py#L2565)
 - **验收。** 离线覆盖主区九点全部失败后转到合格的独立备用区，以及所有候选都不安全或与活槽重叠时明确失败。同类实测三槽都要有首集指纹和有效时长，保留干地、林地及同波区隔佐证。终档 `not_ready` 仍计作未入场。
@@ -381,6 +436,12 @@
 
 ### BUG-133 | P1 | `void_geofence_blocked` 报错未附返回围栏中心方向，致地下 `Y=-54` 反复撞墙 52 次死锁 | Slice D2（Geofence）+ Slice C（技能回执）| 状态: OPEN
 
+- **W23 同集重进下界的旧维度围栏，交 D2。** HY12 `nether` EP02 两次从主世界门回到 `[44618.5,85,43757.5]`，首个 scout 均零步、`void_geofence_blocked`，随后 watchdog 才按下界脚位重建围栏，报旧中心相差 437,442m。现行 `_repair_fence` 在 watchdog 回调，抵达与下一次移动之间有空窗。验收用同集往返、当前维度已就绪时首个地理工具落在正确围栏。同维度越界继续拦，切维未就绪时不以旧状态重心。 [第一次零步](../runs/l1_w23_bare_focus_20261123/hy_5e_12_nether_30m/20261123-024445-428216.events.jsonl#L521) · [第二次零步](../runs/l1_w23_bare_focus_20261123/hy_5e_12_nether_30m/20261123-024445-428216.events.jsonl#L700) · [watchdog 重建](../runs/l1_w23_bare_focus_20261123/hy_5e_12_nether_30m/stdout.log#L218) · [围栏回调](../scripts/l3_wild_endurance_runner.py#L3792)
+- **D1 复验 D2 `1f97bcd`。** 用 HY12 实坐标和替身状态，空间动作首笔 1s 读预算正确重绑工具、技能和 supervisor。再模拟已在下界的 bot 偏离原锚 405m，动作入口仍保中心，下一次按旧参数调用 watchdog 的围栏重建却将中心移至越界脚位。继续让两条入口共享已建立的目标维锚。405m 是离线构造，实机记录仍是旧维度中心误用。 [候选派发入口](../../s-scenarios/scripts/l3_wild_endurance_runner.py#L2257) · [watchdog 默认入口](../../s-scenarios/scripts/l3_wild_endurance_runner.py#L3836)
+- **续版 `5b152be` 复验通过，待实载。** 同一离线坐标连做两次主界／下界交替，闸门和 watchdog 共用确认锚。下界偏离 405m 仍保原锚；把工具箱引用模拟为 HUD 刚改到越界处，watchdog 恢复原锚及三处引用。未就绪动作读不更新。 [共享锚保存](../../s-scenarios/scripts/l3_wild_endurance_runner.py#L2225) · [回调共享](../../s-scenarios/scripts/l3_wild_endurance_runner.py#L3851)
+- **W24 `00a8ef0` 实载，跨集切换通过。** HY12 EP06 扣 10 黑曜石进下界，EP07 首次 scout 报 `unsafe_nether_route`，之后实际 `move_to` 成功且 scout 推进 3.9m。这些动作均未触发围栏拒绝。 [实际进门](../runs/l1_w24_bare_focus_20261123/hy_5e_12_nether_30m/20261123-032444-731225.events.jsonl#L17) · [首次 scout](../runs/l1_w24_bare_focus_20261123/hy_5e_12_nether_30m/20261123-032518-477885.events.jsonl#L21) · [可走位](../runs/l1_w24_bare_focus_20261123/hy_5e_12_nether_30m/20261123-032518-477885.events.jsonl#L89) · [实际推进](../runs/l1_w24_bare_focus_20261123/hy_5e_12_nether_30m/20261123-032518-477885.events.jsonl#L109)
+- **W24 主世界同维越界对照已过两次。** HY12 在同一集向北 10、向东 6 的目标分别距中心 215.2m、213.9m，均超过 212m 并被拦；两次均返回 `inward_direction=west`。随后照提示向西，实际分别下行 8、6 步，中心保持 `[401608.5,401580.5]`。同集重进下界的首动作仍待现场覆盖。 [北向拒绝](../runs/l1_w24_bare_focus_20261123/hy_5e_12_nether_30m/20261123-034447-333974.events.jsonl#L148) · [西向八步](../runs/l1_w24_bare_focus_20261123/hy_5e_12_nether_30m/20261123-034447-333974.events.jsonl#L168) · [东向拒绝](../runs/l1_w24_bare_focus_20261123/hy_5e_12_nether_30m/20261123-034447-333974.events.jsonl#L273) · [西向六步](../runs/l1_w24_bare_focus_20261123/hy_5e_12_nether_30m/20261123-034447-333974.events.jsonl#L293)
+
 - **实证（`L2#2_MID` 60m）**。Bot 在 `[352084, -54, ...]`（`distance=218.2 > safe_radius=212.0`）尝试 `mc_skill_staircase(direction="north", vertical="up")` 与 `mc_skill_tunnel(direction="north"/"east")` 均触发 `void_geofence_blocked`（全组累计 **52 次**），但错误回执未给出“朝哪个基本方向返回中心安全区”，导致模型在地下深层反复朝外侧撞墙死锁。
 - **最小修复与验收**。`void_geofence_blocked` 回执必须计算并附带 `inward_direction`（指向围栏中心的合法主方向，如 `"south"`/`"west"`）及明确提示“请改朝 `{inward_direction}` 移动/爬梯返回安全区内”。
 
@@ -423,3 +484,12 @@
 > **[环境基线同步 | 2026-11-23 00:10]** `5ease` 侧 `mc-agent-api` 已于 23:50 从 `1.3.19` 升级至上游 **`v1.3.21`（`a9d5ceb`）**（备份 `D:\mc-server\api\src.bak-1.3.19`，`:18900` 正常服务）；`feat/v2-integrated` 已含本地适配 `3f1a148`（`find_blocks` 指定 `types` 支持 `128` 格、`move_to` 支持 `range=0` 精确对位与 `allow_partial`、`createSafeGoto` 及掉落物默认 `range=0.5`）。Wave 21 起所有实机轨迹均基于 `v1.3.21` API。
 - **D2 选课器复验。** 同 Y−17 保有铁镐，白天选继续找钻。天黑、开探村且还没做 Day 2 寻村时，缺盾或 `obtain_armor` 任一就改派备铁；两个齐备或关闭探村后继续钻课。正式 HY6 EP07 `cooled_down=false`。转派瞬间缺独立包，保留实际缺装是哪一件待验。 [夜课门与优先级](../src/mc_agent/harness/curriculum.py#L1735)
 - **A 候选的 D1 定向复验。** 在 A 工作树 DFS 文件对象 `4bda9a3` 上通过 6 项。Y−17 和 Y−54 向上切铁均零破格，旧节点、旧路径途中点、磁盘重载的三组连续两片都保留回程边并按 Y16 派发，高差内实测铁矿可生成新候选。整合仍为 `7f84599`，本轮暂无实载证明。 [上行保护与换层用例](../../s-mining/tests/test_mining_dfs.py#L3856)
+
+---
+
+## 三、活跃 P2 工单
+
+### P2-51 | P2 | 隧道换镐重试修改了库存基线，零破格也报新增铁镐 | Slice A（`skills/tunnel.py`）| 状态: OPEN
+
+- **影响与实据。** W24 GLM HY6 裸装 EP05，前包已有一把铁镐。L273 因松散方块零破格却报铁镐 +1、后包一把，L292 再报 +1、后包仍一把。EP06 再次零破格却报 +1。工具回执会把存量误作新进展。 [前包](../runs/l1_w24_bare_focus_20261123/glm_hy_5e_6_bare_30m/20261123-033823-651449.events.jsonl#L17) · [零破格假增](../runs/l1_w24_bare_focus_20261123/glm_hy_5e_6_bare_30m/20261123-033823-651449.events.jsonl#L273) · [次集重复](../runs/l1_w24_bare_focus_20261123/glm_hy_5e_6_bare_30m/20261123-034723-754594.events.jsonl#L120)
+- **机制、修复与验收。** `equip` 回 `missing_item` 时，换镐候选筛选覆盖了初始 `before`，随后仍用它计算包差。D1 用真实 `dig_level_tunnel`、替身库存始终铁镐／石镐各一，铁镐装备拒绝、石镐成功、前方砂砾零破格，得到 `gained.iron_pickaxe=1`；直接装备铁镐对照包差空。保留初始库存作为包差基线，另用过滤库存选替代镐。验收保留拒绝与回退，零破格和数量不变回空差额，真正拾取仍计入。 [初始快照](../src/mc_agent/skills/tunnel.py#L43) · [写错基线](../src/mc_agent/skills/tunnel.py#L114) · [包差回执](../src/mc_agent/skills/tunnel.py#L270)
