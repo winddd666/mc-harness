@@ -127,7 +127,7 @@ class _CombatPortalMixin:
         if max_duration_s is None:
             return self._flee_hostiles(distance=distance, urgent=urgent, geofence=geofence, threat_pos=threat_pos)
 
-        from ..mining_dfs import _BudgetSession, _MiningDeadline
+        from ..mining_dfs import _BudgetSession, _MiningDeadline, _MiningLifeChanged
 
         budget = max(0.0, min(35.0, max_duration_s))
         finish_at = time.monotonic() + budget
@@ -161,6 +161,8 @@ class _CombatPortalMixin:
 
         try:
             return scoped._flee_hostiles(distance=distance, urgent=urgent, geofence=geofence, threat_pos=threat_pos)
+        except _MiningLifeChanged:
+            return failed("life_changed", "撤退期间生命状态或维度已变化。请先确认当前位置和背包，再规划脱险。")
         except _MiningDeadline:
             if session.timeout_path and session.timeout_path not in session._RETRYABLE_PROBES:
                 stop_pending()
