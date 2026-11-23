@@ -1,6 +1,68 @@
 from tests.guardian._common import *  # noqa: F401,F403
 from tests.guardian._common import _goal_bot
 
+@pytest.mark.parametrize("entry, floor", [
+    ("direct", "magma_block"), ("tool", "magma_block"), ("direct", "stone"), ("direct", None), ("new_life", "magma_block"),
+])
+def test_surface_first_reads_wet_magma_and_holds_sneak_during_the_swim(entry, floor):
+    from mc_agent.skills.combat_env import CombatEnv
+
+    status = {
+        "pos": [386857.5, 60, 374030.5], "in_water": True, "submerged": True, "oxygen": 16, "health": 5, "food": 17,
+        "on_ground": True, "alive": True, "ready": True, "dimension": "overworld", "last_death": {"t": 1},
+    }
+    posture = []
+    pulses = []
+    floor_reads = []
+
+    class WaterBot:
+        def status(self):
+            return dict(status)
+
+        def call(self, endpoint, body=None, **kwargs):
+            if endpoint == "status":
+                return self.status()
+            if endpoint == "events":
+                return {"events": []}
+            if endpoint == "inventory":
+                return {"items": [], "offhand": {"name": "shield"}}
+            if endpoint == "get_block":
+                floor_reads.append((body["pos"], kwargs))
+                if floor is None:
+                    raise httpx.ReadTimeout("support is not available")
+                return {"name": floor}
+            if endpoint == "posture":
+                posture.append(body)
+            elif endpoint == "control":
+                pulses.append(body)
+                status.update(pos=[386858.5, 63, 374032.5], in_water=False, submerged=False, on_ground=True)
+            return {"ok": True}
+
+    bot = WaterBot()
+    if entry == "tool":
+        guard = GenerationGuard(bot, EventSink(lambda _: None), checkpoint=lambda: None)
+        result = guard.handle_preemption(
+            {"source": "tool_water_threat", "action_released": True}, interrupted_name="mc_skill_mine_blocks",
+        )
+        assert result["reflex_mode"] == "water_surface" and result["status_after"]["in_water"] is False
+    else:
+        previous_life = ("overworld", {"t": 0}) if entry == "new_life" else None
+        result = CombatEnv(bot).escape_deep_water_to_shore(surface_first=True, keep_shield=True, expected_life=previous_life)
+        if entry == "new_life":
+            assert result["mode"] == "respawned" and not (posture or pulses or floor_reads)
+            return
+        assert result["ok"] and result["mode"] == "surfaced"
+
+    magma = floor == "magma_block"
+    assert posture[0] == {"shield": True, "sneak": magma, "jump": True}
+    assert len(pulses) == 1 and pulses[0].get("sneak", False) is magma
+    if magma:
+        assert posture[-1] == {"shield": True, "sneak": False, "jump": False}
+    (point, budget), = floor_reads
+    assert point == [386857, 59, 374030]
+    assert budget["timeout_s"] <= 0.25 and budget["allow_reauth"] is False
+
+
 @pytest.mark.parametrize("reentry", ["stalled", "confirmed_landing", "new_life"])
 def test_water_escape_changes_bank_after_dry_airborne_lip_attempt(monkeypatch, reentry):
     from mc_agent.skills.combat_env import CombatEnv

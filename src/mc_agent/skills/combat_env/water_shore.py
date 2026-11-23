@@ -6,38 +6,17 @@ from mc_agent.skills.combat_env._base import (
     math,
     time,
     Any,
-    Callable,
     Collection,
-    Literal,
-    Protocol,
     Sequence,
-    TypedDict,
     httpx,
     ApiError,
-    SAFE_FOOD_PRIORITY,
-    auto_equip_survival_gear,
     water_oxygen_below,
-    AIR_LIKE_BLOCKS,
     BREATHABLE_AIR_BLOCKS,
     WATER_BLOCKS,
-    PASSABLE_TRANSPARENT_BLOCKS,
     HAZARD_BLOCK_TYPES,
     SURFACE_SHORE_PRIORITY_BLOCKS,
     SHORE_LAND_BLOCKS,
-    NETHER_SHORE_BLOCKS,
-    LAVA_SHORE_BLOCKS,
-    TRAP_BLOCKS,
-    SAFE_TACTICAL_FILLERS,
-    MELEE_WEAPON_ORDER,
-    LONE_COUNTERKILL_MOBS,
-    CORNERED_PIGLIN_MAX_HEALTH,
-    CORNERED_PIGLIN_REACH,
-    PRE_HURT_MELEE_MOBS,
-    RANGED_MOBS,
-    WARDEN_EVADE_DISTANCE,
     CARDINAL_VECTORS,
-    attack_feedback_hits,
-    shot_release_confirmed,
     _clean_block_name,
     _is_passable,
     _is_los_transparent,
@@ -276,7 +255,7 @@ class _WaterShoreMixin:
 
 
     def _rise_in_water_pocket(
-        self, status: dict[str, Any], target: Sequence[float], air_y: int,
+        self, status: dict[str, Any], target: Sequence[float], air_y: int, *, sneak: bool = False,
     ) -> tuple[dict[str, Any], bool] | None:
         point = status.get("pos")
         if not (
@@ -304,7 +283,10 @@ class _WaterShoreMixin:
         ):
             return current, False
         try:
-            self.bot.call("control", {"jump": True, "ms": 750, "stop_on": ["death"]}, timeout_s=1.0, allow_reauth=False)
+            self.bot.call(
+                "control", {"jump": True, "ms": 750, "stop_on": ["death"], **({"sneak": True} if sneak else {})},
+                timeout_s=1.0, allow_reauth=False,
+            )
         except httpx.HTTPError:
             self._best_effort_stop(timeout_s=0.3)
         except ApiError:
@@ -424,6 +406,13 @@ class _WaterShoreMixin:
             pos0 = st0["pos"]
             start_x, start_z = float(pos0[0]), float(pos0[2])
         search_status = st0
+        if not sneak_on_magma and st0.get("on_ground") is True and st0.get("pos"):
+            self.invalidate_block_cache()
+            try:
+                sneak_on_magma = self.is_on_hot_floor(pos0, deadline=time.monotonic() + 0.25)
+            except _TerrainProbeExpired:
+                pass
+        swim_sneak = {"sneak": True} if sneak_on_magma else {}
 
         def swim_step_allowed(
             pos: Sequence[float], yaw: float, distance: float = 5.0,
@@ -485,7 +474,8 @@ class _WaterShoreMixin:
                 try:
                     self.bot.call(
                         "control",
-                        {"forward": swim_forward, "jump": True, "sprint": swim_forward, "ms": 750, "stop_on": ["death"]},
+                        {"forward": swim_forward, "jump": True, "sprint": swim_forward and not sneak_on_magma,
+                         "ms": 750, "stop_on": ["death"], **swim_sneak},
                     )
                     actions.append("water_surface_surge")
                 except ApiError:
@@ -537,7 +527,7 @@ class _WaterShoreMixin:
                         try:
                             self.bot.call("look", {"yaw": yaw, "pitch": -15.0}, timeout_s=0.2, allow_reauth=False)
                             self.bot.call(
-                                "control", {"forward": True, "jump": True, "ms": swim_ms, "stop_on": ["death"]},
+                                "control", {"forward": True, "jump": True, "ms": swim_ms, "stop_on": ["death"], **swim_sneak},
                                 timeout_s=swim_ms / 1000 + 0.23, allow_reauth=False,
                             )
                             actions.append("water_air_pocket")
@@ -553,7 +543,7 @@ class _WaterShoreMixin:
                         if interruption is not None:
                             return interruption
                         if air_y is not None:
-                            ascended = self._rise_in_water_pocket(search_status, pocket, air_y)
+                            ascended = self._rise_in_water_pocket(search_status, pocket, air_y, sneak=sneak_on_magma)
                             if ascended is not None:
                                 search_status, tried_ascent = ascended
                                 if tried_ascent:
@@ -700,7 +690,8 @@ class _WaterShoreMixin:
                     self.bot.call("look", {"yaw": syaw, "pitch": -10.0})
                     self.bot.call(
                         "control",
-                        {"forward": True, "jump": True, "sprint": sprint, "ms": ms, "stop_on": ["death"]},
+                        {"forward": True, "jump": True, "sprint": sprint and not sneak_on_magma,
+                         "ms": ms, "stop_on": ["death"], **swim_sneak},
                     )
                     actions.append("shore_lip_jump")
                 except httpx.HTTPError:
@@ -842,7 +833,8 @@ class _WaterShoreMixin:
                     try:
                         self.bot.call(
                             "control",
-                            {"forward": True, "jump": True, "sprint": True, "yaw": away_yaw, "ms": 950, "stop_on": ["death"]},
+                            {"forward": True, "jump": True, "sprint": not sneak_on_magma, "yaw": away_yaw,
+                             "ms": 950, "stop_on": ["death"], **swim_sneak},
                         )
                         actions.append("surface_retreat_jump")
                     except (ApiError, httpx.HTTPError) as err:

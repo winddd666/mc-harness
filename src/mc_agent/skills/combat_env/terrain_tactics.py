@@ -487,10 +487,10 @@ class _TerrainTacticsMixin:
         return walk_y, needs_jump
 
 
-    def is_on_hot_floor(self, pos: Sequence[float]) -> bool:
+    def is_on_hot_floor(self, pos: Sequence[float], *, deadline: float | None = None) -> bool:
         x, y, z = map(float, pos[:3])
         ground_y = math.floor(y + 0.05) - 1
-        return any(self._get_block_name(bx, ground_y, bz, strict=True) == "magma_block" for bx, bz in _hitbox_columns(x, z))
+        return any(self._get_block_name(bx, ground_y, bz, strict=True, deadline=deadline) == "magma_block" for bx, bz in _hitbox_columns(x, z))
 
 
     def extinguish_contact_fire(self, pos: Sequence[float], *, sneaking: bool = False) -> dict[str, Any]:
