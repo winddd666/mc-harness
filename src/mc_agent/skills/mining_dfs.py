@@ -326,6 +326,171 @@ class MiningDFSEngine(
             return route
         return [*connection[:-1], *route]
 
+    def _climb_arrival(self, climb: dict[str, Any]) -> dict[str, Any]:
+        collar_y = climb["recorded_collar_y"]
+        at_collar_height = collar_y is not None and climb["end_y"] >= collar_y
+        climb["recorded_collar_height_reached"] = at_collar_height
+        evidence = self._climb_surface_evidence(climb["end_y"]) if collar_y is None or at_collar_height else None
+        climb["surface_confirmed"] = evidence is not None
+        if evidence is not None:
+            return {
+                "stop_reason": "surface_reached",
+                "message": f"已在地表落脚，当前位置为 {evidence['pos']}。",
+                "surface_evidence": evidence,
+            }
+        return {"stop_reason": "climb_target_reached", "message": self._climb_arrival_message(climb)}
+
+    def _climb_surface_evidence(self, end_y: int) -> dict[str, Any] | None:
+        scoped = self._budget_session
+        now = time.monotonic()
+        if scoped is None or scoped.deadline - now < 0.25:
+            return None
+        status = scoped.last_status
+        if (
+            status.get("on_ground") is not True or not status.get("dimension")
+            or normalize_dimension(status["dimension"]) != "overworld"
+            or not self._climb_target_reached(status, end_y)
+        ):
+            return None
+        x, y, z = _floor_pos(status["pos"])
+        if y != end_y:
+            return None
+
+        # Use the same surface materials as staircase, with a clear column
+        # above the actual landing. This probe cannot consume the whole slice.
+        previous_deadline, previous_timeout = scoped.deadline, scoped.timeout_path
+        scoped.deadline = min(previous_deadline, now + 1.5)
+        try:
+            floor = self._get_block_name((x, y - 1, z))
+            if floor not in {"grass_block", "podzol", "mycelium", "sand", "red_sand", "snow_block"}:
+                return None
+            if all(self._get_block_name((x, y + offset, z)) in AIR_BLOCKS for offset in range(14)):
+                return {"floor": floor, "pos": status.get("raw_pos", status["pos"]), "basis": "surface_ground_and_clear_column"}
+        except (ApiError, _MiningDeadline):
+            pass
+        finally:
+            scoped.deadline, scoped.timeout_path = previous_deadline, previous_timeout
+        return None
+
+    def _recorded_walk_interruption(self, status: dict[str, Any], min_hp: float | None = None) -> str | None:
+        if not status.get("pos") or status.get("alive") is False or status.get("ready") is False:
+            return "not_ready"
+        health = status.get("health")
+        if min_hp is not None and isinstance(health, (int, float)) and health < min_hp:
+            return "hurt"
+        if not status.get("on_ground", True) or status.get("in_water") or status.get("in_lava"):
+            return "not_grounded"
+        return None
+
+    def _pickup_step_is_clear(self, start: tuple[int, int, int], lower: tuple[int, int, int]) -> bool:
+        dx, dy, dz = (end - begin for begin, end in zip(start, lower))
+        if dy != -1 or dx * dz or not 1 <= abs(dx) + abs(dz) <= 4:
+            return False
+        cells = _interpolate_cells(start, (lower[0], start[1], lower[2]))
+        cache: dict[tuple[int, int, int], str] = {}
+        for upper_end, (x, y, z) in reversed(list(zip(cells, cells[1:]))):
+            # Check both legs and the clearance needed to climb back up.
+            if (
+                self._level_walk_is_clear(start, upper_end, cache=cache)
+                and self._level_walk_is_clear((x, y - 1, z), lower, cache=cache)
+                and self._get_block_name((x, y + 1, z), cache) in PASSABLE_BLOCKS
+            ):
+                return True
+        return False
+
+    def _target_drop_approach(
+        self, current: tuple[int, int, int], origin: tuple[int, int, int],
+        drop: tuple[int, int, int], ore: tuple[int, int, int], *, allow_ore_step: bool,
+    ) -> tuple[int, int, int] | None:
+        # Floor ore is already safe to approach from the confirmed side. For
+        # other drops, use a verified lower ledge only when a level approach fails.
+        if (
+            allow_ore_step and current == origin and drop == ore
+            and abs(current[0] - drop[0]) + abs(current[2] - drop[2]) == 1
+            and self._pickup_step_is_clear(current, drop)
+        ):
+            return drop
+        level = (drop[0], current[1], drop[2])
+        if self._level_walk_is_clear(current, level):
+            return level
+        if current == origin and self._pickup_step_is_clear(current, drop):
+            return drop
+        return None
+
+    def _confirmed_pickup_landing(self, goal: tuple[int, int, int], before: dict[str, Any]) -> bool:
+        status = self.bot.status()
+        old_health, health = before.get("health"), status.get("health")
+        return (
+            status.get("on_ground") is True and self._climb_target_reached(status, goal[1])
+            and _floor_pos(status["pos"]) == goal
+            and (status.get("dimension"), status.get("last_death")) == (before.get("dimension"), before.get("last_death"))
+            and not (isinstance(old_health, (int, float)) and isinstance(health, (int, float)) and health < old_health)
+        )
+
+    def _utility_on_level_route(
+        self, cells: list[tuple[int, int, int]],
+    ) -> tuple[int, int, int] | None:
+        cache: dict[tuple[int, int, int], str] = {}
+        for x, y, z in cells:
+            feet = self._get_block_name((x, y, z), cache)
+            head = self._get_block_name((x, y + 1, z), cache)
+            if feet in UTILITY_BLOCKS or head in UTILITY_BLOCKS:
+                return (x, y, z)
+            if feet not in PASSABLE_BLOCKS or head not in PASSABLE_BLOCKS or not self._is_solid_floor((x, y - 1, z), cache):
+                break
+        return None
+
+    def _describe_backtrack_obstruction(self, start: tuple[int, int, int], waypoint: tuple[int, int, int]) -> str:
+        dx, dy, dz = (end - begin for begin, end in zip(start, waypoint))
+        try:
+            if not dy and not dx * dz and 1 < abs(dx) + abs(dz) <= 6:
+                waypoint = self._utility_on_level_route(_interpolate_cells(start, waypoint)[1:]) or waypoint
+            x, y, z = waypoint
+            feet = self._get_block_name(waypoint)
+            head = self._get_block_name((x, y + 1, z))
+        except ApiError:
+            x, y, z = waypoint
+            feet, head = "?", "?"
+        return f"backtrack_blocked@{x},{y},{z}(feet={feet},head={head},from={start[0]},{start[1]},{start[2]})"
+
+    def _plan_level_detour(
+        self, start: tuple[int, int, int], destination: tuple[int, int, int],
+        *, bypass: tuple[int, int, int] | None, deadline: float,
+    ) -> list[tuple[int, int, int]]:
+        dx, dy, dz = (end - begin for begin, end in zip(start, destination))
+        length = abs(dx) + abs(dz)
+        if dy or dx * dz or not 2 <= length <= 6:
+            return []
+        direct = _interpolate_cells(start, destination)
+        if bypass is not None and bypass not in direct[1:-1]:
+            return []
+
+        def parallel_passage(rejoin: tuple[int, int, int]) -> list[tuple[int, int, int]]:
+            for side in (1, -1):
+                if deadline - time.monotonic() < 0.2:
+                    break
+                ox, oz = (0, side) if dx else (side, 0)
+                side_start = (start[0] + ox, start[1], start[2] + oz)
+                side_end = (rejoin[0] + ox, rejoin[1], rejoin[2] + oz)
+                corners = (start, side_start, side_end, rejoin)
+                if all(self._level_walk_is_clear(a, b) for a, b in zip(corners, corners[1:])):
+                    return [*_interpolate_cells(side_start, side_end), rejoin]
+            return []
+
+        if length <= 4 and (route := parallel_passage(destination)):
+            return route
+
+        # A recorded segment can span farther than the parallel opening at the
+        # furnace. Rejoin just after that block, then verify the rest in the old lane.
+        candidates = [cell for cell in direct[1:min(4, length)] if bypass is None or cell == bypass]
+        blocker = self._utility_on_level_route(candidates)
+        if blocker is not None:
+            for index in range(direct.index(blocker) + 1, min(4, length) + 1):
+                rejoin = direct[index]
+                if self._level_walk_is_clear(rejoin, destination) and (route := parallel_passage(rejoin)):
+                    return [*route, *direct[index + 1:]]
+        return []
+
     def _recover_collar_side_step(
         self, pos: tuple[int, int, int], blockers: dict[str, dict[str, Any]], *,
         geofence: Any, deadline: float, min_hp_ref: list[float],
@@ -337,7 +502,12 @@ class MiningDFSEngine(
         if self._probe_dry_descent(pos, directions=(), geofence=geofence, min_hp_ref=min_hp_ref) is None:
             return pos, [], failure
 
-        for stand in candidates:
+        # A one-block ledge can continue onto a solid shoulder. Check the
+        # neighboring cells first, then one more cell along each verified direction.
+        farther = [(2 * x - pos[0], pos[1], 2 * z - pos[2]) for x, _, z in candidates]
+        for stand in (*candidates, *farther):
+            if deadline - time.monotonic() < 2.0:
+                break
             try:
                 if not self._level_walk_is_clear(pos, stand):
                     continue

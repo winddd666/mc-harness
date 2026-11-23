@@ -175,9 +175,14 @@ class _WorkbenchMixin:
         dim, _, x, y, z = stance
         origin = status["pos"]
         side, narrow = self._underground_utility_site(status)
-        if narrow and side is None:
-            return None
-        targets = [side] if narrow else [[x + dx, y, z + dz] for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+        if narrow:
+            targets = [side] if side is not None else []
+        else:
+            targets = [[x + dx, y, z + dz] for dx, dz in _CARDINAL]
+        if furnace:
+            # An already open shelf under a rock ceiling can hold a furnace
+            # without closing a walking cell, even in a one-wide passage.
+            targets.extend([x + dx * r, y + 1, z + dz * r] for r in (1, 2) for dx, dz in _CARDINAL)
         occupied = _hitbox_columns(origin[0], origin[2])
         jobs = self.world_memory.get_conversion_jobs(dim=dim) if self.world_memory is not None else []
         protected = {tuple(job["pos"]) for job in jobs if job["remaining"] > 0} | self.protected_positions
@@ -194,6 +199,10 @@ class _WorkbenchMixin:
             if floor == "unknown" or floor in HAZARD_BLOCK_TYPES or not _is_solid_ground(floor):
                 continue
             block = _cached_block_name(self.bot, *target, cache)
+            if ty > y and (
+                block not in _AIR or _cached_block_name(self.bot, tx, ty + 1, tz, cache) not in _POCKET_TERRAIN | {"bedrock"}
+            ):
+                continue
             if block not in _AIR and (narrow or block not in _POCKET_TERRAIN or floor not in _POCKET_TERRAIN):
                 continue
             if furnace and self._furnace_blocks_passage((tx, ty, tz), cache):

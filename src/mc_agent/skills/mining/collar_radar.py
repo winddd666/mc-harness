@@ -991,11 +991,15 @@ class _CollarRadarMixin:
                 self.drop_receipts[drop["id"]].update(reason="picked_up", picked_count=drop["stack_count"])
 
 
-    def _level_walk_is_clear(self, start: tuple[int, int, int], end: tuple[int, int, int]) -> bool:
+    def _level_walk_is_clear(
+        self, start: tuple[int, int, int], end: tuple[int, int, int],
+        *, cache: dict[tuple[int, int, int], str] | None = None,
+    ) -> bool:
         if start[1] != end[1] or math.dist(start, end) > 4.0:
             return False
         route = _interpolate_cells(start, end)
-        cache: dict[tuple[int, int, int], str] = {}
+        if cache is None:
+            cache = {}
 
         def standable(cell: tuple[int, int, int]) -> bool:
             x, y, z = cell
@@ -1039,25 +1043,13 @@ class _CollarRadarMixin:
             if (error := stance_error(stance)) is not None:
                 return False, error
             start = _floor_pos(stance["pos"])
-            dx, dy, dz = (end - begin for begin, end in zip(start, destination))
-            if dy or dx * dz or not 2 <= abs(dx) + abs(dz) <= 4:
-                return False, None
-            if bypass is not None and bypass not in _interpolate_cells(start, destination)[1:-1]:
-                return False, None
-
-            for side in (1, -1):
-                ox, oz = (0, side) if dx else (side, 0)
-                side_start = (start[0] + ox, start[1], start[2] + oz)
-                side_end = (destination[0] + ox, destination[1], destination[2] + oz)
-                corners = [start, side_start, side_end, destination]
-                if all(self._level_walk_is_clear(a, b) for a, b in zip(corners, corners[1:])):
-                    break
-            else:
-                return False, None
+            route = self._plan_level_detour(start, destination, bypass=bypass, deadline=deadline)
         except ApiError:
             return False, None
+        if not route:
+            return False, None
 
-        for cell in [*_interpolate_cells(side_start, side_end), destination]:
+        for cell in route:
             try:
                 if not self._move_short_distance(cell, deadline=deadline):
                     return False, "movement_not_confirmed"

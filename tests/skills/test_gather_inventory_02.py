@@ -395,21 +395,23 @@ def test_full_station_inventory_uses_excess_blocks_without_spending_reserved_inp
         assert bag["sand"] == 61
 
 
-@pytest.mark.parametrize("drop_mode", ["stable", "no_debit", "on_restore", "same_cell"])
+@pytest.mark.parametrize("drop_mode", ["stable", "no_debit", "on_restore", "same_cell", "blocked", "move_unconfirmed"])
 @pytest.mark.parametrize("empty_slots", [0, 2, 8])
 def test_mine_dfs_triggers_retention_cleanup(drop_mode, empty_slots, monkeypatch) -> None:
     from mc_agent.harness.mc_tools import McToolset
 
     near_capacity = empty_slots < 3
     block, original, cap, dimension = (
-        ("netherrack", 576, 128, "the_nether") if near_capacity else ("cobblestone", 399, 192, "overworld")
+        ("netherrack", 576, 128, "the_nether") if near_capacity else ("cobblestone", 295, 192, "overworld")
     )
     state = {block: original}
     protected = [{"name": "diamond_pickaxe", "count": 1}] * (36 - math.ceil(original / 64) - empty_slots)
     looks = []
     origin = [0.5, 30.0, 0.5]
+    start = origin.copy()
     clock = [100.0]
     drops = []
+    moves = []
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
 
     def handler(request):
@@ -430,8 +432,19 @@ def test_mine_dfs_triggers_retention_cleanup(drop_mode, empty_slots, monkeypatch
             if drop_mode == "on_restore" and body == {"yaw": 1.0, "pitch": 0.4}:
                 state[block] = original
             return httpx.Response(200, json={"ok": True, "result": {}})
+        if path == "get_block":
+            _x, y, _z = body["pos"]
+            name = "stone" if y < 30 or drop_mode == "blocked" else "air"
+            return httpx.Response(200, json={"ok": True, "result": {"name": name}})
+        if path == "move_to":
+            moves.append(body)
+            assert body["stop_on"] == ["hurt", "death"]
+            target = [body["x"], body["y"], body["z"]]
+            if drop_mode != "move_unconfirmed":
+                origin[:] = target
+            return httpx.Response(200, json={"ok": True, "result": {"pos": target}})
         if path == "drop":
-            assert looks[-1] == {"yaw": 1.0 + math.pi, "pitch": 0.0}
+            assert looks[-1] != {"yaw": 1.0, "pitch": 0.4}
             assert body["item"] == block
             drops.append(body["count"])
             if drop_mode != "no_debit":
@@ -443,18 +456,23 @@ def test_mine_dfs_triggers_retention_cleanup(drop_mode, empty_slots, monkeypatch
         toolset = McToolset(bot)
         toolset.skills.mine_dfs = lambda **kwargs: {"ok": True, "dug_count": 1}
         result = json.loads(toolset.mc_skill_mine_dfs(target="stone", goal_count=1))
+        if drop_mode == "blocked":
+            assert "inventory_cleaned" not in result and result["inventory_cleanup"]["error"] == "cleanup_no_safe_departure"
+            assert not drops and not looks and not moves and state[block] == original
+            return
         if drop_mode == "same_cell":
-            state[block] = original
+            origin[:] = start
+            state[block] = cap + 64
             clock[0] += 4.96
             toolset.skills.mine_dfs = lambda **kwargs: {"ok": False, "dug_count": 0, "gained": {}}
             retry = json.loads(toolset.mc_skill_mine_dfs(target="stone", goal_count=1))
             assert "inventory_cleaned" not in retry
             assert retry["inventory_cleanup"]["error"] == "cleanup_rebound_risk"
             assert sum(drops) == original - cap and len(looks) == 2
-            assert sum(row["count"] for row in bot.inventory()["items"] if row["name"] == block) == original
+            assert sum(row["count"] for row in bot.inventory()["items"] if row["name"] == block) == cap + 64
             origin[2] += 3.0
             relocated = json.loads(toolset.mc_skill_mine_dfs(target="stone", goal_count=1))
-            assert relocated["inventory_cleaned"] == [{"item": block, "count": original - cap}]
+            assert relocated["inventory_cleaned"] == [{"item": block, "count": 64}]
             clock[0] += 6.63
             assert sum(row["count"] for row in bot.inventory()["items"] if row["name"] == block) == cap
     assert result["inventory_cleanup"]["method"] == "drop_fallback"
@@ -462,6 +480,11 @@ def test_mine_dfs_triggers_retention_cleanup(drop_mode, empty_slots, monkeypatch
     if drop_mode in {"stable", "same_cell"}:
         assert result["inventory_cleaned"] == [{"item": block, "count": original - cap}]
         assert state[block] == cap
+        assert math.dist(result["pos_after"], start) >= 2.8 and moves
+    elif drop_mode == "move_unconfirmed":
+        assert "inventory_cleaned" not in result
+        assert result["inventory_cleanup"]["error"] == "cleanup_departure_unconfirmed"
+        assert origin == start and moves and drops
     else:
         assert "inventory_cleaned" not in result
         error = "cleanup_rebounded" if drop_mode == "on_restore" else "cleanup_unconfirmed"

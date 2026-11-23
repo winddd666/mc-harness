@@ -11,26 +11,52 @@ from typing import Any
 SURFACE_PREP_Y = 52
 
 
-def _read_observation(toolset: Any, endpoint: str) -> dict[str, Any] | None:
+def _read_observation(toolset: Any, endpoint: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
     timeout_s, imminent = toolset._clamp_tool_budget(2.0, max_s=2.0, min_s=0.0)
     if imminent:
         return None
     try:
-        result = toolset.bot.call(endpoint, method="GET", timeout_s=timeout_s, allow_reauth=False)
+        result = toolset.bot.call(
+            endpoint, body=body, method="POST" if body is not None else "GET",
+            timeout_s=timeout_s, allow_reauth=False,
+        )
     except Exception:
         return None
     return result if isinstance(result, dict) and result.get("ready") is not False else None
 
 
-def _missing_planks_before_descent(toolset: Any, counts: dict[str, int], target_y: int | None) -> int:
-    """A deep trip needs portable wood for the first pickaxe and its table."""
+def _nearby_furnace(toolset: Any, origin: list[float] | tuple[float, ...]) -> bool:
+    scan = _read_observation(toolset, "find_blocks", {"radius": 4, "types": ["furnace"], "limit": 6})
+    blocks = (scan or {}).get("blocks")
+    if not isinstance(blocks, list):
+        return False
+    for block in blocks:
+        if not isinstance(block, dict) or str(block.get("name") or "").removeprefix("minecraft:") != "furnace":
+            continue
+        pos = block.get("pos")
+        if (
+            isinstance(pos, (list, tuple)) and len(pos) >= 3
+            and all(type(value) in (int, float) and math.isfinite(value) for value in pos[:3])
+            and abs(pos[1] - origin[1]) <= 1.0
+            and math.dist(origin[:3], (pos[0] + 0.5, pos[1], pos[2] + 0.5)) <= 4.0
+        ):
+            return True
+    return False
+
+
+def _missing_planks_before_descent(
+    toolset: Any, counts: dict[str, int], target_y: int | None, *, smelt_only: bool,
+) -> int:
+    """Check the materials needed to finish the iron lesson after a surface descent."""
     from mc_agent.kb import normalize_dimension
     from mc_agent.skills.ensure import effective_item_count
 
     if target_y is not None and target_y >= SURFACE_PREP_Y:
         return 0
+    if smelt_only and counts.get("furnace", 0):
+        return 0
     table_planks = 0 if counts.get("crafting_table") else 4
-    stick_planks = 0 if counts.get("stick", 0) >= 2 else 2
+    stick_planks = 0 if smelt_only or counts.get("stick", 0) >= 2 else 2
     plank_stock = effective_item_count("any_planks", counts) + 4 * effective_item_count("any_log", counts)
     missing = table_planks + stick_planks - plank_stock
     if missing <= 0:
@@ -43,14 +69,19 @@ def _missing_planks_before_descent(toolset: Any, counts: dict[str, int], target_
     ):
         return 0
     pos = status.get("pos")
-    if not isinstance(pos, (list, tuple)) or len(pos) < 3:
+    if (
+        not isinstance(pos, (list, tuple)) or len(pos) < 3
+        or not all(type(value) in (int, float) and math.isfinite(value) for value in pos[:3])
+        or pos[1] < SURFACE_PREP_Y
+    ):
         return 0
-    height = pos[1]
-    return missing if type(height) in (int, float) and math.isfinite(height) and height >= SURFACE_PREP_Y else 0
+    return 0 if smelt_only and _nearby_furnace(toolset, pos) else missing
 
 
-def _bare_iron_dfs_budget(toolset: Any, goal_count: int, target_y: int | None = None) -> int | str:
-    """Measure the remaining first-pickaxe input before opening another iron slice."""
+def _bare_iron_dfs_budget(
+    toolset: Any, goal_count: int, target_y: int | None = None, *, smelt_only: bool = False,
+) -> int | str:
+    """Check the materials for the active bare iron lesson before iron exploration."""
     from mc_agent.skills import total_owned_counts
 
     try:
@@ -60,23 +91,39 @@ def _bare_iron_dfs_budget(toolset: Any, goal_count: int, target_y: int | None = 
         counts = None
     if counts is None:
         code = "iron_bootstrap_inventory_unavailable"
-        message = "暂未读到可靠背包，先用 mc_inventory 核对铁锭与粗铁，再按首把铁镐缺口安排采掘。"
+        message = "暂未读到可靠背包，先用 mc_inventory 核对铁锭、铁块与粗铁，再按当前目标安排采掘。"
     else:
-        deficit = 3 - counts.get("iron_ingot", 0) - counts.get("raw_iron", 0) - 9 * counts.get("iron_block", 0)
-        if counts.get("iron_pickaxe", 0):
+        iron_ingot, iron_block, raw_iron = (counts.get(item, 0) for item in ("iron_ingot", "iron_block", "raw_iron"))
+        required_iron = 1 if smelt_only else 3
+        deficit = required_iron - iron_ingot - raw_iron - 9 * iron_block
+        if not smelt_only and counts.get("iron_pickaxe", 0):
             code = "iron_bootstrap_pickaxe_owned"
             message = "实包已有铁镐。核对手持与铁器进度。"
         elif deficit > 0:
-            missing = _missing_planks_before_descent(toolset, counts, target_y)
+            missing = _missing_planks_before_descent(toolset, counts, target_y, smelt_only=smelt_only)
             if not missing:
-                return max(1, min(int(goal_count), deficit))
+                return goal_count if smelt_only else max(1, min(int(goal_count), deficit))
             code = "iron_bootstrap_missing_station_supplies"
-            message = (
-                f"首把铁镐的工作台和两根木棍还缺 {missing} 块可用木板。"
-                "先在地表补木，带上工作台或保留台料和棍，再往下探。"
-                "备好便携熔炉，或用可用镐采 8 圆石配工作台制炉。"
-                "地表有露铁时可先就近采入。"
-            )
+            if smelt_only:
+                message = (
+                    f"开深井前还缺 {missing} 块可用木板做工作台。先补木并带上台料或便携熔炉，"
+                    "也可利用附近已确认的同层熔炉。带燃料或沿安全通路补煤；地表露铁可先就近采入。"
+                )
+            else:
+                message = (
+                    f"首把铁镐的工作台和两根木棍还缺 {missing} 块可用木板。"
+                    "先在地表补木，带上工作台或保留台料和棍，再往下探。"
+                    "备好便携熔炉，或用可用镐采 8 圆石配工作台制炉。"
+                    "地表有露铁时可先就近采入。"
+                )
+        elif smelt_only:
+            code = "iron_smelt_materials_ready"
+            if iron_ingot:
+                message = "实包已有铁锭，先核对熔铁成就。"
+            elif iron_block:
+                message = "实包已有铁块，先拆成铁锭并核对熔铁成就。"
+            else:
+                message = "实包已有粗铁。优先从安全炉位收已炼铁锭，或熔炼一份并取出。缺炉或燃料时先准备好再继续。"
         else:
             code = "iron_bootstrap_materials_ready"
             message = (

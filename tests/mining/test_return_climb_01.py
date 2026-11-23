@@ -420,7 +420,7 @@ def test_climb_out_rejoins_a_completed_side_branch_before_cutting_stairs(monkeyp
         monkeypatch.setattr(engine.skills, "dig_staircase", lambda **kw: pytest.fail("re-dug the return route"))
         result = engine.run(action="climb_out", max_duration_s=20)
 
-    assert result["stop_reason"] == "surface_reached"
+    assert result["stop_reason"] == "climb_target_reached"
     assert result["climb"]["method"] == "walk"
     assert not world.dig_log
 
@@ -672,7 +672,7 @@ def test_climb_target_overshoots_the_explore_threshold() -> None:
 
 
 @pytest.mark.parametrize(("walk_duration", "walk_error", "expected_stop"), [
-    (5, "backtrack_blocked", "surface_reached"),
+    (5, "backtrack_blocked", "climb_target_reached"),
     (23, "backtrack_blocked", "climb_progress"),
     (5, "hurt", "climb_progress"),
 ])
@@ -709,7 +709,7 @@ def test_climb_out_continues_after_partial_walk_with_budget(monkeypatch, walk_du
         result = engine.run(action="climb_out", max_duration_s=32)
 
     assert result["stop_reason"] == expected_stop
-    if expected_stop == "surface_reached":
+    if expected_stop == "climb_target_reached":
         assert walked_from == [20, 23]
         assert stair_starts == [23, 24]
         assert result["climb"]["end_y"] == 25

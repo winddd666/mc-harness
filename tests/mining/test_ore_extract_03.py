@@ -2,6 +2,189 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("terrain", ["open", "covered", "unobserved"])
+def test_climb_receipt_requires_ground_and_open_column_to_confirm_the_surface(terrain) -> None:
+    pos = [0.5, 60.0, 0.5]
+    world = _MockMineWorld(start_pos=tuple(pos), surface_y=60, dimension="overworld")
+    world.blocks[(0, 59, 0)] = "grass_block"
+    if terrain == "covered":
+        world.blocks[(0, 66, 0)] = "stone"
+
+    def handler(request):
+        if terrain == "unobserved" and request.url.path.endswith("/get_block"):
+            if json.loads(request.content)["pos"] == [0, 66, 0]:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "chunk_not_loaded"}})
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="ClimbSurfaceEvidence", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine.collar_ceiling_y = 60
+        result = engine.run(action="climb_out", max_duration_s=10)
+
+    assert result["ok"] and result["climb"]["reached"]
+    assert result["climb"]["recorded_collar_height_reached"] is True
+    assert result["climb"]["climbed"] == 0 and result["pos_before"] == result["pos_after"] == pos
+    if terrain == "open":
+        assert result["stop_reason"] == "surface_reached" and result["climb"]["surface_confirmed"] is True
+        assert result["surface_evidence"]["floor"] == "grass_block"
+    else:
+        assert result["stop_reason"] == "climb_target_reached" and result["climb"]["surface_confirmed"] is False
+        assert "surface_evidence" not in result
+
+
+@pytest.mark.parametrize("upward", [False, True])
+@pytest.mark.parametrize("landing_state", ["dry", "wet", "airborne"])
+def test_dfs_return_stops_after_losing_a_dry_landing(monkeypatch, upward, landing_state) -> None:
+    start, target = (0, 24, 0), (1, 24 + (1 if upward else -1), 0)
+    world = _MockMineWorld(start_pos=(0.5, 24.0, 0.5), surface_y=64)
+    for x, y, z in (start, target):
+        world.blocks[x, y, z] = world.blocks[x, y + 1, z] = "air"
+    moves = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint in {"control", "move_to"}:
+            moves.append(endpoint)
+            if landing_state != "dry":
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+            world.pos[:] = [target[0] + 0.5, float(target[1]), target[2] + 0.5]
+            return httpx.Response(200, json={"ok": True, "result": {"pos": list(world.pos)}})
+        response = world.handler(request)
+        if endpoint == "status" and moves and landing_state != "dry":
+            data = response.json()
+            data["result"]["in_water"] = landing_state == "wet"
+            data["result"]["on_ground"] = landing_state != "airborne"
+            return httpx.Response(200, json=data)
+        return response
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="InterruptedRecordedReturn", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=target, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        engine._create_node(
+            kind="switchback", anchor=start, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down" if upward else "stair_up", "west", [target, start]),
+            branches=[],
+        )
+        result = engine.run(action="return_collar", max_duration_s=20)
+
+    assert moves == ["control" if upward else "move_to"]
+    assert not world.dig_log and not world.place_log
+    if landing_state == "dry":
+        assert result["stop_reason"] == "returned_to_collar"
+    else:
+        assert result["stop_reason"] == "not_grounded"
+        assert result["pos_after"] == [0.5, 24.0, 0.5]
+        assert result["requires_replan"] is True
+
+
+@pytest.mark.parametrize("route", ["dry", "water", "gap", "low_ceiling", "wrong_landing", "wrong_landing_error"])
+def test_dfs_pickup_resumes_from_a_verified_one_block_lower_ledge(monkeypatch, route) -> None:
+    origin, ore, landing = (0, -35, 0), (1, -35, 0), (0, -36, 3)
+    world = _MockMineWorld(
+        start_pos=(0.5, -35.0, 0.5), surface_y=64, simulate_realistic_reach_and_pockets=True,
+        inventory_items=[{"name": "iron_pickaxe", "count": 1, "slot": 9, "durability": [190, 250]}],
+    )
+    for z in range(4):
+        for y in range(-36 if z >= 2 else -35, -33):
+            world.blocks[(0, y, z)] = "air"
+    world.blocks[ore] = "deepslate_diamond_ore"
+    world.stuck_pocket_ores.add(ore)
+    if route == "water":
+        world.blocks[(0, -36, 2)] = "water"
+    elif route == "gap":
+        world.blocks[(0, -37, 2)] = "air"
+    elif route == "low_ceiling":
+        world.blocks[(0, -34, 2)] = "deepslate"
+    moves = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "move_to":
+            target = json.loads(request.content)
+            moves.append(tuple(math.floor(target[axis]) for axis in "xyz"))
+            if route.startswith("wrong_landing"):
+                world.pos[:] = [1.5, -37.0, 0.5]
+                if route.endswith("_error"):
+                    return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+                return httpx.Response(200, json={"ok": True, "result": {"pos": list(world.pos)}})
+        response = world.handler(request)
+        if endpoint == "dig" and json.loads(request.content)["pos"] == list(ore):
+            entity, = world.entities
+            entity["pos"] = [0.5, -36.0, 3.5]
+        return response
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="PickUpFromLedge", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine.target_y = origin[1]
+        result = engine._run_vein_hook(
+            origin, target_blocks=("deepslate_diamond_ore",), current_node_id=0, geofence=None, cache={},
+        )
+        receipt, = engine.drop_receipts.values()
+        inventory = bot.inventory()
+
+    assert [pt for pt, _, _ in world.dig_log] == [ore]
+    assert not world.place_log
+    assert receipt["trigger_ore_pos"] == list(ore)
+    if route == "dry":
+        assert moves[0] == landing and set(moves[1:]) == {origin}
+        assert world.pos == [0.5, -35.0, 0.5]
+        assert result["mined_coords"] == [list(ore)] and receipt["reason"] == "picked_up"
+        assert sum(item["count"] for item in inventory["items"] if item["name"] == "diamond") == 1
+    else:
+        assert result["mined_coords"] == [] and world._count("diamond") == 0
+        assert moves == ([landing] if route.startswith("wrong_landing") else [])
+        assert receipt["reason"] == ("move_failed" if route.startswith("wrong_landing") else "unsafe_route")
+
+
+@pytest.mark.parametrize("layout", ["dry", "compressed", "wet", "gap", "blocked_exit"])
+def test_return_collar_rejoins_just_past_a_furnace_without_dismantling_it(monkeypatch, layout) -> None:
+    x, y, z = 354885, 16, 367998
+    start, furnace, collar_pos = (x, y, z), (x, y, z + 1), (x, y, z + 5)
+    world = _MockMineWorld(start_pos=(x + 0.5, float(y), z + 0.5), surface_y=64)
+    for cx, cz in [(x, z + offset) for offset in range(6)] + [(x + 1, z + offset) for offset in range(3)]:
+        world.blocks[(cx, y, cz)] = world.blocks[(cx, y + 1, cz)] = "air"
+    world.blocks[furnace] = "furnace"
+    if layout == "wet":
+        world.blocks[(x + 1, y, z + 1)] = "water"
+    if layout == "gap":
+        world.blocks[(x + 1, y - 1, z + 1)] = "air"
+    if layout == "blocked_exit":
+        world.blocks[(x, y, z + 3)] = "bedrock"
+
+    def handler(request):
+        if request.url.path.endswith("/move_to"):
+            goal = json.loads(request.content)
+            if world.pos[0] == x + 0.5 and world.pos[2] < z + 1 and goal["x"] == x + 0.5 and goal["z"] >= z + 1:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="FurnaceDetour", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=collar_pos, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        shaft_route = [collar_pos, start] if layout in {"compressed", "blocked_exit"} else [collar_pos, furnace, start]
+        engine._create_node(
+            kind="spine", anchor=start, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("branch_leaf", "north", shaft_route), branches=[],
+        )
+        result = engine.run(action="return_collar", max_duration_s=20)
+
+    assert world.block_at(furnace) == "furnace"
+    assert not world.dig_log and not world.place_log and result["dug_during_return"] == 0
+    if layout in {"dry", "compressed"}:
+        assert result["stop_reason"] == "returned_to_collar" and result["collar_reached"] is True
+        assert world.pos == [x + 0.5, float(y), z + 5.5]
+        assert (x + 1, y, z + 1) in world.visited_blocks
+    else:
+        assert result["stop_reason"].startswith(f"backtrack_blocked@{x},{y},{z+1}(feet=furnace,")
+        assert world.pos == [x + 0.5, float(y), z + 0.5]
+        assert not world.visited_blocks
+
+
 @pytest.mark.parametrize("target_y", [-54, -26])
 def test_explore_after_fluid_abandonment_leaves_ascent_to_explicit_climb(monkeypatch, target_y) -> None:
     route = [(x, -26 - x, 0) for x in range(35)]
@@ -45,7 +228,7 @@ def test_explore_after_fluid_abandonment_leaves_ascent_to_explicit_climb(monkeyp
 
         retreat = engine.run(action="climb_out", max_duration_s=20)
 
-    assert retreat["stop_reason"] == "surface_reached"
+    assert retreat["stop_reason"] == "climb_target_reached"
     assert retreat["climb"]["method"] == "walk" and retreat["climb"]["attempts"] == 0
     assert retreat["pos_after"][1] == collar_pos[1]
     assert not world.dig_log and not world.place_log
@@ -98,6 +281,58 @@ def test_blocked_collar_takes_one_verified_dry_side_step(monkeypatch, approach) 
         assert result["stop_reason"] == "no_viable_collar_direction"
         assert engine.collar_node_id is None and not world.dig_log and not world.place_log
         assert result["pos_after"] == list(side if approach == "wet_landing" else start)
+
+
+@pytest.mark.parametrize("route", ["dry", "gap", "wet_landing", "no_descent"])
+def test_nether_collar_can_cross_two_supported_cells_to_a_dry_descent(monkeypatch, route) -> None:
+    start, side, landing, ore = (0, 64, 0), (1, 64, 0), (2, 64, 0), (3, 63, 0)
+    world = _MockMineWorld(start_pos=(0.5, 64.0, 0.5), surface_y=70, dimension="the_nether")
+    for x, y, z in (start, side, landing):
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+        world.blocks[(x, y - 1, z)] = "netherrack"
+    for x, z in ((0, 1), (0, -1), (-1, 0), (0, 0), (1, -1), (1, 1), (2, -1), (2, 1)):
+        world.blocks[(x, 62, z)] = "bedrock"
+    for x in (1, 2):
+        world.blocks[(x, 62, 0)] = world.blocks[(x, 61, 0)] = "air"
+    if route == "gap":
+        world.blocks[(1, 63, 0)] = "air"
+    if route == "no_descent":
+        world.blocks[(3, 62, 0)] = "bedrock"
+    world.blocks[ore] = "nether_gold_ore"
+    monkeypatch.setattr(world, "_drop_name_for", lambda name: "gold_nugget" if name == "nether_gold_ore" else name)
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    approaches = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if endpoint == "find_blocks" and "dirt" in body.get("types", []):
+            return httpx.Response(200, json={"ok": True, "result": {"blocks": []}})
+        if endpoint == "move_to" and body.get("y") == 64:
+            approaches.append(tuple(math.floor(body[axis]) for axis in "xyz"))
+            assert body["range"] <= 0.3
+        response = world.handler(request)
+        if route == "wet_landing" and endpoint == "status" and world.pos == [2.5, 64.0, 0.5]:
+            status = response.json()
+            status["result"]["in_water"] = True
+            return httpx.Response(200, json=status)
+        return response
+
+    with BotSession("tok", bot_username="NetherCollarPlatform", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        result = engine.run(target="gold", target_y=34, goal_count=1, max_duration_s=20, strategy="radar")
+
+    assert approaches == ([landing] if route in {"dry", "wet_landing"} else [])
+    if route == "dry":
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == world._count("gold_nugget") == 1
+        assert engine.nodes[engine.collar_node_id].anchor == landing
+    else:
+        assert result["stop_reason"] == "no_viable_collar_direction"
+        assert engine.collar_node_id is None and not world.dig_log and not world.place_log
+        if route == "no_descent":
+            assert result["suggested_recovery_pos"] == [1.5, 64, 0.5]
+            assert "range=0.3" in result["message"]
 
 
 @pytest.mark.parametrize("floor", ["stone", "water", "air"])

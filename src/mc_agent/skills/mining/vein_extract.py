@@ -75,6 +75,7 @@ from mc_agent.skills.mining._base import (
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
     normalize_dfs_strategy,
+    _CorridorPickaxe,
     BranchSpec,
     ShaftEdge,
     ShaftNode,
@@ -621,7 +622,7 @@ class _VeinExtractMixin:
         collect_rock: bool,
         parent_node_id: int,
         cache: dict[tuple[int, int, int], str],
-        verify_pickaxe: bool = False,
+        pickaxe: _CorridorPickaxe | None = None,
     ) -> tuple[bool, str | None, list[list[int]], int]:
         mined_ores: list[list[int]] = []
         deferred_added = 0
@@ -631,7 +632,7 @@ class _VeinExtractMixin:
                 collect_rock=collect_rock,
                 parent_node_id=parent_node_id,
                 cache=cache,
-                verify_pickaxe=verify_pickaxe,
+                pickaxe=pickaxe,
             )
             deferred_added += def_delta
             if was_ore:
@@ -672,11 +673,15 @@ class _VeinExtractMixin:
             if isinstance(hp, (int, float)) and hp < min_hp:
                 return "hurt"
             if (
-                not stance.get("on_ground", True)
+                not stance.get("pos") or not stance.get("on_ground", True)
                 or stance.get("in_water") or stance.get("in_lava")
             ):
                 return blocked
-            if _floor_pos(stance["pos"]) != from_cell:
+            landed = _floor_pos(stance["pos"])
+            if landed == step_pt and stance.get("on_ground") is True:
+                self._record_corridor(step_pt)
+                return None
+            if landed != from_cell:
                 if step_pt[1] in (from_cell[1], from_cell[1] - 1) and stance.get("on_ground") is True:
                     return self._rejoin_overshot_step(step_pt, from_cell, stance, deadline=deadline, min_hp=min_hp)
                 return blocked

@@ -146,7 +146,7 @@ class _RunnerMixin:
                                strategy=strategy, deadline=scoped.deadline)
             if is_climb:
                 result["budget_effective_s"] = budget
-                if result.get("stop_reason") == "surface_reached" or (result.get("climb") or {}).get("interrupted_by"):
+                if result.get("stop_reason") in {"surface_reached", "climb_target_reached"} or (result.get("climb") or {}).get("interrupted_by"):
                     result.update(pos_before=scoped.first_pos, pos_after=scoped.last_status.get("raw_pos", scoped.last_status.get("pos")))
             self._confirm_climb_slice_progress(result, scoped)
             if act == "explore":
@@ -299,9 +299,7 @@ class _RunnerMixin:
                 if reached:
                     self._detach_retired_shaft()
                     result.update(
-                        ok=True, requires_replan=False, stop_reason="surface_reached",
-                        message=self._climb_arrival_message(result["climb"]),
-                        tree=self.snapshot(),
+                        ok=True, requires_replan=False, tree=self.snapshot(), **self._climb_arrival(result["climb"]),
                     )
                 elif (end_y > start_y or progressed_inward or progressed_on_route) and not in_fluid:
                     cause = "动作或状态请求提前中断" if request_interrupted else "因时间限制提前结束"
@@ -496,7 +494,7 @@ class _RunnerMixin:
             )
             if offset is not None:
                 details["suggested_recovery_pos"] = offset
-                message = f"当前站位无法安全下挖。可先尝试向同层有支撑的 {offset} 短移，确认落脚后再探查井口。"
+                message = f"当前站位无法安全下挖。可向同层有支撑的 {offset} 短移，带 y 和 range=0.3，确认实际落脚后再探查井口。"
             else:
                 message = "当前站位附近没有可安全开挖的方向，请按方向受阻信息探查另一处实心站位再 explore。"
         else:
@@ -601,19 +599,17 @@ class _RunnerMixin:
                 "requires_replan": not ok_climb,
                 "action": "climb_out",
                 "strategy": self.strategy,
-                "stop_reason": "surface_reached" if ok_climb else (
-                    "climb_progress" if made_progress and interrupted in {None, "hurt"} else interrupted or "climb_blocked"
-                ),
+                "stop_reason": "climb_progress" if made_progress and interrupted in {None, "hurt"} else interrupted or "climb_blocked",
                 "climb": climb,
                 "message": (
-                    "爬升已中断。请先确认当前站位和附近威胁。" if interrupted
-                    else self._climb_arrival_message(climb) if ok_climb
-                    else (self._climb_progress_message(climb)
-                          if made_progress else "所有爬升方向均无法推进，请先处理障碍或换位置，避免原地重复 climb_out。")
+                    "爬升已中断。请先确认当前站位和附近威胁。" if interrupted else self._climb_progress_message(climb)
+                    if made_progress else "所有爬升方向均无法推进，请先处理障碍或换位置，避免原地重复 climb_out。"
                 ),
                 "tree": self.snapshot(),
             }
-            if not ok_climb and made_progress and not interrupted:
+            if ok_climb:
+                result.update(self._climb_arrival(climb))
+            elif made_progress and not interrupted:
                 result["next_action"] = "climb_out"
             return result
         if act == "status":

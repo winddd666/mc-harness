@@ -27,7 +27,7 @@ def test_climb_out_does_not_walk_to_a_collar_below_the_bot(monkeypatch, archived
         monkeypatch.setattr(engine.skills, "dig_staircase", climb_step)
         result = engine.run(action="climb_out", max_duration_s=32)
 
-    assert result["stop_reason"] == "surface_reached"
+    assert result["stop_reason"] == "climb_target_reached"
     assert result["climb"]["start_y"] == 21
     assert result["climb"]["end_y"] == 35
     assert steps == list(range(21, 35))
@@ -70,7 +70,7 @@ def test_climb_out_skips_a_deeper_rejoin_when_off_the_recorded_route(monkeypatch
 
     assert lower_anchor not in move_goals
     assert climb_starts and climb_starts[0] == 25
-    assert result["stop_reason"] == "surface_reached"
+    assert result["stop_reason"] == "climb_target_reached"
 
 
 def test_climb_out_honors_the_callers_budget_in_nested_staircase(monkeypatch) -> None:
@@ -131,7 +131,7 @@ def test_climb_timeout_with_confirmed_ascent_can_resume(monkeypatch) -> None:
     assert first["stop_reason"] == "climb_progress"
     assert first["next_action"] == "climb_out"
     assert first["climb"]["end_y"] == second["climb"]["start_y"] == 21
-    assert second["stop_reason"] == "surface_reached"
+    assert second["stop_reason"] == "climb_target_reached"
     assert second["budget_effective_s"] == 5.0
 
 
@@ -320,7 +320,7 @@ def test_climb_timeout_suggests_enough_budget_for_a_long_remaining_ascent(monkey
 
     assert second["stop_reason"] == "climb_progress"
     assert second["climb"]["end_y"] == 65
-    assert third["stop_reason"] == "surface_reached"
+    assert third["stop_reason"] == "climb_target_reached"
     assert third["climb"]["end_y"] == 73
 
 
@@ -353,7 +353,7 @@ def test_climb_out_confirms_landing_before_reporting_arrival(monkeypatch) -> Non
         world.pos[1] = 38.0
         landed = engine.run(action="climb_out", max_duration_s=5)
 
-    assert landed["stop_reason"] == "surface_reached"
+    assert landed["stop_reason"] == "climb_target_reached"
     assert landed["climb"]["reached"] is True
 
 
@@ -380,7 +380,7 @@ def test_climb_timeout_keeps_success_when_the_collar_was_already_reached(monkeyp
         result = engine.run(action="climb_out", max_duration_s=5)
 
     assert result["climb"]["reached"] is True
-    assert result["stop_reason"] == "surface_reached"
+    assert result["stop_reason"] == "climb_target_reached"
     assert result["ok"] is True
     assert result["requires_replan"] is False
     assert "suggested_next" not in result
@@ -422,7 +422,7 @@ def test_climb_does_not_report_arrival_below_its_starting_height(monkeypatch, in
         assert result["climb"]["reached"] is False
         assert result["climb"]["end_y"] == 67
     else:
-        assert result["stop_reason"] == "surface_reached"
+        assert result["stop_reason"] == "climb_target_reached"
         assert result["climb"]["reached"] is True
         assert result["climb"]["end_y"] == 68
     assert result["climb"]["minimum_y"] == 68
@@ -451,7 +451,7 @@ def test_climb_receipt_reports_local_height_below_recorded_collar(monkeypatch, s
         result = engine.run(action="climb_out", max_duration_s=20)
 
     assert result["ok"] is True
-    assert result["stop_reason"] == "surface_reached"
+    assert result["stop_reason"] == "climb_target_reached"
     assert result["climb"]["reached"] is True
     assert result["climb"]["end_y"] == 23
     assert result["climb"]["target_y"] == 25
@@ -558,7 +558,9 @@ def test_climb_at_target_height_returns_inside_fence_at_same_level(monkeypatch, 
         assert not destinations and not world.dig_log
         assert result["climb"]["geofence"]["end_distance"] == 13
     else:
-        assert result["stop_reason"] == "surface_reached"
+        assert result["stop_reason"] == "climb_target_reached" and result["ok"]
+        assert result["climb"]["surface_confirmed"] is False
+        assert result["climb"]["recorded_collar_height_reached"] is False
         assert fence.distance_from_center(world.pos[0], world.pos[2]) == fence.safe_radius
         assert all(x == 0.5 and y == 23 for x, y, _ in destinations)
 
@@ -602,7 +604,7 @@ def test_climb_walks_open_stairs_when_pathfinder_would_time_out(monkeypatch) -> 
 
         result = engine.run(action="climb_out", max_duration_s=18)
 
-    assert result["stop_reason"] == "surface_reached"
+    assert result["stop_reason"] == "climb_target_reached"
     assert result["climb"]["method"] == "walk"
     assert result["climb"]["end_y"] == 30
     assert clock.now - 1000.0 < 15
@@ -636,7 +638,7 @@ def test_climb_does_not_retry_the_blocked_collar_from_the_ledger(monkeypatch) ->
         monkeypatch.setattr(engine.skills, "dig_staircase", alternate_stair)
         result = engine.run(action="climb_out", max_duration_s=15)
 
-    assert result["stop_reason"] == "surface_reached"
+    assert result["stop_reason"] == "climb_target_reached"
     assert attempted == [collar.node_id]
 
 
@@ -712,7 +714,7 @@ def test_multi_slice_climb_detaches_retired_shaft_but_keeps_its_return_route(mon
             assert rejected["tree"]["node_count"] == 2
 
         second = engine.run(action="climb_out", max_duration_s=20)
-        assert second["stop_reason"] == "surface_reached"
+        assert second["stop_reason"] == "climb_target_reached"
         assert second["tree"]["node_count"] == 0
         assert engine.collar_node_id is None
         assert engine.collar_ceiling_y == 64

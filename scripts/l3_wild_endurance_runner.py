@@ -1820,7 +1820,10 @@ def restock_scene(
         cmds.append(f"advancement revoke {bot_name} only {revoke_advancement}")
     replies = rcon_batch(cmds, timeout=60)
     return_diagnostics = ""
-    if scene.dim == "overworld" and scene.stage in SUPPORTED_SPAWN_STAGES and scene.stage != "bare":
+    if (
+        scene.dim == "overworld" and scene.stage in SUPPORTED_SPAWN_STAGES
+        and (scene.stage != "bare" or reason == "scene_entry_verify")
+    ):
         return_replies = {}
         for row in replies or []:
             action = row.get("cmd", "").rsplit(" run ", 1)[-1].partition(" ")[0]
@@ -2366,6 +2369,11 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
             f" on_ground={st.get('on_ground')} in_water={st.get('in_water')} in_lava={st.get('in_lava')}"
             if stronghold_start or probe_start or supported_spawn or drill_start else ""
         )
+        if supported_spawn or drill_start:
+            footing += (
+                f" samples={sample + 1} ready={st.get('ready')}"
+                f" jumping={st.get('jumping')} velocity={st.get('velocity')}"
+            )
         print(
             f"[Scene] entry verify failed (attempt {i + 1}/{attempts}) bot={bot_name} "
             f"dim={dim} pos={pos}{footing} expected {scene.dim}@({scene.x:.1f},{scene.y:.1f},{scene.z:.1f})",
@@ -2836,6 +2844,7 @@ def _install_dfs_course_guard(
     from mc_agent.harness import agent as actor
 
     run_agent = actor.run_mc_agent
+    guard_iron_dfs = advancement in (IRON_TOOLS, SMELT_IRON)
     dfs_hint = f"开新矿道请调用 mc_skill_mine_dfs(action='explore', target={ore!r}, target_y={target_y})。"
 
     def redirect(action: str, recovery_hint: str) -> str:
@@ -2877,21 +2886,23 @@ def _install_dfs_course_guard(
             if str(action or "explore").strip().lower() == "explore" and target_name in {
                 "iron", "raw_iron", "iron_ingot", "iron_ore", "deepslate_iron_ore",
             }:
-                budget = _bare_iron_dfs_budget(toolset, goal_count, target_y)
+                budget = _bare_iron_dfs_budget(toolset, goal_count, target_y, smelt_only=advancement == SMELT_IRON)
                 if isinstance(budget, str):
                     return budget
                 goal_count = budget
             return mine_dfs(target=target, goal_count=goal_count, target_y=target_y, action=action, max_duration_s=max_duration_s)
 
-        if advancement == IRON_TOOLS:
+        if guard_iron_dfs:
             mine_dfs = toolset.mc_skill_mine_dfs
+        if advancement == IRON_TOOLS:
             drop, container = toolset.mc_drop, toolset.mc_skill_container
             guarded_drop, guarded_container = _bare_iron_cleanup_handlers(toolset)
             craft, gear = toolset.mc_craft, toolset.mc_skill_craft_gear
             toolset.mc_craft = _guard_bare_iron_crafting(toolset, craft)
             toolset.mc_skill_craft_gear = _guard_bare_iron_crafting(toolset, gear)
-            toolset.mc_skill_mine_dfs = guarded_iron_dfs
             toolset.mc_drop, toolset.mc_skill_container = guarded_drop, guarded_container
+        if guard_iron_dfs:
+            toolset.mc_skill_mine_dfs = guarded_iron_dfs
         toolset.mc_skill_staircase = guarded_staircase
         if max_tunnel_steps is not None:
             toolset.mc_skill_tunnel = guarded_tunnel
@@ -2901,8 +2912,9 @@ def _install_dfs_course_guard(
             toolset.mc_skill_staircase = staircase
             if max_tunnel_steps is not None:
                 toolset.mc_skill_tunnel = tunnel
-            if advancement == IRON_TOOLS:
+            if guard_iron_dfs:
                 toolset.mc_skill_mine_dfs = mine_dfs
+            if advancement == IRON_TOOLS:
                 toolset.mc_drop, toolset.mc_skill_container = drop, container
                 toolset.mc_craft, toolset.mc_skill_craft_gear = craft, gear
 
@@ -2935,21 +2947,24 @@ def _install_bare_diamond_guard(toolset: Any) -> None:
     )
     run_agent = actor.run_mc_agent
 
-    def read_observation(path: str, *, method: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    def replan(code: str, message: str, *, requires_replan: bool = True, **details: Any) -> str:
+        return json.dumps({
+            "ok": False, "requires_replan": requires_replan, "gained": {}, "stop_reason": code,
+            "error": {"code": code, "message": message}, **details,
+        }, ensure_ascii=False)
+
+    def read_observation(path: str, *, method: str, body: dict[str, Any] | None = None) -> dict[str, Any] | str | None:
         timeout_s, imminent = toolset._clamp_tool_budget(2.0, max_s=2.0, min_s=0.0)
         if imminent:
-            return None
+            return replan(
+                "episode_deadline_imminent", "本集剩余时间不足以核对钻石装备。请结束本集。",
+                requires_replan=False,
+            )
         try:
             result = toolset.bot.call(path, body, method=method, timeout_s=timeout_s, allow_reauth=False)
         except Exception:
             return None
         return result if isinstance(result, dict) and result.get("ready") is not False else None
-
-    def replan(code: str, message: str, **details: Any) -> str:
-        return json.dumps({
-            "ok": False, "requires_replan": True, "gained": {}, "stop_reason": code,
-            "error": {"code": code, "message": message}, **details,
-        }, ensure_ascii=False)
 
     def run_with_diamond_guard(*args: Any, **kwargs: Any) -> dict:
         if kwargs.get("toolset") is not toolset or kwargs.get("target_advancement") != SHINY_GEAR:
@@ -2968,6 +2983,8 @@ def _install_bare_diamond_guard(toolset: Any) -> None:
                 and ore in {"diamond", "diamond_ore", "deepslate_diamond_ore"}
             ):
                 inventory = read_observation("inventory", method="GET")
+                if isinstance(inventory, str):
+                    return inventory
                 try:
                     counts = total_owned_counts(inventory) if inventory and isinstance(inventory.get("items"), list) else None
                 except (TypeError, ValueError, OverflowError):
@@ -2985,6 +3002,8 @@ def _install_bare_diamond_guard(toolset: Any) -> None:
                     progress = read_observation(
                         "advancements", method="POST", body={"status": "completed", "include_recipes": False},
                     )
+                    if isinstance(progress, str):
+                        return progress
                     completed = (progress or {}).get("advancements")
                     boots_verified = isinstance(completed, list) and any(
                         isinstance(row, dict) and row.get("status") == "completed"

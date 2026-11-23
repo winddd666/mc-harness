@@ -9,11 +9,20 @@ from mc_agent.harness.mc_tools import McToolset
 from mc_agent.skills.macro import staircase
 
 
+@pytest.mark.parametrize("boards,expected", [(2, "cobblestone"), (3, "birch_planks")])
+def test_pillar_reserves_planks_for_sticks_when_it_has_a_crafting_table(boards, expected):
+    bag = {"cobblestone": 3, "birch_planks": boards, "crafting_table": 1}
+    assert staircase._stair_filler(bag) == expected
+
+
 @pytest.mark.parametrize("stock,placements,craft_pickaxe", [
     ({"cobblestone": 3, "dirt": 12}, ["dirt"] * 3, True),
     ({"cobblestone": 3}, ["cobblestone"] * 3, False),
     ({"cobblestone": 3, "dirt": 1}, ["dirt", "cobblestone", "cobblestone"], False),
     ({"cobbled_deepslate": 3, "blackstone": 3, "dirt": 12}, ["dirt"] * 3, False),
+    ({"cobblestone": 3, "birch_planks": 1, "oak_planks": 2, "birch_log": 2},
+     ["birch_planks", "oak_planks", "oak_planks"], True),
+    ({"cobblestone": 3, "birch_planks": 4}, ["cobblestone"] * 3, False),
 ])
 def test_pillar_preserves_first_stone_pickaxe_materials_when_possible(monkeypatch, stock, placements, craft_pickaxe):
     monkeypatch.setattr(staircase.time, "sleep", lambda _: None)
@@ -61,8 +70,14 @@ def test_pillar_preserves_first_stone_pickaxe_materials_when_possible(monkeypatc
         elif route == "craft":
             item = body["item"]
             if item == "crafting_table":
-                assert bag["dark_oak_planks"] == 4
-                bag["dark_oak_planks"] -= 4
+                planks = "birch_planks" if "birch_log" in stock else "dark_oak_planks"
+                assert bag[planks] == 4
+                bag[planks] -= 4
+            elif item == "birch_planks":
+                assert bag["birch_log"] == 2
+                bag["birch_log"] -= 1
+                bag[item] += 4
+                return httpx.Response(200, json={"ok": True, "result": {"crafted": item, "gained": 4}})
             else:
                 assert item == "stone_pickaxe" and blocks[table_pos] == "crafting_table"
                 assert bag["cobblestone"] == 3 and bag["stick"] == 2
@@ -89,7 +104,11 @@ def test_pillar_preserves_first_stone_pickaxe_materials_when_possible(monkeypatc
             name: count - placements.count(name) for name, count in stock.items()
         }
         if craft_pickaxe:
-            bag["dark_oak_planks"] = 4  # Wood gathered after the climb.
+            if "birch_log" in stock:
+                planks = json.loads(tools.mc_skill_craft_gear("birch_planks", count=4))
+                assert planks["ok"] and bag["birch_log"] == 1
+            else:
+                bag["dark_oak_planks"] = 4  # Wood gathered after the climb.
             table = json.loads(tools.mc_skill_craft_gear("crafting_table"))
             assert table["ok"] and bag["crafting_table"] == 1
             bot.call("place", {"item": "crafting_table", "pos": list(table_pos)})
@@ -98,12 +117,14 @@ def test_pillar_preserves_first_stone_pickaxe_materials_when_possible(monkeypatc
             assert bag["stone_pickaxe"] == 1 and bag["cobblestone"] == bag["stick"] == 0
 
 
-@pytest.mark.parametrize("dirt_available", [True, False])
-def test_staircase_up_keeps_first_stone_pickaxe_material_when_it_digs_dirt(dirt_available) -> None:
+@pytest.mark.parametrize("dirt_available, spare_wood", [(True, False), (False, False), (False, True)])
+def test_staircase_up_keeps_first_stone_pickaxe_material_when_possible(dirt_available, spare_wood) -> None:
     pos = [403838.6, 62.0, 350971.4]
     support = [403839, 62, 350971]
     overhead = [403838, 64, 350971]
     bag = {"cobblestone": 3, "stick": 2, "acacia_planks": 3, "wooden_pickaxe": 1}
+    if spare_wood:
+        bag["acacia_log"] = 2
     writes = []
     held = None
 
@@ -157,7 +178,7 @@ def test_staircase_up_keeps_first_stone_pickaxe_material_when_it_digs_dirt(dirt_
         tools = McToolset(bot)
         stair = json.loads(tools.mc_skill_staircase(direction="east", vertical="up", steps=1))
         assert stair["ok"] and stair["steps_done"] == 1 and pos == [403839.5, 63, 350971.5]
-        expected_filler = "dirt" if dirt_available else "cobblestone"
+        expected_filler = "dirt" if dirt_available else "acacia_planks" if spare_wood else "cobblestone"
         assert writes[-1] == expected_filler
         assert stair["placed_materials"] == {expected_filler: 1}
         crafted = json.loads(tools.mc_skill_craft_gear("stone_pickaxe", equip_slot="hand"))
@@ -166,6 +187,10 @@ def test_staircase_up_keeps_first_stone_pickaxe_material_when_it_digs_dirt(dirt_
         assert writes == ["dig", "dirt", "craft"]
         assert crafted["ok"] and crafted["equipped_item"] == held
         assert bag["cobblestone"] == bag["stick"] == 0 and bag["acacia_planks"] == 3
+    elif spare_wood:
+        assert writes == ["acacia_planks", "craft"]
+        assert crafted["ok"] and crafted["equipped_item"] == held
+        assert bag["cobblestone"] == bag["stick"] == 0 and bag["acacia_planks"] == 2
     else:
         assert writes == ["cobblestone"] and bag["cobblestone"] == 2
         assert crafted["missing_materials"] == {"cobblestone": 1}

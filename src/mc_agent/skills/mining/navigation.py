@@ -6,14 +6,7 @@ from mc_agent.skills.mining._budget import _MiningDeadline
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
-    copy,
-    dataclasses,
-    inspect,
-    json,
     math,
-    os,
-    pathlib,
-    re,
     time,
     Any,
     httpx,
@@ -75,6 +68,7 @@ from mc_agent.skills.mining._base import (
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
     normalize_dfs_strategy,
+    _CorridorPickaxe,
     BranchSpec,
     ShaftEdge,
     ShaftNode,
@@ -496,7 +490,7 @@ class _NavigationMixin:
         collect_rock: bool,
         parent_node_id: int,
         cache: dict[tuple[int, int, int], str],
-        verify_pickaxe: bool = False,
+        pickaxe: _CorridorPickaxe | None = None,
     ) -> tuple[bool, str | None, bool, int]:
         """Dig one corridor cell safely; if it is a tracked ore, verify real drop pickup."""
         deferred_added = 0
@@ -525,6 +519,8 @@ class _NavigationMixin:
         for _ in range(5):
             req_t = int(BLOCK_MIN_PICKAXE_TIER.get(bname, 1))
             if req_t > 1:
+                if pickaxe is not None:
+                    pickaxe.remaining = 0
                 chosen_o, _, max_t, _ = self._equip_for_block_tier(req_t, for_ore=(bname in TRACKED_ORES))
                 if chosen_o is None or max_t < req_t:
                     if bname in TRACKED_ORES and dpos not in self.deferred_ores:
@@ -532,10 +528,11 @@ class _NavigationMixin:
                         self.ledger.record_ore(dpos, bname, req_t)
                         deferred_added += 1
                     return False, "insufficient_pickaxe_tier", mined_ore, deferred_added
-            elif verify_pickaxe:
+            elif pickaxe is not None and pickaxe.remaining == 0:
                 chosen, held, _, _ = self._equip_for_block_tier(1)
                 if chosen is None or held not in PICKAXE_TIERS:
                     return False, "pickaxe_low", mined_ore, deferred_added
+                pickaxe.remaining = int(chosen["remaining"])
 
             is_tracked = bname in TRACKED_ORES
             should_collect = bool(is_tracked or collect_rock)
@@ -543,6 +540,8 @@ class _NavigationMixin:
             while True:
                 try:
                     self.bot.call("dig", {"pos": [dpos[0], dpos[1], dpos[2]], "collect": should_collect, "stop_on": ["hurt", "death"]})
+                    if pickaxe is not None and pickaxe.remaining:
+                        pickaxe.remaining -= 1
                     cache[dpos] = "air"
                     self._record_excavated(dpos)
                     if is_tracked:
@@ -570,6 +569,8 @@ class _NavigationMixin:
                         return False, ("hurt" if err.code in {"hurt", "death"} else err.code), mined_ore, deferred_added
                     if not retried_tool:
                         retried_tool = True
+                        if pickaxe is not None:
+                            pickaxe.remaining = 0
                         st = self.bot.status()
                         if st.get("alive") is False:
                             return False, "not_ready", mined_ore, deferred_added
@@ -804,8 +805,11 @@ class _NavigationMixin:
             from_cell is not None and cell[1] == from_cell[1] + 1
             and abs(cell[0] - from_cell[0]) + abs(cell[2] - from_cell[2]) == 1
         )
-        if jump_first and self._hop_up_to(cell, repair_support=repair_support):
-            return True
+        if jump_first:
+            if self._hop_up_to(cell, repair_support=repair_support):
+                return True
+            if self._recorded_walk_interruption(self.bot.status()):
+                return False
         verify_runout = from_cell is not None and cell[1] <= from_cell[1]
         if self._move_exact(cell, verify_runout=verify_runout):
             return True
@@ -1129,13 +1133,10 @@ class _NavigationMixin:
                 # unattended. Abort on the slice boundary and report it instead.
                 return False, "walk_time_slice"
             st = self.bot.status()
-            if st.get("alive") is False or st.get("ready") is False:
-                return False, "not_ready"
-            hp_now = st.get("health")
-            if isinstance(hp_now, (int, float)) and hp_now < min_hp_ref[0]:
-                return False, "hurt"
+            if issue := self._recorded_walk_interruption(st, min_hp_ref[0]):
+                return False, issue
             cur = _floor_pos(st["pos"])
-            if abs(cur[0] - wp[0]) == 0 and abs(cur[1] - wp[1]) == 0 and abs(cur[2] - wp[2]) == 0:
+            if cur == wp:
                 continue
             # Walk saved segments one cell at a time.
             recorded_segment = index > 0 and cur == ordered[index - 1]
@@ -1153,6 +1154,8 @@ class _NavigationMixin:
                         if self._pillar_to_recorded_step(hop, deadline=deadline, min_hp=min_hp_ref[0]):
                             continue
                     if not self._step_to(hop, from_cell=previous, repair_support=(hop == wp or recorded_stair)):
+                        if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                            return False, issue
                         if (recorded_segment and (hop == wp or recorded_stair)
                                 and self._repair_recorded_descent_floor(previous, hop)
                                 and self._move_exact(hop, verify_runout=True)):
@@ -1165,11 +1168,15 @@ class _NavigationMixin:
                         break
                 if stepped_all:
                     continue
+                if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                    return False, issue
             if deadline is not None and time.monotonic() >= deadline:
                 return False, "walk_time_slice"
             verify_runout = wp[1] <= cur[1]
             if self._move_exact(wp, verify_runout=verify_runout):
                 continue
+            if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                return False, issue
             dx_w = wp[0] - cur[0]
             dy_w = wp[1] - cur[1]
             dz_w = wp[2] - cur[2]
@@ -1189,13 +1196,18 @@ class _NavigationMixin:
                 mid_wp = (cur[0] + dx_w // 2, cur[1] + (dy_w // 2), cur[2] + dz_w // 2)
                 if self._move_exact(mid_wp, verify_runout=verify_runout) and self._move_exact(wp, verify_runout=verify_runout):
                     continue
+                if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                    return False, issue
             # A failed approach can still land directly below the recorded step.
             if dy_w > 0 and self._pillar_to_recorded_step(wp, deadline=deadline, min_hp=min_hp_ref[0]):
                 continue
             cleared = self._clear_incidental_obstruction_only(wp)
             self.dug_during_return += cleared
-            if cleared > 0 and self._move_exact(wp, verify_runout=verify_runout):
-                continue
+            if cleared > 0:
+                if self._move_exact(wp, verify_runout=verify_runout):
+                    continue
+                if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                    return False, issue
             # A recorded corridor cell that got filled in (collapse / inflow debris) used to end
             # the walk here ("backtrack_blocked") and force a full staircase re-dig (live s12/s15).
             repaired = self._clear_route_obstruction(wp)
@@ -1203,16 +1215,7 @@ class _NavigationMixin:
                 self.dug_during_return += repaired
                 if self._move_exact(wp, verify_runout=verify_runout):
                     continue
-            try:
-                feet = self._get_block_name((wp[0], wp[1], wp[2]))
-                head = self._get_block_name((wp[0], wp[1] + 1, wp[2]))
-            except ApiError:
-                feet, head = "?", "?"
-            return (
-                False,
-                f"backtrack_blocked@{wp[0]},{wp[1]},{wp[2]}"
-                f"(feet={feet},head={head},from={cur[0]},{cur[1]},{cur[2]})",
-            )
+            return False, self._describe_backtrack_obstruction(cur, wp)
         return True, None
 
 

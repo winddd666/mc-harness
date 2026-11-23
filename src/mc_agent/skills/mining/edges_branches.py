@@ -10,14 +10,8 @@ from mc_agent.skills.mining._budget import (
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
-    copy,
     dataclasses,
-    inspect,
-    json,
     math,
-    os,
-    pathlib,
-    re,
     time,
     Any,
     httpx,
@@ -80,6 +74,7 @@ from mc_agent.skills.mining._base import (
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
     normalize_dfs_strategy,
+    _CorridorPickaxe,
     BranchSpec,
     ShaftEdge,
     ShaftNode,
@@ -186,12 +181,13 @@ class _EdgesBranchesMixin:
                 break
 
             cur_head = (bx, by + 1, bz)
+            pickaxe = _CorridorPickaxe(int(chosen_rock["remaining"]))
             head_ok, head_err, head_ores, head_def = self._dig_step_cells(
                 [cur_head],
                 collect_rock=collect_rock,
                 parent_node_id=parent_node_id,
                 cache=cache,
-                verify_pickaxe=int(chosen_rock["remaining"]) <= 1,
+                pickaxe=pickaxe,
             )
             deferred_added += head_def
             mined_ores.extend(head_ores)
@@ -240,6 +236,7 @@ class _EdgesBranchesMixin:
                     break
                 pre_sealed = self._seal_breach(adj_fluids, cache)
                 breaches_sealed += len(pre_sealed)
+                pickaxe.remaining = 0
 
             try:
                 pre_names = [self._get_block_name(p, cache) for p in down_targets]
@@ -262,7 +259,7 @@ class _EdgesBranchesMixin:
                 collect_rock=(collect_rock or need_bridge or bool(adj_fluids)),
                 parent_node_id=parent_node_id,
                 cache=cache,
-                verify_pickaxe=int(chosen_rock["remaining"]) <= 1 + len(down_targets),
+                pickaxe=pickaxe,
             )
             deferred_added += step_def
             mined_ores.extend(step_ores)
@@ -443,7 +440,7 @@ class _EdgesBranchesMixin:
                 collect_rock=(collect_rock or not fl_ok or bool(adj_fluids)),
                 parent_node_id=parent_node_id,
                 cache=cache,
-                verify_pickaxe=int(chosen_rock["remaining"]) <= len(up_cells),
+                pickaxe=_CorridorPickaxe(0 if adj_fluids else int(chosen_rock["remaining"])),
             )
             deferred_added += step_def
             mined_ores.extend(step_ores)
@@ -649,7 +646,7 @@ class _EdgesBranchesMixin:
                 collect_rock=(collect_rock or need_bridge or bool(adj_fluids)),
                 parent_node_id=parent_node_id,
                 cache=cache,
-                verify_pickaxe=int(chosen_rock["remaining"]) <= len(faces),
+                pickaxe=_CorridorPickaxe(0 if adj_fluids else int(chosen_rock["remaining"])),
             )
             deferred_added += step_def
             mined_ores.extend(step_ores)

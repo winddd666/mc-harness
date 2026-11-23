@@ -368,7 +368,11 @@ def test_walk_resumes_a_recorded_descent_from_above_its_intermediate_step(monkey
         assert [pos for pos, _, _ in world.dig_log] == [step]
         assert world.pos == [2.5, 31.0, 0.5]
     else:
-        assert not walked and reason.startswith("backtrack_blocked@")
+        assert not walked
+        if floor == "wet_stance":
+            assert reason == "not_grounded" and movements == [step]
+        else:
+            assert reason.startswith("backtrack_blocked@")
         assert not world.dig_log and world.pos == [1.5, 33.0, 0.5]
 
 
@@ -586,11 +590,11 @@ def test_climb_out_reports_position_when_hurt_at_the_target_height(monkeypatch) 
 @pytest.mark.parametrize(
     "face, iron_durability, stone_durability, expected_digs, reason",
     [
-        ("stone", 15, [88, 11], ["stone_pickaxe", "stone_pickaxe"], "surface_reached"),
-        ("diamond_ore", 15, [88, 11], ["stone_pickaxe", "iron_pickaxe"], "surface_reached"),
+        ("stone", 15, [88, 11], ["stone_pickaxe", "stone_pickaxe"], "climb_target_reached"),
+        ("diamond_ore", 15, [88, 11], ["stone_pickaxe", "iron_pickaxe"], "climb_target_reached"),
         ("diamond_ore", 0, [88, 11], [], "climb_blocked"),
-        ("stone", 15, [], ["iron_pickaxe", "iron_pickaxe"], "surface_reached"),
-        ("stone", 15, [1, 88], ["stone_pickaxe", "stone_pickaxe"], "surface_reached"),
+        ("stone", 15, [], ["iron_pickaxe", "iron_pickaxe"], "climb_target_reached"),
+        ("stone", 15, [1, 88], ["stone_pickaxe", "stone_pickaxe"], "climb_target_reached"),
         ("water", 15, [88, 11], [], "climb_blocked"),
     ],
 )

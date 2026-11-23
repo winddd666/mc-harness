@@ -548,12 +548,52 @@ class _CraftingMixin:
                 }
 
         out_craft: dict[str, Any] = {"ok": True, **craft_res}
-        if pre_dropped:
-            merged_drops = list(pre_dropped)
-            if isinstance(out_craft.get("auto_dropped"), list):
-                merged_drops.extend(out_craft["auto_dropped"])
-            out_craft["auto_dropped"] = merged_drops
+        nested_drops = out_craft.pop("auto_dropped", None)
+        attempts = pre_dropped + (nested_drops if isinstance(nested_drops, list) else [])
+        if attempts:
+            self._reconcile_craft_drops(out_craft, attempts, initial, station_materials)
         return out_craft
+
+    def _reconcile_craft_drops(
+        self, result: dict[str, Any], attempts: list[dict[str, Any]],
+        initial: dict[str, int], materials: dict[str, int],
+    ) -> None:
+        receipt: dict[str, Any] = {"drop_attempts": attempts}
+        if result.get("interrupted_by") in _CRAFT_INTERRUPTION_CODES:
+            result["inventory_cleanup"] = {**receipt, "error": "cleanup_unconfirmed"}
+            return
+        try:
+            raw = self.bot.inventory()
+        except (ApiError, _SkillDeadline, httpx.HTTPError):
+            raw = {}
+        if not isinstance(raw.get("items"), list):
+            result["inventory_cleanup"] = {**receipt, "error": "cleanup_unconfirmed"}
+            return
+
+        current = _inventory_counts_from_raw(raw)
+        result["inventory"] = current
+        verified: list[dict[str, Any]] = []
+        unconfirmed = dict.fromkeys((row["item"] for row in attempts), 0)
+        # A recipe can consume the same block as a drop. Reserve that possible
+        # consumption so it never inflates the inventory cleanup count.
+        remaining = {
+            item: max(0, initial.get(item, 0) - current.get(item, 0) - materials.get(item, 0))
+            for item in unconfirmed
+        }
+        for row in attempts:
+            item, count = row["item"], row["count"]
+            kept_out = min(count, remaining[item])
+            if kept_out:
+                verified.append({"item": item, "count": kept_out})
+                remaining[item] -= kept_out
+            unconfirmed[item] += count - kept_out
+        if verified:
+            result["auto_dropped"] = verified
+        if any(unconfirmed.values()):
+            result["inventory_cleanup"] = {
+                **receipt,
+                "unconfirmed": [{"item": item, "count": count} for item, count in unconfirmed.items() if count],
+            }
 
 
     def mine_blocks(
