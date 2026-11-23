@@ -572,7 +572,7 @@ def test_pillar_deadline_clears_persistent_jump_posture(monkeypatch) -> None:
         elif path == "inventory":
             result = {"items": [{"name": "stone", "count": 8}]}
         elif path == "get_block":
-            result = {"name": "air"}
+            result = {"name": "stone" if body["pos"] == [0, 29, 0] else "air"}
         elif path == "posture":
             posture.append(body)
             result = {}
@@ -611,7 +611,7 @@ def test_pillar_retries_transient_place_failures(monkeypatch, failure_code) -> N
         elif path == "inventory":
             result = {"items": [{"name": "cobblestone", "count": 8}]}
         elif path == "get_block":
-            result = {"name": "air"}
+            result = {"name": "stone" if body["pos"] == [0, 29, 0] else "air"}
         elif path == "posture":
             jumping[0] = bool(body.get("jump"))
             result = {}
@@ -644,21 +644,18 @@ def test_failed_pillar_blocks_landing_cell_not_airborne_cell(monkeypatch) -> Non
 
     monkeypatch.setattr(library.time, "monotonic", lambda: 500.0)
     monkeypatch.setattr(library.time, "sleep", lambda _: None)
-    jumping = [False]
-    status_reads = [0]
+    jump_started = [False]
     place_calls = []
 
     def handler(request):
         path = request.url.path.rsplit("/", 1)[-1]
         body = json.loads(request.content) if request.content else {}
         if path == "status":
-            # First read is the grounded start; the r12 failure returned while
-            # the jump/place attempt was still at y=31.2.
-            y = 30.0 if status_reads[0] == 0 else 31.2
-            status_reads[0] += 1
+            # The r12 failure returned while still airborne after jump release.
+            y = 31.2 if jump_started[0] else 30.0
             result = {
                 "pos": [0.5, y, 0.5],
-                "on_ground": status_reads[0] == 1,
+                "on_ground": not jump_started[0],
                 "alive": True,
                 "ready": True,
                 "health": 20.0,
@@ -666,9 +663,9 @@ def test_failed_pillar_blocks_landing_cell_not_airborne_cell(monkeypatch) -> Non
         elif path == "inventory":
             result = {"items": [{"name": "cobblestone", "count": 8}]}
         elif path == "get_block":
-            result = {"name": "air"}
+            result = {"name": "stone" if body["pos"] == [0, 29, 0] else "air"}
         elif path == "posture":
-            jumping[0] = bool(body.get("jump"))
+            jump_started[0] |= bool(body.get("jump"))
             result = {}
         elif path == "place":
             place_calls.append(body)

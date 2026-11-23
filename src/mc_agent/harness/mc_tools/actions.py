@@ -1125,11 +1125,14 @@ class _ActionsMixin:
         target = _build_window_target(block, entity_id, x, y, z)
         if isinstance(target, str):
             return target
+        return self._with_window_budget(lambda session, skills: self._window_view(target, block, entity_id, session, skills))
+
+    def _window_view(self, target, block, entity_id, session, skills) -> str:
         if entity_id is not None:
             # BUG-027: the backend's goNear can silently fail, then activate
             # from 12m away and report a misleading no_window. Pre-check here.
             try:
-                ent = self.skills._observe_window_entity(entity_id)
+                ent = skills._observe_window_entity(entity_id)
                 if ent is None:
                     return json.dumps(
                         {
@@ -1164,24 +1167,21 @@ class _ActionsMixin:
                         },
                         ensure_ascii=False,
                     )
-                if self.skills._is_merchant_entity(ent):
+                if skills._is_merchant_entity(ent):
                     def view_merchant() -> dict[str, Any]:
                         nonlocal ent
                         budget, imminent = self._clamp_tool_budget(14.0, max_s=14.0)
                         if imminent:
                             raise ApiError("episode_deadline_imminent", "本集剩余时间不足，交易窗口未打开。")
                         observed, ent = ent, None
-                        return self.skills.merchant_window_view(entity_id, observed, max_duration_s=budget)
+                        return skills.merchant_window_view(entity_id, observed, max_duration_s=budget)
 
                     return self._run_skill(view_merchant)
             except (ApiError, httpx.HTTPError, TypeError, ValueError):
                 pass
-        raw = self._call_json("window/view", {"target": target})
+        raw = self._call_json("window/view", {"target": target}, session=session)
         self._sync_window_payload(
-            raw,
-            block=block,
-            pos=[x, y, z] if (x is not None and y is not None and z is not None) else None,
-            entity_id=entity_id,
+            raw, block=block, pos=target.get("pos"), entity_id=entity_id, session=session, skills=skills,
         )
         return raw
 
@@ -1198,6 +1198,9 @@ class _ActionsMixin:
         target = _build_window_target(block, entity_id, x, y, z)
         if isinstance(target, str):
             return target
+        return self._with_window_budget(lambda session, skills: self._window_act(ops, target, block, entity_id, session, skills))
+
+    def _window_act(self, ops, target, block, entity_id, session, skills) -> str:
         missing_source = [
             isinstance(op, dict) and op.get("op") == "take" and op.get("from") is None
             for op in ops
@@ -1205,7 +1208,7 @@ class _ActionsMixin:
         furnace = target.get("block") in ("furnace", "minecraft:furnace")
         if any(missing_source) and "pos" in target:
             try:
-                observed = self.bot.call("get_block", {"pos": target["pos"]}, timeout_s=1.0, allow_reauth=False)
+                observed = session.call("get_block", {"pos": target["pos"]}, timeout_s=1.0)
                 name = str(observed.get("name") or observed.get("block") or "").removeprefix("minecraft:")
                 furnace = name == "furnace"
             except (ApiError, httpx.HTTPError):
@@ -1215,17 +1218,20 @@ class _ActionsMixin:
                 {**op, "from": "output"} if missing else op
                 for op, missing in zip(ops, missing_source)
             ]
-        raw = self._call_json("window/act", {"target": target, "ops": ops})
-        if "pos" in target:
-            outcome = json.loads(raw)
-            receipt = outcome.get("result") if outcome.get("ok") else outcome.get("error")
-            if isinstance(receipt, dict):
-                self.skills.record_window_furnace_take(target["pos"], receipt)
+        raw = self._call_json("window/act", {"target": target, "ops": ops}, session=session)
+        outcome = json.loads(raw)
+        receipt = outcome.get("result") if outcome.get("ok") else outcome.get("error")
+        if isinstance(receipt, dict) and "pos" in target:
+            try:
+                skills.record_window_furnace_take(target["pos"], receipt)
+            except _SkillDeadline:
+                pass
+        if not outcome.get("ok") and isinstance(receipt, dict) and receipt.get("code") == "action_timeout":
+            session.pending_action = True
+            outcome.update(requires_replan=True, action_released=session.stop_pending())
+            raw = json.dumps(outcome, ensure_ascii=False)
         self._sync_window_payload(
-            raw,
-            block=block,
-            pos=[x, y, z] if (x is not None and y is not None and z is not None) else None,
-            entity_id=entity_id,
+            raw, block=block, pos=target.get("pos"), entity_id=entity_id, session=session, skills=skills,
         )
         return raw
 
@@ -1234,6 +1240,8 @@ class _ActionsMixin:
         self,
         raw: str,
         *,
+        session: _SkillBudgetSession,
+        skills: MacroSkills,
         block: str | None = None,
         pos: list[int] | None = None,
         entity_id: int | None = None,
@@ -1263,7 +1271,9 @@ class _ActionsMixin:
         if payload is None:
             if err is not None and pos is not None and err.get("code") in {"no_window", "not_found", "window_closed"}:
                 try:
-                    live = str(self._get_block_name(*pos) or "").removeprefix("minecraft:")
+                    live = str(self._get_block_name(*pos, session=session) or "").removeprefix("minecraft:")
+                except _SkillDeadline:
+                    return
                 except Exception:
                     live = ""
                 if live in {"air", "cave_air", "void_air", ""}:
@@ -1276,7 +1286,10 @@ class _ActionsMixin:
             if isinstance(raw_pos, (list, tuple)) and len(raw_pos) >= 3:
                 fb_pos = [int(raw_pos[0]), int(raw_pos[1]), int(raw_pos[2])]
             else:
-                fb_pos = self.skills._resolve_nearby_container_pos(block)
+                try:
+                    fb_pos = skills._resolve_nearby_container_pos(block)
+                except _SkillDeadline:
+                    return
         try:
             self.world_memory.update_container_from_window(
                 payload,
@@ -1288,7 +1301,9 @@ class _ActionsMixin:
             pass
         if fb_pos is not None:
             try:
-                live = str(self._get_block_name(*fb_pos) or "").removeprefix("minecraft:")
+                live = str(self._get_block_name(*fb_pos, session=session) or "").removeprefix("minecraft:")
+            except _SkillDeadline:
+                return
             except Exception:
                 live = ""
             if live in {"air", "cave_air", "void_air"}:

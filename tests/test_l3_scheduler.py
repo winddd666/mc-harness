@@ -356,6 +356,34 @@ def test_ensure_items_zero_llm_full_chain_from_bare_hands_without_soft_gates() -
     assert not world.armor
 
 
+def test_ensure_items_mines_coal_when_fuel_plan_reserves_first_pickaxe_wood() -> None:
+    """[BUG-052] When _plan_sync_smelt_fuel preserves planks for the first iron_pickaxe, ensure_items falls back to mining coal."""
+    world = _MockSurvivalWorld()
+    world.add_item("stone_pickaxe", 1)
+    world.add_item("oak_planks", 3)
+    world.add_item("raw_iron", 3)
+    world.blocks[(1, 64, 0)] = "crafting_table"
+    world.blocks[(2, 64, 0)] = "furnace"
+
+    with BotSession("tok", bot_username="Builder", transport=httpx.MockTransport(world.handler)) as bot:
+        skills = MacroSkills(bot)
+        orig_plan = skills._plan_sync_smelt_fuel
+
+        def _strict_first_pick_plan(counts: dict[str, int], input_item: str, smelt_n: int, requested: str | None):
+            # Simulate Slice C's BUG-052 protection: 3 planks with 0 sticks & no carried table are reserved,
+            # leaving 0 spendable fuel until coal is mined.
+            if input_item == "raw_iron" and counts.get("coal", 0) == 0 and counts.get("charcoal", 0) == 0:
+                return (None, 0, 0.0), None, 6
+            return orig_plan(counts, input_item, smelt_n, requested)
+
+        skills._plan_sync_smelt_fuel = _strict_first_pick_plan  # type: ignore[method-assign]
+        res = skills.ensure_items({"iron_ingot": 3}, max_duration_s=60.0)
+
+    assert res["ok"] is True
+    assert world.count_item("iron_ingot") >= 3
+    assert world.ore_mine_calls >= 1
+
+
 def test_ensure_items_prefers_storage_chest_and_reports_hunt_items_or_threat() -> None:
     """[L3-Sched-2] Withdraws stored ingots from WorldMemory chest before mining; cleanly hands back mob-drop items & combat hits."""
     world = _MockSurvivalWorld()

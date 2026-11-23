@@ -1047,35 +1047,49 @@ class _RecoveryMixin:
     ) -> dict[str, Any]:
         try:
             with self.bot.limit_until(time.monotonic() + 2.2):
-                retreat, _ = controller.ranked_melee_retreat(
+                retreat, after = controller.ranked_melee_retreat(
                     self.combat_env, landing, target_id, critical=True, verify_melee_clearance=True,
                 )
+                if retreat.get("reason") == "retreat_position_changed" and self._can_reprobe_melee_retreat(landing, after, target_id):
+                    retreat, _ = controller.ranked_melee_retreat(self.combat_env, after, target_id, critical=True, verify_melee_clearance=True)
                 return {"entity_id": target_id, **retreat}
         except _RecoveryBudgetExceeded:
             self._stop_after_recovery_timeout()
             return {"ok": False, "reason": "time_budget", "entity_id": target_id}
 
 
-    def _disengage_shore_pursuer(
-        self, before: dict[str, Any], shore_pos: Sequence[float], attacker_id: int | None,
+    def _disengage_landed_pursuer(
+        self, before: dict[str, Any], landed_pos: Sequence[float], attacker_id: int | None,
+        *, wait_for_shore: bool = False, max_health: float = 8.0,
     ) -> dict[str, Any] | None:
         controller = self.combat_slot.controller
         if not isinstance(controller, SubcorticalInstinctController):
             return None
         landing = self.combat_env._safe_status(timeout_s=0.3)
-        health = landing.get("health")
-        name, distance, target_id, _ = self._extract_hostile_info(landing)
-        if (
-            not self._same_life(before, landing) or landing.get("on_ground") is not True
-            or any(landing.get(key) for key in ("in_water", "submerged", "in_lava", "busy", "on_fire", "blocking"))
-            or not self._same_observed_melee_position(shore_pos, landing.get("pos"))
-            or not isinstance(health, (int, float)) or not 0 < health <= 8.0
-            or name not in PRE_HURT_MELEE_MOBS or not 0 <= distance <= 3.5 or target_id is None
-            or (attacker_id is not None and target_id != attacker_id)
-        ):
+        settling_shore = wait_for_shore and landing.get("on_ground") is False
+        expected_id = attacker_id if attacker_id is not None else self._extract_hostile_info(landing)[2]
+
+        def same_pursuit(current: dict[str, Any]) -> bool:
+            health = current.get("health")
+            name, distance, target_id, _ = self._extract_hostile_info(current)
+            return (
+                self._same_life(before, current)
+                and not any(current.get(key) for key in ("in_water", "submerged", "in_lava", "busy", "on_fire", "blocking"))
+                and self._same_observed_melee_position(
+                    landed_pos, current.get("pos"), max_distance=1.25 if wait_for_shore else 0.25,
+                )
+                and isinstance(health, (int, float)) and 0 < health <= max_health
+                and name in PRE_HURT_MELEE_MOBS and 0 <= distance <= 3.5 and target_id is not None and target_id == expected_id
+            )
+
+        if settling_shore:
+            landing = self._settle_dry_landing(
+                before, landing, self.bot, deadline=time.monotonic() + 0.65, can_wait=same_pursuit,
+            )
+        if landing.get("on_ground") is not True or expected_id is None or not same_pursuit(landing):
             return None
         return self._action(
-            "followup_melee_retreat", lambda: self._disengage_critical_melee(controller, landing, target_id),
+            "followup_melee_retreat", lambda: self._disengage_critical_melee(controller, landing, expected_id),
         )
 
 
@@ -1330,6 +1344,7 @@ class _RecoveryMixin:
                 "error": {"code": "network_uncertain", "message": type(error).__name__},
             }
         self.stats["actions"] += 1
-        self.events.emit("guardian.action.completed", duration=time.monotonic() - started, **outcome, **event_details)
+        outcome.update(event_details)
+        self.events.emit("guardian.action.completed", duration=time.monotonic() - started, **outcome)
         return outcome
 

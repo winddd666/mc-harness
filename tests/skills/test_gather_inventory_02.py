@@ -96,6 +96,56 @@ def test_mine_dfs_checks_observed_target_drops_before_digging(monkeypatch, picku
             assert skips[7] == "unsafe_route"
 
 
+@pytest.mark.parametrize("item_types", [None, ["cobblestone"]])
+@pytest.mark.parametrize("outcome", ["no_move", "moved", "respawn", "passive_gain"])
+def test_collect_drops_reports_only_observed_same_life_displacement(monkeypatch, item_types, outcome):
+    from mc_agent.harness.mc_tools import McToolset
+
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    origin = [109036.5, 70.0, 109205.5]
+    drop = [109039.1, 70.0, 109205.5]
+    stepped = [109038.6, 70.0, 109205.5]
+    spawn = [109008.5, 66.0, 109211.5]
+    moved = False
+
+    def handler(request):
+        nonlocal moved
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        gained = moved and outcome in {"moved", "passive_gain"}
+        if route == "status":
+            pos = (spawn if outcome == "respawn" else stepped if outcome == "moved" else origin) if moved else origin
+            result = {"pos": pos, "dimension": "overworld", "alive": True}
+            if moved and outcome == "respawn":
+                result["last_death"] = {"t": 1}
+        elif route == "inventory":
+            result = {"items": [{"name": "cobblestone", "count": 1}] if gained else []}
+        elif route == "get_entities":
+            result = {"entities": [] if gained else [{"id": 10, "item": "cobblestonex1", "pos": drop}]}
+        elif route == "get_block":
+            result = {"name": "stone" if body["pos"][1] < 70 else "air"}
+        elif route == "move_to":
+            moved = True
+            result = {"pos": drop}  # The movement response alone cannot establish displacement.
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot)
+        result = json.loads(tools.mc_skill_collect_drops(max_pickups=1, item_types=item_types))
+
+    assert result["attempted_pickups"] == 1
+    assert result["ok"] is (outcome in {"moved", "passive_gain"})
+    assert result["gained"] == ({"cobblestone": 1} if result["ok"] else {})
+    if outcome == "moved":
+        arrived, = result["moved_to"]
+        assert arrived["pos"] == stepped and arrived["moved_dist"] == 2.1
+        assert arrived["distance_after"] == 0.5
+    else:
+        assert result["moved_to"] == []
+
+
 def test_collect_drops_honors_explicit_budget_without_item_filter(monkeypatch) -> None:
     clock = [100.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])

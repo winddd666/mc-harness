@@ -810,6 +810,7 @@ class _MiningContainerMixin:
         fuel_item: str | None,
         counts: dict[str, int],
         input_item: str,
+        allow_partial: bool = True,
     ) -> tuple[str | None, int, float]:
         from ..inventory_manager import SUPPORTED_FUELS, is_safe_fuel
 
@@ -831,6 +832,8 @@ class _MiningContainerMixin:
             if avail < need:
                 continue
             return cand, need, per
+        if not allow_partial:
+            return None, 0, 0.0
         # second pass: accept partial fuel (a partial batch still smelts fewer items)
         for cand in order:
             if not is_safe_fuel(cand, protected):
@@ -856,10 +859,9 @@ class _MiningContainerMixin:
         reserved_planks = (0 if counts.get("crafting_table", 0) else 4) + 2 * _stick_craft_batches(2, sticks)
         input_reserved = smelt_n if preparing_charcoal else 0
         spare_planks = _plank_equivalent(counts) - reserved_planks - 4 * input_reserved
-        if spare_planks < 0 and not preserve_short_stock:
-            if preparing_charcoal:
-                return None, reserved_planks
-            return counts, None  # Furnace selection cannot preserve an already missing recipe.
+        if spare_planks < 0 and preparing_charcoal and not preserve_short_stock:
+            return None, reserved_planks
+        # Keep the materials already carried even when the rest of the recipe is missing.
         spare_planks = max(0, spare_planks)
         spendable = dict(counts, stick=max(0, sticks - 2))
         for item, amount in counts.items():
@@ -879,8 +881,9 @@ class _MiningContainerMixin:
             return (None, 0, 0.0), None, reserved_planks
         current = self._choose_smelt_fuel(
             smelt_n=smelt_n, fuel_item=requested, counts=spendable, input_item=input_item,
+            allow_partial=reserved_planks is None,
         )
-        if current[1] * current[2] >= smelt_n or (current[0] and reserved_planks is None):
+        if current[0] is not None:
             return current, None, reserved_planks
         charcoal_reserve = reserved_planks is not None and SMELT_OUTPUTS.get(input_item) == "charcoal"
         log = self._smelt_fuel_log(counts, input_item, input_reserved=smelt_n if charcoal_reserve else 1)
@@ -894,8 +897,43 @@ class _MiningContainerMixin:
                 return current, None, reserved_planks
             projected = self._choose_smelt_fuel(
                 smelt_n=smelt_n, fuel_item=requested, counts=after_conversion, input_item=input_item,
+                allow_partial=False,
             )
-            if projected[1] * projected[2] <= current[1] * current[2]:
+            if projected[0] is None:
                 log = None
         return current, log, reserved_planks
+
+    def _plan_furnace_refill(
+        self, progress: dict[str, Any], furnace: dict[str, Any], session: _SkillBudgetSession | None,
+        *, prepare_log: bool = False,
+    ) -> tuple[str, int] | None:
+        input_item = progress.get("input")
+        if (
+            session is None or progress.get("furnace_pos") is None
+            or not input_item or furnace.get("input_item") != input_item
+        ):
+            return None
+        budget = min(1.0, session.deadline - time.monotonic())
+        read = _SkillBudgetSession(session, budget, single_attempt=True)
+        try:
+            inventory = read.call("inventory", method="GET")
+        except (_SkillDeadline, ApiError, httpx.HTTPError):
+            return None
+        counts = _inventory_counts_from_raw(inventory)
+        spendable, _ = self._first_iron_pick_fuel_stock(counts, input_item, 0, preserve_short_stock=True)
+        # The rest of this batch is already in the furnace, outside the inventory snapshot.
+        one_slot = {item: min(count, 64) for item, count in (spendable or {}).items()}
+        remaining = furnace["input"]
+        preferred = (progress.get("fuel") or {}).get("item")
+        item, count, _ = self._choose_smelt_fuel(
+            smelt_n=remaining, fuel_item=preferred, counts=one_slot, input_item="", allow_partial=False,
+        )
+        if item:
+            return item, count
+        if prepare_log:
+            _, log, _ = self._plan_sync_smelt_fuel(counts, input_item, remaining, preferred)
+            if log:
+                self._safe_craft(_log_to_planks_name(log), 4)
+                return self._plan_furnace_refill(progress, furnace, session)
+        return None
 

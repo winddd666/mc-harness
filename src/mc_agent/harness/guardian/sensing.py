@@ -176,6 +176,23 @@ class _SensingMixin:
         return name, dist, eid, pos
 
 
+    def _can_reprobe_melee_retreat(
+        self, before: dict[str, Any], current: dict[str, Any], target_id: int,
+    ) -> bool:
+        deadline = self.bot.active_deadline
+        origin, pos = before.get("pos"), current.get("pos")
+        name, distance, observed_id, _ = self._extract_hostile_info(current)
+        return (
+            deadline is not None and deadline - time.monotonic() >= 0.9
+            and self._same_life(before, current) and current.get("on_ground") is True
+            and not any(current.get(key) for key in ("busy", "in_water", "in_lava", "submerged", "on_fire", "blocking"))
+            and self._same_observed_melee_position(origin, pos, max_distance=2.0)
+            and 0.3 < math.hypot(pos[0] - origin[0], pos[2] - origin[2]) and abs(pos[1] - origin[1]) <= 0.1
+            and name in PRE_HURT_MELEE_MOBS and observed_id == target_id and 0 <= distance <= 3.5
+            and current["nearest_hostile"].get("blocked_by_wall") is not True
+        )
+
+
     def _find_visible_witch(self, entity_id: int | None = None) -> dict[str, Any] | None:
         try:
             sighting = self.bot.call("get_entities", {"radius": 12, "types": ["hostile"]}, timeout_s=0.6)

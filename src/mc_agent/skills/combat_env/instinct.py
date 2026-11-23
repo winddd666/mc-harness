@@ -212,31 +212,53 @@ class SubcorticalInstinctController:
             return {"ok": False, "reason": "creeper_still_close", "creeper_distance": distance}
         return unconfirmed if scan is None else {"ok": True}
 
+    @staticmethod
+    def _creeper_cover_positions(hostiles: Sequence[dict[str, Any]]) -> dict[int, Sequence[float]]:
+        positions = {}
+        for entity in hostiles:
+            if entity.get("alive") is False:
+                continue
+            entity_id, point = entity.get("id"), entity.get("pos")
+            if (
+                _clean_block_name(entity.get("name")) != "creeper" or type(entity_id) is not int
+                or not isinstance(point, (list, tuple)) or len(point) < 3
+                or not all(type(coord) in (int, float) and math.isfinite(coord) for coord in point[:3])
+            ):
+                return {}
+            positions[entity_id] = point
+        return positions
+
     def _place_creeper_cover(
-        self, env: CombatEnv, status: dict[str, Any], creeper_id: int, threat: Sequence[float],
+        self, env: CombatEnv, status: dict[str, Any], creeper_id: int, positions: dict[int, Sequence[float]],
         counts: dict[str, int], *, deadline: float,
     ) -> dict[str, Any]:
         unconfirmed = {"ok": False, "reason": "blast_cover_unconfirmed"}
         try:
-            cover = env._place_stationary_cover(status, threat, counts, creeper_id=creeper_id, deadline=deadline)
+            cover = env._place_stationary_cover(
+                status, positions[creeper_id], counts, creeper_id=creeper_id, deadline=deadline,
+                other_creepers=[point for entity_id, point in positions.items() if entity_id != creeper_id],
+            )
         except _TerrainProbeExpired:
             return unconfirmed
         if not cover.get("ok"):
             return cover
         hostiles = self._scan_live_hostiles(env, radius=8, timeout_s=0.3)
         settled = env._safe_status({"ready": False}, timeout_s=0.25)
-        current = hostiles[0] if hostiles and len(hostiles) == 1 else {}
-        current_pos = current.get("pos")
+        current = self._creeper_cover_positions(hostiles or [])
+        if not env._on_same_footing(status, settled) or not positions.keys() <= current.keys():
+            return {**cover, **unconfirmed}
+        nearest = settled.get("nearest_hostile")
         if (
-            not env._on_same_footing(status, settled) or current.get("id") != creeper_id
-            or _clean_block_name(current.get("name")) != "creeper" or current.get("alive") is False
-            or not isinstance(current_pos, (list, tuple)) or len(current_pos) < 3
-            or not all(isinstance(coord, (int, float)) and math.isfinite(coord) for coord in current_pos[:3])
+            isinstance(nearest, dict) and nearest.get("id") not in current
+            and self._creeper_within_clearance(settled["pos"], nearest, None)
         ):
             return {**cover, **unconfirmed}
         env.invalidate_block_cache()
         try:
-            confirmed = env._creeper_cover_blocks_exposure(settled["pos"], current_pos, cover["cover_cells"], deadline=deadline)
+            confirmed = all(
+                env._cover_column_blocks_hitbox(settled["pos"], point, cover["cover_cells"], deadline=deadline)
+                for point in current.values()
+            )
         except _TerrainProbeExpired:
             confirmed = False
         return cover if confirmed else {**cover, **unconfirmed}
@@ -953,17 +975,19 @@ class SubcorticalInstinctController:
                     and can_continue and not _combat_status_unavailable(st_chk)
                     and st_chk.get("on_ground") is True and st_chk.get("alive") is True and st_chk.get("ready") is True
                     and not any(st_chk.get(key) for key in ("busy", "in_water", "in_lava", "submerged", "on_fire"))
-                    and len(post_h) == 1 and scanned_creeper is not None and scanned_creeper.get("id") == mob_id == trig_id
+                    and scanned_creeper is not None and scanned_creeper.get("id") == mob_id == trig_id
                     and scanned_creeper.get("alive") is not False and isinstance(mob_id, int)
-                    and close_dist is not None and 1.6 <= close_dist <= 3.5
+                    and close_dist is not None and 1.6 <= close_dist <= 4.5
                     and isinstance(close_pos, (list, tuple)) and len(close_pos) >= 3
                     and all(isinstance(coord, (int, float)) and math.isfinite(coord) for coord in close_pos[:3])
                     and env.arrow_cover_material(counts) is not None and time.monotonic() + 0.9 < deadline
                 ):
-                    cover = self._place_creeper_cover(
-                        env, st_chk, mob_id, close_pos, counts, deadline=min(deadline, time.monotonic() + 1.9),
-                    )
-                    actions.append({"action": "place_blast_cover", **cover})
+                    blast_positions = self._creeper_cover_positions(post_h)
+                    if mob_id in blast_positions:
+                        cover = self._place_creeper_cover(
+                            env, st_chk, mob_id, blast_positions, counts, deadline=min(deadline, time.monotonic() + 1.9),
+                        )
+                        actions.append({"action": "place_blast_cover", **cover})
                 if (
                     (not retreat_ok or not clearance_confirmed)
                     and can_continue
@@ -1168,10 +1192,22 @@ class SubcorticalInstinctController:
         # 3) Ranged shooter / swarm / low-HP / unarmed -> seal shaft, close-rush with shield, bunker, or cover/flee
         else:
             self._equip_best_weapon_and_shield(env, counts, has_shield, held_name)
-            snap = env.arena_snapshot(pos)
-            enclosure = snap["enclosure"]
+            enclosure = env.arena_snapshot(pos)["enclosure"]
             has_weapon = any(counts.get(w, 0) > 0 or held_name == w for w in MELEE_WEAPON_ORDER)
-            if snap["enclosure"] == "carved_shaft" and env._pick_filler_block(counts) is not None:
+            pursuer_id = None
+            if (
+                enclosure == "open_cave" and not has_shield and not in_water and st.get("on_ground") is True
+                and mob_name in RANGED_MOBS and isinstance(mob_id, int) and mob_id == trig_id
+                and trigger.get("source") == "tool_interrupted_hurt" and trigger.get("hurt_source") == "arrow"
+            ):
+                pursuer_id = env.close_visible_melee(pos, hostiles, exclude_id=mob_id)
+            if pursuer_id is not None:
+                mode = "cover_or_flee"
+                retreat, _ = self.ranked_melee_retreat(
+                    env, st, pursuer_id, critical=True, verify_melee_clearance=True, live_hostiles=hostiles,
+                )
+                actions.append({"action": "flee", "entity_id": pursuer_id, "moved": retreat.get("moved_dist"), **retreat})
+            elif enclosure == "carved_shaft" and env._pick_filler_block(counts) is not None:
                 seal = env.fortify(st, lambda: env.build_tactical("full_seal", threat_pos=mob_pos))
                 actions.append(self._seal_action(seal))
                 mode = "sealed_shaft" if seal.get("ok") else "flee"
@@ -1279,7 +1315,7 @@ class SubcorticalInstinctController:
                     and not (primary or {}).get("blocked_by_wall")
                 )
                 if (
-                    snap["enclosure"] in {"open_cave", "carved_shaft"}
+                    enclosure in {"open_cave", "carved_shaft"}
                     and env.skills is not None
                     and not exposed_melee
                     and mob_name not in {"blaze", "ghast"}
@@ -1298,7 +1334,7 @@ class SubcorticalInstinctController:
                     self._recent_flee_streak = 0
                 # A vertical bunker takes several digs while a surface attacker can close in.
                 exposed_to_lethal_melee = (
-                    snap["enclosure"] == "surface"
+                    enclosure == "surface"
                     and hp <= 4.0
                     and not has_shield
                     and exposed_melee
@@ -1391,7 +1427,10 @@ class SubcorticalInstinctController:
                         self._last_flee_at = now_flee
                     if (
                         not flee_ok and fl.get("reason") == "no_safe_retreat" and not fl.get("respawned")
-                        and fl.get("moved_dist") == 0.0 and enclosure == "open_cave" and exposed_melee
+                        and fl.get("moved_dist") == 0.0 and exposed_melee
+                        and (enclosure == "open_cave" or (
+                            enclosure == "surface" and str(st.get("dimension") or "").removeprefix("minecraft:") == "overworld"
+                        ))
                         and not has_shield and not has_weapon and env.arrow_cover_material(counts) is not None
                         and mob_name in {"zombie", "zombie_villager", "husk"} and isinstance(mob_id, int)
                         and time.monotonic() + 2.0 < deadline
@@ -1819,6 +1858,9 @@ class SubcorticalInstinctController:
             latched_guard = False
             if mode != "creeper_evade" and _combat_status_unavailable(st_post):
                 mode = "life_unavailable"
+        elif not latched_guard and mode == "cover_or_flee" and (guard := env.guard_zombified_piglin_pursuit(st_post, trigger, retreats)):
+            actions.append(guard)
+            latched_guard = guard["ok"]
         final_health = st_post.get("health")
         release_unready_shield = (
             st_post.get("ready") is False and st_post.get("alive") is True and st_post.get("blocking") is True
@@ -1916,4 +1958,3 @@ class CombatControllerSlot:
                 except Exception as error:
                     if _is_control_signal(error):
                         raise
-

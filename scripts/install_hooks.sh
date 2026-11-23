@@ -12,9 +12,10 @@ set -euo pipefail
 
 # 1) Block accidental staging of secrets, tokens, or run logs
 STAGED="$(git diff --cached --name-only)"
-if echo "${STAGED}" | grep -Eq '(^|/)\.env($|\.(?!example))|tokens\.json|(^|/)\.state|^runs/|^backups/'; then
+SENSITIVE="$(echo "${STAGED}" | grep -Ev '(^|/)\.env\.example$' | grep -E '(^|/)\.env($|\.)|tokens\.json|(^|/)\.state|^runs/|^backups/' || true)"
+if [ -n "${SENSITIVE}" ]; then
   echo "[pre-commit] BLOCKED: sensitive or runtime artifact file staged:"
-  echo "${STAGED}" | grep -E '(^|/)\.env($|\.(?!example))|tokens\.json|(^|/)\.state|^runs/|^backups/'
+  echo "${SENSITIVE}"
   exit 1
 fi
 

@@ -361,6 +361,77 @@ def test_urgent_bunker_requires_ready_roof_material_before_probing(roof, reason)
     assert routes == (["inventory"] if reason == "no_roof_block" else ["inventory", "status", "get_block"])
 
 
+@pytest.mark.parametrize("shaft_block,offhand,held,expected_equip,can_dig", [
+    ("stone", True, "stone_pickaxe", None, True),
+    ("stone", True, "cobblestone", "stone_pickaxe", True),
+    ("diamond_ore", True, "stone_pickaxe", None, False),
+    ("diamond_ore", False, "stone_pickaxe", "iron_pickaxe", True),
+])
+def test_urgent_bunker_uses_pickaxe_available_to_main_hand(
+    shaft_block, offhand, held, expected_equip, can_dig,
+) -> None:
+    pos = [0.5, 64.0, 0.5]
+    shaft = [(0, y, 0) for y in (63, 62, 61)]
+    blocks = dict.fromkeys(shaft, shaft_block)
+    stone = {"name": "stone_pickaxe", "count": 1, "slot": 41}
+    iron = {"name": "iron_pickaxe", "count": 1, "slot": 45 if offhand else 43}
+    items = [stone, {"name": "dirt", "count": 7, "slot": 9}, {"name": "cobblestone", "count": 59, "slot": 36}]
+    if not offhand:
+        items.append(iron)
+    held_item = next(row for row in items if row["name"] == held)
+    writes = []
+
+    def handler(request):
+        nonlocal held_item
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "inventory":
+            result = {"items": items, "held": held_item, "offhand": iron if offhand else None}
+        elif route == "status":
+            result = {"pos": pos, "held": held_item, "alive": True, "on_ground": True}
+        elif route == "get_block":
+            result = {"name": blocks.get(tuple(body["pos"]), "stone")}
+        elif route == "equip":
+            writes.append((route, body["item"]))
+            assert body["slot"] == "hand"
+            pick = next((row for row in items if row["name"] == body["item"]), None)
+            if pick is None:
+                return httpx.Response(200, json={"ok": False, "error": {
+                    "code": "missing_item", "message": f"no {body['item']} in inventory",
+                }})
+            held_item = pick
+            result = {"equipped": pick["name"]}
+        elif route == "dig":
+            cell = tuple(body["pos"])
+            assert held_item["name"] == ("iron_pickaxe" if shaft_block == "diamond_ore" else "stone_pickaxe")
+            assert not body["collect"]
+            writes.append((route, cell))
+            blocks[cell] = "air"
+            pos[1] = cell[1]
+            result = {"dug": shaft_block}
+        elif route == "place":
+            cell = tuple(body["pos"])
+            writes.append((route, cell))
+            blocks[cell] = body["item"]
+            result = {"placed": body["item"]}
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        result = MacroSkills(bot).dig_safety_bunker(urgent=True)
+
+    assert result["ok"] is can_dig
+    if can_dig:
+        expected_writes = [("equip", expected_equip)] if expected_equip else []
+        assert writes == expected_writes + [("dig", cell) for cell in shaft] + [("place", shaft[0])]
+        assert result["inside_shaft"] and result["roof_placed"]
+    else:
+        assert result["reason"] == "missing_shaft_tool"
+        assert result["required_pickaxe_tier"] == 3 and result["requires_replan"] is True
+        assert not writes
+
+
 def test_dig_safety_bunker_and_registration() -> None:
     from mc_agent.harness.mc_tools import McToolset
 

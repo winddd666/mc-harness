@@ -72,7 +72,40 @@ def test_curriculum_death_drop_recovery_and_dusk_surface_filter() -> None:
         t1c, _ = select_next_target(bot_c, world_memory=wm, now=150.0, enable_island_recon=False)
         assert t1c.key == "recover_death_drop"
         assert t1c.budget_class == "short"
+        assert "mc_skill_collect_drops" in t1c.task
         state["inv"] = []
+
+        # 1d) BUG-149: High-altitude respawn (y=95.1) above y=64 death (gap=31.1 >= 18) with naked bag
+        # must skip recover_death_drop even though death_y >= 48; with stone_pickaxe it uses 3D coords!
+        wm.last_death = {"dim": "overworld", "pos": [12, 64, 12], "t": 100.0}
+        orig_handler = handler
+
+        def _high_respawn_handler(req: httpx.Request) -> httpx.Response:
+            if req.url.path.removeprefix("/api/v1") == "/status":
+                return httpx.Response(
+                    200,
+                    json={
+                        "ok": True,
+                        "result": {
+                            "pos": [10.5, 95.1, 10.5],
+                            "dimension": "minecraft:overworld",
+                            "time_of_day": state["tod"],
+                            "is_day": state["is_day"],
+                            "in_water": False,
+                            "alive": True,
+                        },
+                    },
+                )
+            return orig_handler(req)
+
+        with BotSession("tok", bot_username="BotHigh", transport=httpx.MockTransport(_high_respawn_handler)) as bot_hi:
+            t1d_naked, _ = select_next_target(bot_hi, world_memory=wm, now=150.0, enable_island_recon=False)
+            assert t1d_naked.key != "recover_death_drop"
+            state["inv"] = [{"name": "stone_pickaxe", "count": 1}]
+            t1d_pick, _ = select_next_target(bot_hi, world_memory=wm, now=150.0, enable_island_recon=False)
+            assert t1d_pick.key == "recover_death_drop"
+            assert "y=64" in t1d_pick.task
+            state["inv"] = []
 
         # 2) Nighttime surface death -> must NOT run naked into night surface to recover corpse
         wm.last_death = {"dim": "overworld", "pos": [30, 66, 20], "t": 100.0}
@@ -394,18 +427,26 @@ def test_bug042_150_cross_process_slot_gate_and_bug088_lodestone_threshold(tmp_p
     from mc_agent.harness.curriculum import CURRICULUM_PLAYBOOKS, _enrich_target_with_world_memory
     from mc_agent.harness.world_memory import WorldMemory
 
-    # 1) BUG-042/150: hy4 defaults to 2 slots; 3rd concurrent waiter blocks until release or cancel
+    # 1) BUG-042/150: nju / nju-aia.com defaults to 2 slots; 3rd concurrent waiter blocks until release or cancel
     res_ep = model_mod.ResolvedQwenEndpoint(
-        endpoint="https://hy4.invalid/v1/chat/completions",
-        base_url="https://hy4.invalid/v1",
-        model="hy4",
+        endpoint="https://api.nju-aia.com/v1/chat/completions",
+        base_url="https://api.nju-aia.com/v1",
+        model="qwen",
         api_key="k",
     )
-    grp, limit = model_mod._resolve_cross_process_concurrency(model_mod.QwenSpec(provider="hy4"), res_ep)
+    grp, limit = model_mod._resolve_cross_process_concurrency(model_mod.QwenSpec(provider="nju"), res_ep)
     assert limit == 2
-    grp_nju, limit_nju = model_mod._resolve_cross_process_concurrency(model_mod.QwenSpec(provider="nju"), res_ep)
-    assert limit_nju == 2
-    assert grp_nju == grp
+    grp_gw, limit_gw = model_mod._resolve_cross_process_concurrency(model_mod.QwenSpec(provider="hy4"), res_ep)
+    assert limit_gw == 2
+    assert grp_gw == grp
+    opencode_ep = model_mod.ResolvedQwenEndpoint(
+        endpoint="https://opencode.ai/inference/go/openai/v1/chat/completions",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+        model="hy4-flash-free",
+        api_key="k",
+    )
+    _, limit_oc = model_mod._resolve_cross_process_concurrency(model_mod.QwenSpec(provider="hy4"), opencode_ep)
+    assert limit_oc == 0
     l1 = model_mod._CrossProcessSlotLease(grp, 2, lock_dir=tmp_path)
     l2 = model_mod._CrossProcessSlotLease(grp, 2, lock_dir=tmp_path)
     l3 = model_mod._CrossProcessSlotLease(grp, 2, lock_dir=tmp_path)

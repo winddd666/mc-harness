@@ -307,8 +307,8 @@ def test_smelt_checks_fuel_and_pending_batch_before_preparing_furnace(requested_
 
 
 @pytest.mark.parametrize("requested,stock,protected,expected", [
-    ("coal", {"oak_planks": 2}, (), ("oak_planks", 2)),
-    ("cobblestone", {"cobblestone": 64, "oak_planks": 5}, (), ("oak_planks", 2)),
+    ("coal", {"oak_planks": 6, "stick": 2}, (), ("oak_planks", 2)),
+    ("cobblestone", {"cobblestone": 64, "oak_planks": 6, "stick": 2}, (), ("oak_planks", 2)),
     ("minecraft:charcoal", {"coal": 1, "charcoal": 1}, (), ("charcoal", 1)),
     ("wooden_pickaxe", {"wooden_pickaxe": 1, "shield": 1, "blaze_rod": 1}, (), None),
     ("oak_planks", {"oak_planks": 5, "oak_log": 1}, ("oak_planks",), None),
@@ -377,17 +377,21 @@ def test_sync_smelt_validates_fuel_before_load(requested, stock, protected, expe
             assert outcome["fuel_fallback"] == {"requested": requested, "selected": fuel}
 
 
-@pytest.mark.parametrize("stock,requested,expected,sticks_used_before_load", [
-    ({"oak_log": 2, "oak_planks": 1, "crafting_table": 2}, "oak_log", ("oak_planks", 2), False),
-    ({"oak_log": 2, "oak_planks": 1, "crafting_table": 2, "stick": 2}, "oak_log", ("oak_log", 2), False),
-    ({"oak_log": 2, "oak_planks": 1, "crafting_table": 2, "stick": 2}, "oak_log", ("oak_planks", 2), True),
-    ({"oak_planks": 6, "stick": 2}, "oak_planks", ("oak_planks", 2), False),
-    ({"oak_planks": 4, "stick": 2, "coal": 1}, "oak_planks", ("coal", 1), False),
-    ({"oak_planks": 4, "stick": 2}, "oak_planks", None, False),
-    ({"crafting_table": 1, "stick": 2}, "stick", None, False),
-    ({"oak_log": 2, "oak_planks": 1, "crafting_table": 2, "iron_pickaxe": 1}, "oak_log", ("oak_log", 2), False),
+@pytest.mark.parametrize("stock,requested,expected,sticks_used_before_load,finish_pick", [
+    ({"oak_log": 2, "oak_planks": 1, "crafting_table": 2}, "oak_log", ("oak_planks", 2), False, True),
+    ({"oak_log": 2, "oak_planks": 1, "crafting_table": 2, "stick": 2}, "oak_log", ("oak_log", 2), False, True),
+    ({"oak_log": 2, "oak_planks": 1, "crafting_table": 2, "stick": 2}, "oak_log", ("oak_planks", 2), True, True),
+    ({"oak_planks": 6, "stick": 2}, "oak_planks", ("oak_planks", 2), False, True),
+    ({"oak_planks": 4, "stick": 2, "coal": 1}, "oak_planks", ("coal", 1), False, True),
+    ({"oak_planks": 4, "stick": 2}, "oak_planks", None, False, False),
+    ({"crafting_table": 1, "stick": 2}, "stick", None, False, False),
+    ({"oak_log": 2, "oak_planks": 1, "crafting_table": 2, "iron_pickaxe": 1}, "oak_log", ("oak_log", 2), False, False),
+    ({"spruce_planks": 1, "stick": 2, "stone_pickaxe": 1}, "stick", None, False, False),
+    ({"spruce_planks": 1, "stick": 2, "stone_pickaxe": 1, "coal": 1}, "stick", ("coal", 1), False, False),
+    ({"oak_planks": 5, "stick": 2}, "oak_planks", None, False, False),
+    ({"oak_log": 1, "oak_planks": 1, "stick": 2}, "oak_log", None, False, False),
 ])
-def test_sync_iron_smelt_retains_first_pick_materials(stock, requested, expected, sticks_used_before_load) -> None:
+def test_sync_iron_smelt_retains_first_pick_materials(stock, requested, expected, sticks_used_before_load, finish_pick) -> None:
     from mc_agent.harness.mc_tools import McToolset
 
     bag = {"raw_iron": 3, **stock}
@@ -476,9 +480,12 @@ def test_sync_iron_smelt_retains_first_pick_materials(stock, requested, expected
             assert writes == [] and bag == {"raw_iron": 3, **stock}
             return
         assert smelt["ok"] and bag["iron_ingot"] == 3
-        if "iron_pickaxe" not in stock:
+        if finish_pick:
             pick = json.loads(tools.mc_skill_craft_gear("iron_pickaxe"))
             assert pick["ok"] and bag["iron_pickaxe"] == 1
+        else:
+            fuel, fuel_count = expected
+            assert bag == {**stock, "raw_iron": 0, "iron_ingot": 3, fuel: stock[fuel] - fuel_count}
 
 
 @pytest.mark.parametrize("stock,count,requested,expected", [
@@ -626,7 +633,7 @@ def test_partial_iron_smelt_reports_last_furnace_state_and_confirmed_pick_materi
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
     furnace = [219410, 16, 152022]
-    fuel = "oak_planks" if state == "needs_fuel" else "coal"
+    fuel = "coal"  # The simulated furnace can stop after an initially funded batch was loaded.
     load_count = 3 if state == "needs_fuel" else 6
     bag = {"raw_iron": load_count, fuel: 1}
     writes = []

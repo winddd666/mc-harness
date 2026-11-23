@@ -108,6 +108,43 @@ def test_harvest_logs_stops_after_four_unreachable_targets(monkeypatch) -> None:
     assert result["gained"] == {}
 
 
+def test_harvest_logs_skips_the_rest_of_an_unreachable_trunk() -> None:
+    blocked_trunk = [(2, y, 0) for y in (64, 65, 66, 67)]
+    alternatives = [(8, 64, 0), (9, 64, 0)]
+    attempts = []
+    harvested = []
+
+    def handler(request):
+        route = request.url.path.rsplit("/", 1)[-1]
+        if route == "status":
+            result = {"pos": [0.5, 64.0, 0.5], "dimension": "overworld", "on_ground": True}
+        elif route == "inventory":
+            result = {"items": [{"name": "oak_log", "count": len(harvested)}]}
+        elif route == "find_blocks":
+            result = {"blocks": [
+                {"pos": list(pos), "name": "oak_log", "dist": pos[0]}
+                for pos in [*blocked_trunk, *alternatives] if pos not in harvested
+            ]}
+        elif route == "dig":
+            pos = tuple(json.loads(request.content)["pos"])
+            attempts.append(pos)
+            if pos in blocked_trunk:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found", "message": "blocked"}})
+            harvested.append(pos)
+            result = {"dug": "oak_log", "gained": {"oak_log": 1}}
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        skills = MacroSkills(bot)
+        result = skills.harvest_logs(target_logs=2)
+        assert all(skills._is_block_avoided(log) for log in blocked_trunk)
+
+    assert attempts == [blocked_trunk[0], *alternatives]
+    assert result["ok"] and result["target_gained"] == {"oak_log": 2}
+
+
 @pytest.mark.parametrize("terrain", ["slope", "far_hill", "water", "unconfirmed", "hurt", "lost_receipt"])
 def test_harvest_logs_tries_one_supported_approach_to_elevated_logs(terrain) -> None:
     standing = [0.6, 64.0, 0.5]
@@ -426,7 +463,7 @@ def test_common_mining_batches_skip_unsafe_drops_and_try_a_reachable_face(monkey
             digs.append(body["pos"])
             if len(digs) == 2:
                 drop_y = 63.0 if terrain == "one_below" else 62.0 if terrain in {"pit", "no_alternative"} else 64.0
-                drop_x = 1.72 if terrain == "one_below" else 1.5
+                drop_x = 1.9 if terrain == "one_below" else 1.5
                 drops.append({"id": 4, "item": "cobblestonex2", "pos": [drop_x, drop_y, 0.5]})
             cobble += int(len(digs) == 3)
             result = {"dug": "stone", "gained": {"cobblestone": 1} if len(digs) == 3 else {}}
@@ -434,7 +471,7 @@ def test_common_mining_batches_skip_unsafe_drops_and_try_a_reachable_face(monkey
             scans.append((len(digs), body))
             result = {"entities": list(drops)}
         elif route == "move_to":
-            assert body["range"] == 0.8
+            assert body["range"] == (0.25 if terrain == "one_below" else 0.8)
             moves.append([body["x"], body["y"], body["z"]])
             position[:] = moves[-1]
             drops.clear()
@@ -448,7 +485,7 @@ def test_common_mining_batches_skip_unsafe_drops_and_try_a_reachable_face(monkey
         result = json.loads(McToolset(bot).mc_skill_mine_blocks(["stone"], count=3, radius=8))
     assert scans[0] == (2, {"radius": 5, "types": ["item"]})
     if terrain in {"same_level", "one_below"}:
-        assert moves == ([[1.72, 63, 0.5]] if terrain == "one_below" else [[1.5, 64, 0.5]])
+        assert moves == ([[1.9, 63, 0.5]] if terrain == "one_below" else [[1.5, 64, 0.5]])
         assert result["target_gained"] == {"cobblestone": 3}
     else:
         assert moves == []

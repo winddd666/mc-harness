@@ -159,7 +159,7 @@ def resolve_qwen_endpoint(spec: QwenSpec) -> ResolvedQwenEndpoint:
     if not provider and spec.base_url_override and "opencode.ai" in spec.base_url_override:
         provider = "opencode"
 
-    if provider == "opencode":
+    if provider in ("opencode", "hy4"):
         api_key, session_id = _load_opencode_credentials(merged)
         if not api_key:
             raise ConfigError(
@@ -169,7 +169,8 @@ def resolve_qwen_endpoint(spec: QwenSpec) -> ResolvedQwenEndpoint:
         base_url = (
             spec.base_url_override or pick("OPENCODE_BASE_URL") or OPENCODE_DEFAULT_BASE_URL
         ).rstrip("/")
-        model = spec.model_override or pick("OPENCODE_MODEL") or OPENCODE_DEFAULT_MODEL
+        default_model = "hy4-flash-free" if provider == "hy4" else OPENCODE_DEFAULT_MODEL
+        model = spec.model_override or pick("OPENCODE_MODEL") or default_model
         raw_rpm = pick("OPENCODE_RPM_BUDGET")
         rpm_budget = (
             spec.rpm_budget_override
@@ -593,7 +594,7 @@ def _resolve_cross_process_concurrency(spec: QwenSpec, resolved: ResolvedQwenEnd
             limit = max(0, int(raw_env.strip()))
         except ValueError:
             limit = 0
-    elif prov in ("hy4", "nju"):
+    elif prov == "nju" or "nju-aia.com" in str(resolved.base_url or "").lower():
         limit = 2
     else:
         limit = 0

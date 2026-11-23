@@ -402,3 +402,70 @@ def test_v1314_control_wait_and_shoot_charge_passthrough() -> None:
     shoot_calls = [body for path, body in recorded if path == "/shoot"]
     assert shoot_calls == [{"weapon": "bow", "entity_id": 1, "charge_ms": 1000}]
 
+
+def test_repeat_failure_guard_clears_shortage_after_window_act_took() -> None:
+    """[BUG-162] Positive mc_window_act result.done[].took clears stale craft shortage; zero/read-only keeps block."""
+    from mc_agent.harness.agent import _RepeatFailureGuard
+    from mc_agent.harness.tool_registry import Tool
+
+    state = {"ingots": 2, "boots": 0, "craft_calls": 0}
+
+    class _DummyToolset:
+        def last_block_pos(self) -> tuple[int, int, int]:
+            return (302961, 16, 375977)
+
+    def _craft_gear(**kwargs: Any) -> str:
+        state["craft_calls"] += 1
+        if state["ingots"] < 4:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": {"code": "insufficient_materials", "message": f"现有 {state['ingots']}，缺 {4 - state['ingots']}"},
+                },
+                ensure_ascii=False,
+            )
+        state["ingots"] -= 4
+        state["boots"] += 1
+        return json.dumps({"ok": True, "crafted": [{"item": "iron_boots", "count": 1}]}, ensure_ascii=False)
+
+    def _window_act(**kwargs: Any) -> str:
+        take_n = int(kwargs.get("take_n", 0))
+        if take_n > 0:
+            state["ingots"] += take_n
+            return json.dumps(
+                {"ok": True, "result": {"done": [{"op": "take", "from": "output", "took": {"iron_ingot": take_n}}]}},
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {"ok": True, "result": {"done": [{"op": "take", "from": "output", "took": {}}]}},
+            ensure_ascii=False,
+        )
+
+    guard = _RepeatFailureGuard(_DummyToolset())
+    craft_tool = guard.wrap_tool(
+        Tool(name="mc_skill_craft_gear", description="craft", parameters=[], handler=_craft_gear, concurrency="exclusive")
+    )
+    win_tool = guard.wrap_tool(
+        Tool(name="mc_window_act", description="win", parameters=[], handler=_window_act, concurrency="exclusive")
+    )
+
+    # 1) Initial craft shortage with 2 ingots fails and arms repeat guard
+    r1 = json.loads(craft_tool.handler(item="iron_boots", count=1))
+    assert r1["ok"] is False
+
+    # 2) Zero-took window_act does NOT clear the shortage guard -> still blocked at same spot
+    w0 = json.loads(win_tool.handler(take_n=0))
+    assert w0["ok"] is True
+    r2_blocked = json.loads(craft_tool.handler(item="iron_boots", count=1))
+    assert r2_blocked["error"]["code"] == "repeated_identical_failure_blocked"
+    assert state["craft_calls"] == 1
+
+    # 3) Two positive furnace takes (1 + 1 -> 4 ingots) clear stale shortage -> same-spot craft succeeds!
+    assert json.loads(win_tool.handler(take_n=1))["ok"] is True
+    assert json.loads(win_tool.handler(take_n=1))["ok"] is True
+    r3 = json.loads(craft_tool.handler(item="iron_boots", count=1))
+    assert r3["ok"] is True
+    assert state["ingots"] == 0
+    assert state["boots"] == 1
+    assert state["craft_calls"] == 2
+

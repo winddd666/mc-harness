@@ -786,6 +786,23 @@ class _RepeatFailureGuard:
             def _pos_num(val: Any) -> bool:
                 return isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0
 
+            def _has_window_take(obj: Any) -> bool:
+                if not isinstance(obj, dict):
+                    return False
+                done_list = obj.get("done")
+                if not isinstance(done_list, list):
+                    return False
+                for step in done_list:
+                    if not isinstance(step, dict):
+                        continue
+                    took_val = step.get("took")
+                    if isinstance(took_val, dict):
+                        if any(_pos_num(v) for v in took_val.values()):
+                            return True
+                    elif _pos_num(took_val):
+                        return True
+                return False
+
             has_dug_field = ("dug" in parsed) or ("dug" in res_obj)
             dug_val = parsed.get("dug") if "dug" in parsed else res_obj.get("dug")
             if has_dug_field:
@@ -807,6 +824,8 @@ class _RepeatFailureGuard:
                     or bool(parsed.get("gained") or res_obj.get("gained"))
                     or bool(parsed.get("crafted") or res_obj.get("crafted"))
                     or bool(parsed.get("smelted") or res_obj.get("smelted"))
+                    or _has_window_take(parsed)
+                    or _has_window_take(res_obj)
                     or (isinstance(parsed.get("collected"), list) and len(parsed["collected"]) > 0)
                     or (isinstance(res_obj.get("collected"), list) and len(res_obj["collected"]) > 0)
                     or bool(parsed.get("placed") or res_obj.get("placed"))
