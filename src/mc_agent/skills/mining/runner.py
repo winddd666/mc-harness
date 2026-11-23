@@ -576,12 +576,13 @@ class _RunnerMixin:
             progressed_inward = self._climb_fence_progress(climb)
             progressed_on_route = self._climb_recorded_route_progress(climb)
             made_progress = climb["climbed"] > 0 or progressed_inward or progressed_on_route
-            ok_climb = bool(climb["reached"])
+            interrupted = climb.get("interrupted_by")
+            ok_climb = bool(climb["reached"]) and not interrupted
             # Never hand control back while the bot is floating: live n0152 drowned during the
             # model's next (empty) turns after unstick left it in_water.
             wet_after = False
             try:
-                if bool(self.bot.status().get("in_water")):
+                if not interrupted and self.bot.status().get("in_water"):
                     esc = self.skills.escape_water()
                     wet_after = bool(esc.get("in_water"))
                     if wet_after:
@@ -606,18 +607,18 @@ class _RunnerMixin:
                 "action": "climb_out",
                 "strategy": self.strategy,
                 "stop_reason": "surface_reached" if ok_climb else (
-                    "climb_progress" if made_progress else "climb_blocked"
+                    "climb_progress" if made_progress else interrupted or "climb_blocked"
                 ),
                 "climb": climb,
                 "message": (
-                    self._climb_arrival_message(climb)
-                    if ok_climb
+                    "沿记录路线回撤时受伤，已停止本轮。请先确认附近威胁和站位。" if interrupted
+                    else self._climb_arrival_message(climb) if ok_climb
                     else (self._climb_progress_message(climb)
                           if made_progress else "所有爬升方向均无法推进，请先处理障碍或换位置，避免原地重复 climb_out。")
                 ),
                 "tree": self.snapshot(),
             }
-            if not ok_climb and made_progress:
+            if not ok_climb and made_progress and not interrupted:
                 result["next_action"] = "climb_out"
             return result
         if act == "status":
