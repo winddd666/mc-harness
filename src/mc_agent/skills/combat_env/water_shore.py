@@ -19,25 +19,14 @@ from mc_agent.skills.combat_env._base import (
     CARDINAL_VECTORS,
     _clean_block_name,
     _is_passable,
-    _is_los_transparent,
     _is_full_cover_block,
     _is_lava_block,
     _water_requires_surface,
-    _combat_status_unavailable,
     _hitbox_columns,
-    footing_blocks,
-    _is_control_signal,
-    retreat_made_progress,
-    ranged_retreat_positions,
-    melee_clear_for_projectile_cover,
     _is_solid_ground,
     aim_yaw_pitch,
     yaw_to_unit_xz,
-    ThreatTrigger,
-    CombatOutcome,
-    CombatController,
     _TerrainProbeExpired,
-    _CombatFortificationInterrupted,
 )
 
 
@@ -466,6 +455,7 @@ class _WaterShoreMixin:
         if surface_first or _water_requires_surface(st0, oxygen_bubbles=260 / 15):
             swim_forward = (
                 not (surface_first or has_threat or keep_shield)
+                and not (pos0[1] < 55 and st0.get("submerged") is True)
                 and retry_bank is None
                 and swim_step_allowed(pos0, float(st0.get("yaw") or 0.0))
             )
@@ -603,6 +593,10 @@ class _WaterShoreMixin:
         if stalled_shores:
             actions.append("shore_lip_stalled")
         excluded_shores = stalled_shores.union(recently_used_banks)
+        shallow_bank_only = (
+            shore_y < 55 and search_status.get("in_water") and search_status.get("submerged") is True
+            and any(bank[1] - shore_y > 1.25 for bank in stalled_shores)
+        )
 
         def return_to_dry_bank(*, max_dist: float, max_height: float) -> list[float] | None:
             if self._last_dry_bank is None:
@@ -627,20 +621,19 @@ class _WaterShoreMixin:
         elif prefer_recent_dry_bank:
             shore_target = return_to_dry_bank(max_dist=3.5, max_height=1.25)
         if shore_target is None:
-            shore_target = self._find_walkable_shore_target(
-                search_pos,
-                block_types=SHORE_LAND_BLOCKS,
-                max_radius=max_radius,
-                min_y=by - 1,
-                max_y=by + 2,
-                threat_pos=threat_pos,
-                avoid_close_threat=avoid_close_threat,
-                excluded_shores=excluded_shores,
-                prefer_shallow=not search_status.get("submerged") and (not has_threat or avoid_close_threat),
-            )
+            try:
+                shore_target = self._find_walkable_shore_target(
+                    search_pos, block_types=SHORE_LAND_BLOCKS, max_radius=max_radius, min_y=by - 1,
+                    max_y=math.floor(shore_y + 1.25) - 1 if shallow_bank_only else by + 2,
+                    threat_pos=threat_pos, avoid_close_threat=avoid_close_threat, excluded_shores=excluded_shores,
+                    prefer_shallow=shallow_bank_only or (not search_status.get("submerged") and (not has_threat or avoid_close_threat)),
+                    **({"deadline": time.monotonic() + 0.7} if shallow_bank_only else {}),
+                )
+            except _TerrainProbeExpired:
+                shore_target = None
 
         # 2. Radial fallback if find_blocks yielded no dry surface spot.
-        if shore_target is None:
+        if shore_target is None and not shallow_bank_only:
             base_yaw = (
                 aim_yaw_pitch(threat_pos, search_pos)[0]
                 if has_threat
@@ -669,7 +662,9 @@ class _WaterShoreMixin:
                     break
 
         if shore_target is None:
-            shore_target = return_to_dry_bank(max_dist=36.0, max_height=2.0)
+            shore_target = return_to_dry_bank(
+                max_dist=3.5 if shallow_bank_only else 36.0, max_height=1.25 if shallow_bank_only else 2.0,
+            )
 
         if shore_target is None:
             # Preserve the confirmed way out when the search cannot find another bank.
@@ -680,9 +675,23 @@ class _WaterShoreMixin:
 
         # 3. Move to shore target (plus shoreline lip jump) or swim up and away from threat.
         shore_path_unreachable = False
+        if shallow_bank_only:
+            if shore_target is not None and not (shore_bank_in_reach(search_pos, shore_target) and self._dry_bank_is_walkable(shore_target)):
+                shore_target = None
+            current = self._safe_status(timeout_s=0.25)
+            interruption = interrupted_water_escape(current)
+            if interruption is not None:
+                return interruption
+            if (
+                not current.get("pos") or current.get("ready") is not True or current.get("busy") or not current.get("in_water")
+                or (current.get("dimension"), current.get("last_death")) != life
+                or math.dist(search_pos[:3], current["pos"][:3]) > 0.3
+            ):
+                return {"ok": False, "in_water": bool(current.get("in_water", True)), "mode": "shore_position_unconfirmed",
+                        "actions": actions, "pos_after": current.get("pos")}
         if shore_target is not None:
             shore_dist = math.hypot(shore_target[0] - shore_x, shore_target[2] - shore_z)
-            limit_pathfinder_wait = urgent_escape or ((has_threat or shield_target_id is not None) and shore_dist <= 5.0)
+            limit_pathfinder_wait = shallow_bank_only or urgent_escape or ((has_threat or shield_target_id is not None) and shore_dist <= 5.0)
 
             def hop_to_shore(position: Sequence[float], *, ms: int, sprint: bool) -> None:
                 try:
@@ -757,7 +766,7 @@ class _WaterShoreMixin:
                 if lip_distance <= 0.3 and lip_height >= 0.75:
                     # The path ended below the bank, with no useful heading for a forward jump.
                     actions.append("shore_lip_directly_below")
-                else:
+                elif not shallow_bank_only or (not shore_path_unreachable and 0 <= lip_height <= 1.25):
                     shallow_lip = 0.6 < lip_distance <= 1.8 and 0.0 <= lip_height <= 1.25
                     # A failed short hop can leave the bot pressed against the same low bank.
                     sustained_climb = (
@@ -768,7 +777,7 @@ class _WaterShoreMixin:
                     else:
                         lip_ms = 1150 if lip_height > 0.05 else 850
                     hop_to_shore(mid_pos, ms=lip_ms, sprint=not sustained_climb)
-        else:
+        elif not shallow_bank_only:
             st_mid = self._safe_status(st0)
             interruption = interrupted_water_escape(st_mid)
             if interruption is not None:
@@ -943,6 +952,7 @@ class _WaterShoreMixin:
             "actions": actions,
             "pos_after": pos_end,
             **({"reason": "shore_landing_unconfirmed"} if not still_wet and not landed else {}),
+            **({"reason": "deep_shore_unconfirmed"} if shallow_bank_only and shore_target is None and still_wet else {}),
         }
 
 

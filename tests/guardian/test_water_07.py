@@ -170,6 +170,9 @@ def test_w20_drowning_does_not_reselect_the_same_high_bank_after_drifting(monkey
             if action == "status":
                 return self.status()
             if action == "get_block":
+                x, y, z = body["pos"]
+                if (x, z) == (int(alternative[0]), int(alternative[2])) and y >= alternative[1] - 1:
+                    return {"name": "stone" if y == alternative[1] - 1 else "air"}
                 return {"name": "water"}
             if action == "move_to":
                 bank = [body[axis] for axis in ("x", "y", "z")]
