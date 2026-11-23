@@ -176,6 +176,60 @@ def test_guardian_rechecks_landing_after_legacy_shaft_seal(monkeypatch, landed_b
         assert result["reason"] == "shaft_seal_landing_unconfirmed"
 
 
+@pytest.mark.parametrize("landing", ["still_airborne", "landed", "other_life", "already_grounded"])
+def test_armed_melee_recovery_checks_ground_before_reacting_to_knockback(monkeypatch, landing):
+    origin = [380935.5, -3.2, 374179.6]
+    foothold = [380935.5, -4, 374179.6]
+    zombie = {"id": 77, "name": "zombie", "pos": [380938, -3.2, 374179.6], "dist": 2.5}
+    status = {"pos": origin, "health": 14.0, "dimension": "overworld", "ready": True, "alive": True,
+              "on_ground": landing == "already_grounded", "last_death": {"t": 1}, "nearest_hostile": zombie}
+    actions = []
+
+    class ShaftBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action in {"look", "control"}:
+                assert status["on_ground"] is True and status["last_death"] == {"t": 1}
+                actions.append(action)
+                if action == "control":
+                    status["pos"] = [foothold[0] - 7.0, *foothold[1:]]
+                return {"ok": True}
+            pytest.fail(f"Unexpected action {action}")
+
+    def settle(_seconds):
+        if landing == "landed":
+            status.update(pos=foothold, on_ground=True)
+        if landing == "other_life":
+            status.update(pos=foothold, on_ground=True, last_death={"t": 2})
+
+    def legacy_combat(_skills, **_kwargs):
+        actions.append("legacy_combat")
+        return {"ok": True, "mode": "counter_attack"}
+
+    def verified_route(pos, *_args, **_kwargs):
+        assert pos == foothold
+        return -4, False
+
+    monkeypatch.setattr("mc_agent.skills.combat_env.time.sleep", settle)
+    monkeypatch.setattr(MacroSkills, "defend_or_flee", legacy_combat)
+    guard = GenerationGuard(ShaftBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard.combat_env, "arena_snapshot", lambda _pos: {"enclosure": "open_cave"})
+    monkeypatch.setattr(guard.combat_env, "probe_retreat", verified_route)
+    result = guard._defend_or_flee(status.copy(), zombie, {"stone_sword": 1})
+
+    if landing == "already_grounded":
+        assert actions == ["legacy_combat"] and result["mode"] == "counter_attack"
+    elif landing == "landed":
+        assert actions == ["look", "control"] and result["ok"] and result["mode"] == "flee"
+    else:
+        assert actions == [] and not result["ok"]
+        if landing == "other_life":
+            assert result["respawned"] is True
+        else:
+            assert result["reason"] == "unsafe_landing"
+
+
 @pytest.mark.parametrize("has_threat", [False, True])
 def test_failed_shallow_bank_hop_retries_with_sustained_climb(monkeypatch, has_threat):
     from mc_agent.skills.combat_env import CombatEnv
