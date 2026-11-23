@@ -1072,7 +1072,30 @@ class PhysicalPrerequisiteResolver:
                 )
                 if r_furnace is not None and (nearby_furnaces + total_owned_counts(self.bot.inventory()).get("furnace", 0)) < 1:
                     return r_furnace
-            if fuel_cnt < math.ceil(raw_needed / 8) and planks_or_logs < max(2, raw_needed):
+            counts_for_fuel = total_owned_counts(self.bot.inventory())
+            fuel_cnt = effective_item_count("coal_or_charcoal", counts_for_fuel)
+            planks_or_logs = (
+                effective_item_count("any_planks", counts_for_fuel)
+                + effective_item_count("any_log", counts_for_fuel) * 4
+            )
+            need_coal = fuel_cnt < math.ceil(raw_needed / 8) and planks_or_logs < max(2, raw_needed)
+            plan_fuel_fn = getattr(self.skills, "_plan_sync_smelt_fuel", None)
+            if not need_coal and "coal_or_charcoal" not in branch_visited and callable(plan_fuel_fn):
+                fuel_input = raw_in
+                if fuel_input == "any_log":
+                    fuel_input = next(
+                        (k for k, v in counts_for_fuel.items() if k.endswith("_log") and v > 0),
+                        "oak_log",
+                    )
+                try:
+                    planned_fuel, conv_log, _ = plan_fuel_fn(counts_for_fuel, fuel_input, raw_needed, None)
+                    if conv_log is None and (
+                        planned_fuel[0] is None or planned_fuel[1] * planned_fuel[2] < raw_needed
+                    ):
+                        need_coal = True
+                except Exception:
+                    pass
+            if need_coal:
                 r_fuel = self._satisfy_item(
                     "coal_or_charcoal",
                     max(1, math.ceil(raw_needed / 8)),

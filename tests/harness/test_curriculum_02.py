@@ -72,7 +72,40 @@ def test_curriculum_death_drop_recovery_and_dusk_surface_filter() -> None:
         t1c, _ = select_next_target(bot_c, world_memory=wm, now=150.0, enable_island_recon=False)
         assert t1c.key == "recover_death_drop"
         assert t1c.budget_class == "short"
+        assert "mc_skill_collect_drops" in t1c.task
         state["inv"] = []
+
+        # 1d) BUG-149: High-altitude respawn (y=95.1) above y=64 death (gap=31.1 >= 18) with naked bag
+        # must skip recover_death_drop even though death_y >= 48; with stone_pickaxe it uses 3D coords!
+        wm.last_death = {"dim": "overworld", "pos": [12, 64, 12], "t": 100.0}
+        orig_handler = handler
+
+        def _high_respawn_handler(req: httpx.Request) -> httpx.Response:
+            if req.url.path.removeprefix("/api/v1") == "/status":
+                return httpx.Response(
+                    200,
+                    json={
+                        "ok": True,
+                        "result": {
+                            "pos": [10.5, 95.1, 10.5],
+                            "dimension": "minecraft:overworld",
+                            "time_of_day": state["tod"],
+                            "is_day": state["is_day"],
+                            "in_water": False,
+                            "alive": True,
+                        },
+                    },
+                )
+            return orig_handler(req)
+
+        with BotSession("tok", bot_username="BotHigh", transport=httpx.MockTransport(_high_respawn_handler)) as bot_hi:
+            t1d_naked, _ = select_next_target(bot_hi, world_memory=wm, now=150.0, enable_island_recon=False)
+            assert t1d_naked.key != "recover_death_drop"
+            state["inv"] = [{"name": "stone_pickaxe", "count": 1}]
+            t1d_pick, _ = select_next_target(bot_hi, world_memory=wm, now=150.0, enable_island_recon=False)
+            assert t1d_pick.key == "recover_death_drop"
+            assert "y=64" in t1d_pick.task
+            state["inv"] = []
 
         # 2) Nighttime surface death -> must NOT run naked into night surface to recover corpse
         wm.last_death = {"dim": "overworld", "pos": [30, 66, 20], "t": 100.0}
