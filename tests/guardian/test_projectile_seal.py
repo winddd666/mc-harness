@@ -64,6 +64,61 @@ def test_arrow_retreat_confirms_shaft_seal_against_live_shooters(monkeypatch, wa
         assert result["reason"] == "retreat_position_changed"
 
 
+@pytest.mark.parametrize("landing", ["supported", "missing_support", "airborne", "new_life"])
+def test_failed_projectile_seal_rechecks_retreat_from_the_actual_landing(monkeypatch, landing):
+    from mc_agent.skills.combat_env import CombatEnv
+
+    origin = [401607.3, 71, 401615.5]
+    landed = [401607.7, 71, 401615.7]
+    shooter = [401607.3, 71, 401612.5]
+    status = {"pos": origin, "alive": True, "ready": True, "on_ground": True, "dimension": "overworld", "last_death": {"t": 1}}
+    placements = set()
+    probes = []
+    moves = []
+
+    class ShaftBot:
+        def status(self):
+            return dict(status)
+
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return self.status()
+            if action == "inventory":
+                return {"items": [{"name": "cobblestone", "count": 8}]}
+            if action == "get_block":
+                cell = tuple(body["pos"])
+                support = cell[1] == 70 and landing != "missing_support"
+                return {"name": "stone" if support or cell in placements else "air"}
+            if action == "place":
+                placements.add(tuple(body["pos"]))
+                if len(placements) == 2:
+                    status.update(pos=landed, on_ground=landing != "airborne")
+                    if landing == "new_life":
+                        status["last_death"] = {"t": 2}
+                return {"ok": True}
+            if action in {"look", "control"}:
+                moves.append(action)
+                if action == "control":
+                    status["pos"] = [landed[0], landed[1], landed[2] + 2.0]
+                return {"ok": True}
+            pytest.fail(f"Unexpected action {action}")
+
+    def route(pos, *_args, **_kwargs):
+        probes.append(pos)
+        return (71, False) if pos == landed else None
+
+    env = CombatEnv(ShaftBot())
+    monkeypatch.setattr(env, "arena_snapshot", lambda _pos: {"enclosure": "carved_shaft"})
+    monkeypatch.setattr(env, "probe_retreat", route)
+    result = env.flee(shooter, allow_second_leg=False, verify_live_shooters=True, expected_life=("overworld", {"t": 1}))
+
+    supported = landing == "supported"
+    assert result["ok"] is supported and result["mode"] == ("respawned" if landing == "new_life" else "flee")
+    assert len(placements) == 2
+    assert probes == ([landed] if supported else [])
+    assert moves == (["look", "control"] if supported else [])
+
+
 @pytest.mark.parametrize("other_lane", ["covered", "open", "opens_after_placement", "unconfirmed", "unknown_shooter_pos"])
 @pytest.mark.parametrize("attacker", ["exposed", "already_covered"])
 def test_arrow_cover_closes_one_exposed_lane_with_a_second_shooter_nearby(other_lane, attacker):

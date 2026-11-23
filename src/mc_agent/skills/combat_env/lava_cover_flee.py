@@ -772,16 +772,6 @@ class _LavaCoverFleeMixin:
         return self._place_stationary_cover(before, shooter, counts)
 
 
-    @staticmethod
-    def _on_same_footing(before: dict[str, Any], status: dict[str, Any]) -> bool:
-        return bool(
-            before.get("pos") and status.get("pos") and math.dist(status["pos"][:3], before["pos"][:3]) <= 0.2
-            and status.get("ready") is True and status.get("alive") is True and status.get("on_ground") is True
-            and not any(status.get(key) for key in ("busy", "in_water", "in_lava", "on_fire"))
-            and all(status.get(key) == before.get(key) for key in ("last_death", "dimension"))
-        )
-
-
     def _place_stationary_cover(
         self, before: dict[str, Any], threat: Sequence[float], counts: dict[str, int], *,
         melee: bool = False, creeper_id: int | None = None, deadline: float | None = None,
@@ -1155,6 +1145,24 @@ class _LavaCoverFleeMixin:
                 seal = self.fortify(st0, lambda: self.build_tactical("full_seal", threat_pos=threat_pos, **seal_options))
                 if seal.get("ok"):
                     return {"ok": True, "mode": "sealed", "moved_dist": 0.0, "pos_after": seal.get("pos_after") or pos0, "seal": seal}
+                seal_pos = seal.get("pos_after")
+                if (
+                    verify_live_shooters and seal.get("placed") and seal_pos
+                    and math.dist(pos0[:3], seal_pos[:3]) > 0.3
+                ):
+                    current = self._safe_status(timeout_s=0.2)
+                    life_changed = respawned_since(st0, current)
+                    self.invalidate_block_cache()
+                    if (
+                        life_changed or not self._on_same_footing({**st0, "pos": seal_pos}, current)
+                        or not self.has_safe_footing(current["pos"])
+                    ):
+                        return {
+                            "ok": False, "mode": "respawned" if life_changed else "flee", "respawned": life_changed,
+                            "reason": "retreat_position_changed", "moved_dist": 0.0, "pos_after": current.get("pos"), "seal": seal,
+                        }
+                    st0, pos0 = current, current["pos"]
+                    expected_life = (current.get("dimension"), current.get("last_death"))
 
         if threat_pos is not None and len(threat_pos) >= 3:
             away_dx = float(pos0[0]) - float(threat_pos[0])

@@ -114,6 +114,16 @@ class CombatEnv(
         return self._run_fortification(status, operation)
 
 
+    @staticmethod
+    def _on_same_footing(before: dict[str, Any], status: dict[str, Any]) -> bool:
+        return bool(
+            before.get("pos") and status.get("pos") and math.dist(status["pos"][:3], before["pos"][:3]) <= 0.2
+            and status.get("ready") is True and status.get("alive") is True and status.get("on_ground") is True
+            and not any(status.get(key) for key in ("busy", "in_water", "in_lava", "on_fire"))
+            and all(status.get(key) == before.get(key) for key in ("last_death", "dimension"))
+        )
+
+
     def _cornered_zombie_weapon(self, status: dict[str, Any], target_id: int) -> str | None:
         held = status.get("held")
         distance = status["nearest_hostile"].get("dist")
