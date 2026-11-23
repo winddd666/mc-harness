@@ -585,7 +585,10 @@ class _ActionsMixin:
         if pickup["gained"]:
             result["gained"] = _merge_counts(dict(gained), pickup["gained"])
         self.update_block_pos(pickup.get("pos_after"))
-        return pickup if pickup["attempts"] or pickup.get("error") else None
+        pickup["skipped"] = [row for row in pickup["skipped"] if row["reason"] != "non_target_item"]
+        if pickup["skipped"] and not pickup["gained"] and not pickup.get("error"):
+            pickup["hint"] = "如果有安全路线，先移到靠近掉落物且有支撑的干燥同层落脚点，再用 mc_skill_collect_drops 按物品类型复查。"
+        return pickup if pickup["attempts"] or pickup["skipped"] or pickup.get("error") else None
 
 
     def _check_dimension_physics(self, item: str | None) -> str | None:
