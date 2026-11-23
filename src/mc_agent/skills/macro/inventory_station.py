@@ -277,7 +277,8 @@ class _InventoryStationMixin:
             for k in (1, -1):
                 sx, sz = k * dz, k * dx
                 flank = [block(sx, dy, sz) for dy in (0, 1)]
-                if all(name in solid for name in flank):
+                # Either level of solid wall prevents a same-level walkable exit.
+                if any(name in solid for name in flank):
                     closed_flanks += 1
                     continue
                 if any(name not in air for name in flank):
