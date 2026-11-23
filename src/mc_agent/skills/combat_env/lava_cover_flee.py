@@ -6,38 +6,15 @@ from mc_agent.skills.combat_env._base import (
     math,
     time,
     Any,
-    Callable,
     Collection,
-    Literal,
-    Protocol,
     Sequence,
-    TypedDict,
     httpx,
     ApiError,
-    SAFE_FOOD_PRIORITY,
-    auto_equip_survival_gear,
-    water_oxygen_below,
     AIR_LIKE_BLOCKS,
-    BREATHABLE_AIR_BLOCKS,
-    WATER_BLOCKS,
-    PASSABLE_TRANSPARENT_BLOCKS,
     HAZARD_BLOCK_TYPES,
-    SURFACE_SHORE_PRIORITY_BLOCKS,
     SHORE_LAND_BLOCKS,
     NETHER_SHORE_BLOCKS,
-    LAVA_SHORE_BLOCKS,
-    TRAP_BLOCKS,
-    SAFE_TACTICAL_FILLERS,
-    MELEE_WEAPON_ORDER,
-    LONE_COUNTERKILL_MOBS,
-    CORNERED_PIGLIN_MAX_HEALTH,
-    CORNERED_PIGLIN_REACH,
-    PRE_HURT_MELEE_MOBS,
-    RANGED_MOBS,
-    WARDEN_EVADE_DISTANCE,
     CARDINAL_VECTORS,
-    attack_feedback_hits,
-    shot_release_confirmed,
     _clean_block_name,
     _is_passable,
     _is_los_transparent,
@@ -1330,22 +1307,6 @@ class _LavaCoverFleeMixin:
                 or not point or math.dist(point[:3], pos0[:3]) > 0.3
             ):
                 return {"ok": False, "mode": "flee", "reason": "retreat_position_changed", "moved_dist": 0.0}
-        try:
-            self.bot.call("look", {"yaw": chosen_yaw, "pitch": 0.0})
-            self.bot.call(
-                "control",
-                {
-                    "forward": True,
-                    "sprint": not short_step,
-                    "jump": needs_jump or bool(st0.get("in_water")),
-                    "ms": pulse_ms,
-                    "stop_on": ["death"],
-                },
-            )
-        except (ApiError, httpx.HTTPError) as err:
-            if isinstance(err, httpx.HTTPError):
-                self._best_effort_stop()
-
         def retreat_result(st: dict[str, Any]) -> dict[str, Any]:
             pos = st.get("pos") or pos0
             moved = math.hypot(float(pos[0]) - float(pos0[0]), float(pos[2]) - float(pos0[2]))
@@ -1375,6 +1336,32 @@ class _LavaCoverFleeMixin:
                 } if unsafe else {}),
             }
 
+        def unconfirmed_retreat() -> dict[str, Any]:
+            self._best_effort_stop(timeout_s=0.2)
+            observed = self._safe_status(timeout_s=0.25)
+            if observed.get("pos") or respawned_since(st0, observed):
+                result = retreat_result(observed)
+                return {"reason": "retreat_control_unconfirmed", **result, "ok": False, "pos_after": observed.get("pos")}
+            return {
+                "ok": False, "mode": "flee", "reason": "retreat_control_unconfirmed", "moved_dist": None, "pos_after": None,
+            }
+
+        try:
+            self.bot.call("look", {"yaw": chosen_yaw, "pitch": 0.0})
+            self.bot.call(
+                "control",
+                {
+                    "forward": True,
+                    "sprint": not short_step,
+                    "jump": needs_jump or bool(st0.get("in_water")),
+                    "ms": pulse_ms,
+                    "stop_on": ["death"],
+                },
+            )
+        except httpx.HTTPError:
+            return unconfirmed_retreat()
+        except ApiError:
+            pass
         st_mid = self._safe_status({**st0, "ready": False})
         if wait_for_ground:
             st_mid = settle_airborne(st_mid, st0)
@@ -1424,9 +1411,10 @@ class _LavaCoverFleeMixin:
                     "stop_on": ["death"],
                 },
             )
-        except (ApiError, httpx.HTTPError) as err:
-            if isinstance(err, httpx.HTTPError):
-                self._best_effort_stop()
+        except httpx.HTTPError:
+            return unconfirmed_retreat()
+        except ApiError:
+            pass
         st_final = self._safe_status({**st_mid, "ready": False})
         if wait_for_ground:
             st_final = settle_airborne(st_final, st0)

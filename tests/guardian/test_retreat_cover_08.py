@@ -441,6 +441,76 @@ def test_guardian_damage_retreat_checks_terrain(dimension, health):
     assert mutations == []
 
 
+@pytest.mark.parametrize("endpoint, landing", [
+    ("look", "dry"), ("control", "dry"), ("move_to", "dry"), ("control", "water"),
+    ("control", "new_life"), ("control", "status_unavailable"),
+])
+def test_flee_stops_after_uncertain_motion_without_starting_a_new_leg(endpoint, landing):
+    from mc_agent.skills.combat_env import CombatEnv
+
+    start = [0.5, 64, 0.5]
+    status = {
+        "pos": start, "health": 5, "dimension": "overworld", "last_death": {"t": 1},
+        "ready": True, "alive": True, "on_ground": True,
+    }
+    calls = []
+    recovery_reads = []
+    stop_budgets = []
+    failed = False
+
+    class RetreatBot:
+        def status(self):
+            return dict(status)
+
+        def call(self, action, body=None, **kwargs):
+            nonlocal failed
+            if action == "get_block":
+                return {"name": "stone" if body["pos"][1] < 64 else "air"}
+            if action == "status":
+                recovery_reads.append(kwargs)
+                if failed and landing == "status_unavailable":
+                    raise httpx.ReadTimeout("could not read the landing")
+                return self.status()
+            calls.append((action, body))
+            if action == "stop" or (action == "control" and body == {"wait": False}):
+                stop_budgets.append(kwargs)
+                if action == "stop":
+                    raise httpx.ReadTimeout("stop acknowledgement lost")
+                return {"ok": True}
+            if action == "control":
+                status["pos"] = [-1.5, 64, 0.5]
+            if action == "move_to":
+                status["pos"] = [body["x"], body["y"], body["z"]]
+            if action == endpoint:
+                failed = True
+                if landing == "water":
+                    status.update(in_water=True, on_ground=False)
+                elif landing == "new_life":
+                    status.update(pos=[100.5, 64, 0.5], last_death={"t": 2})
+                raise httpx.ReadTimeout("movement acknowledgement lost")
+            return {"ok": True}
+
+    result = CombatEnv(RetreatBot()).flee([2.5, 64, 0.5], allow_shaft_seal=False)
+
+    assert failed and result["ok"] is False
+    assert calls[-2:] == [("stop", {}), ("control", {"wait": False})]
+    assert [action for action, _ in calls[:-2]] == {
+        "look": ["look"], "control": ["look", "control"], "move_to": ["look", "control", "move_to"],
+    }[endpoint]
+    if landing == "water":
+        assert result["reason"] == "unsafe_landing" and result["in_water"] is True
+    elif landing == "new_life":
+        assert result["respawned"] and result["moved_dist"] == 0.0
+    else:
+        assert result["reason"] == "retreat_control_unconfirmed"
+    if landing == "status_unavailable":
+        assert result["pos_after"] is None and result["moved_dist"] is None
+    else:
+        assert result["pos_after"] == status["pos"]
+    assert len(recovery_reads) == 1 and len(stop_budgets) == 2
+    assert all(args["timeout_s"] <= 0.25 and args["allow_reauth"] is False for args in recovery_reads + stop_budgets)
+
+
 @pytest.mark.parametrize("episode_timeout", [False, True])
 def test_bug072_flee_bounds_nested_shaft_moves_and_stops_on_timeout(monkeypatch, episode_timeout):
     from mc_agent.harness.control import RunTimedOut
