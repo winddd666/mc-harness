@@ -121,7 +121,7 @@ def test_unshielded_creeper_retreat_waits_for_a_later_landing(monkeypatch, landi
     assert moves == (["control"] if landing == "dry" else [])
 
 
-def test_missing_offhand_pickaxe_for_bunker_still_allows_boundary_retreat():
+def test_failed_pickaxe_equip_for_bunker_still_allows_boundary_retreat():
     pos = [5199.5, 84, 7615.5]
     shooter = {"id": 42, "name": "skeleton", "dist": 8.0, "pos": [5207.5, 84, 7615.5]}
     moves = []
@@ -153,8 +153,8 @@ def test_missing_offhand_pickaxe_for_bunker_still_allows_boundary_retreat():
                 return {"blocks": []}
             if action == "get_block":
                 return {"name": "stone" if body["pos"][1] < 84 else "air"}
-            if action == "equip" and body["item"] == "iron_pickaxe":
-                raise ApiError("missing_item", "no iron_pickaxe in inventory")
+            if action == "equip" and body["item"].endswith("_pickaxe"):
+                raise ApiError("missing_item", f"no {body['item']} in inventory")
             if action == "control" and body.get("forward"):
                 assert body["jump"] is False
                 pos[0] -= 2.3
