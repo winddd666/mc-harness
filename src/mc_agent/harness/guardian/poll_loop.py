@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from mc_agent.harness.guardian._base import (
-    contextmanager,
     ContextVar,
     copy,
     deepcopy,
@@ -178,6 +177,8 @@ class _PollLoopMixin:
         disconnected = self.previous_ready is True and not ready
         self.previous_ready = ready
         self.previous_health = float(health) if isinstance(health, (int, float)) else None
+        if not disconnected and (snow_recovery := self._recover_freezing_contact(status, fresh)) is not None:
+            return snow_recovery
         other_hurts = [e for e in hurts if str(e.get("source") or "").strip().lower() != "hot_floor"]
         in_wall_hurt = any(str(h.get("source") or "") in IN_WALL_HURT_SOURCES for h in hurts)
         in_water = bool(status.get("in_water"))

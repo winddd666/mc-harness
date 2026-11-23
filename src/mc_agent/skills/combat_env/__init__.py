@@ -124,6 +124,73 @@ class CombatEnv(
         )
 
 
+    def powder_snow_contacts(self, status: dict[str, Any], *, deadline: float) -> set[tuple[int, int, int]]:
+        x, y, z = map(float, status["pos"][:3])
+        height = 1.5 if status.get("sneaking") else 1.8
+        return {
+            (bx, by, bz)
+            for bx, bz in _hitbox_columns(x, z)
+            for by in range(math.floor(y), math.ceil(y + height))
+            if self._get_block_name(bx, by, bz, strict=True, deadline=deadline) == "powder_snow"
+        }
+
+    def escape_powder_snow(
+        self, before: dict[str, Any], contact: set[tuple[int, int, int]], *, deadline: float,
+        has_close_threat: Callable[[dict[str, Any]], bool],
+    ) -> dict[str, Any]:
+        origin = before["pos"]
+        ox, oy, oz = origin[:3]
+        probe_until = deadline - 1.6
+        for dx, dz in CARDINAL_VECTORS.values():
+            x, z = math.floor(ox) + dx + 0.5, math.floor(oz) + dz + 0.5
+            yaw, _ = aim_yaw_pitch(origin, [x, oy, z])
+            try:
+                route = self.probe_retreat(
+                    origin, yaw, math.hypot(x - ox, z - oz), deadline=probe_until,
+                    short_climb=True, powder_snow_contact=contact,
+                )
+            except _TerrainProbeExpired:
+                return {"ok": False, "reason": "snow_exit_terrain_unconfirmed"}
+            if route is None:
+                continue
+            current = self._safe_status(timeout_s=0.2)
+            if not self._on_same_footing(before, current) or current.get("submerged") or has_close_threat(current):
+                return {"ok": False, "reason": "position_or_hazard_changed", "status_after": current}
+            if time.monotonic() >= deadline - 1.4:
+                return {"ok": False, "reason": "snow_exit_budget"}
+            y, _ = route
+            transport_uncertain = False
+            try:
+                self.bot.call(
+                    "move_to", {"x": x, "y": y, "z": z, "range": 0.15, "timeout": 900, "stop_on": ["death"]},
+                    timeout_s=1.0, allow_reauth=False,
+                )
+            except httpx.HTTPError:
+                transport_uncertain = True
+            except ApiError:
+                pass
+            landed = self._safe_status(timeout_s=0.2)
+            if transport_uncertain and landed.get("busy") and landed.get("ready") is True and landed.get("alive") is True and all(
+                landed.get(key) == before.get(key) for key in ("last_death", "dimension")
+            ):
+                self._best_effort_stop(stop_control=False, timeout_s=0.1)
+                landed = self._safe_status(timeout_s=0.1)
+            self.invalidate_block_cache()
+            try:
+                safe = (
+                    self._on_same_footing({**before, "pos": [x, y, z]}, landed)
+                    and not landed.get("submerged") and self.has_safe_footing(landed["pos"], deadline=deadline)
+                    and not self.powder_snow_contacts(landed, deadline=deadline)
+                )
+            except _TerrainProbeExpired:
+                safe = False
+            return {
+                "ok": bool(safe), "reason": "stepped_off" if safe else "snow_exit_unconfirmed",
+                "attempted": True, "status_after": landed, "pos_after": landed.get("pos"),
+            }
+        return {"ok": False, "reason": "no_safe_snow_exit"}
+
+
     def _cornered_zombie_weapon(self, status: dict[str, Any], target_id: int) -> str | None:
         held = status.get("held")
         distance = status["nearest_hostile"].get("dist")

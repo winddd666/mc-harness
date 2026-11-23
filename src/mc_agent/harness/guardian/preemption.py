@@ -3,15 +3,9 @@
 from __future__ import annotations
 
 from mc_agent.harness.guardian._base import (
-    contextmanager,
-    ContextVar,
-    copy,
     deepcopy,
-    dataclass,
-    replace,
     json,
     math,
-    threading,
     time,
     Any,
     Callable,
@@ -1232,6 +1226,12 @@ class _PreemptionMixin:
 
         if not status.get("ready", True) or status.get("alive") is False or status.get("busy"):
             return None
+        if (snow_recovery := self._recover_freezing_contact(status, fresh)) is not None:
+            if "death_or_connection_changed" in snow_recovery["reasons"]:
+                return "冻伤撤离期间生命状态已变化，请查询当前状态。"
+            if snow_recovery["actions"][0]["ok"]:
+                return "已确认离开粉雪接触格，请按当前位置重新规划。"
+            return "冻伤撤离落点尚未确认，请查询当前位置。"
         self.combat_env.remember_dry_bank(status)
 
         now_b = time.monotonic()

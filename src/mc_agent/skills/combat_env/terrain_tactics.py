@@ -6,21 +6,10 @@ from mc_agent.skills.combat_env._base import (
     math,
     time,
     Any,
-    Callable,
     Collection,
-    Literal,
-    Protocol,
     Sequence,
-    TypedDict,
     httpx,
     ApiError,
-    SAFE_FOOD_PRIORITY,
-    auto_equip_survival_gear,
-    water_oxygen_below,
-    AIR_LIKE_BLOCKS,
-    BREATHABLE_AIR_BLOCKS,
-    WATER_BLOCKS,
-    PASSABLE_TRANSPARENT_BLOCKS,
     HAZARD_BLOCK_TYPES,
     SURFACE_SHORE_PRIORITY_BLOCKS,
     SHORE_LAND_BLOCKS,
@@ -424,6 +413,7 @@ class _TerrainTacticsMixin:
     def probe_retreat(
         self, origin: Sequence[float], yaw: float, dist: float, *, cross_magma: bool = False,
         deadline: float | None = None, allow_step_down: bool = False, short_climb: bool = False,
+        powder_snow_contact: Collection[tuple[int, int, int]] = (),
     ) -> tuple[int, bool] | None:
         """Check support and clearance under the entire hitbox along a short retreat."""
         ox, oy, oz = map(float, origin[:3])
@@ -436,13 +426,20 @@ class _TerrainTacticsMixin:
             tuple(name for name in HAZARD_BLOCK_TYPES if name != "magma_block") if cross_magma else HAZARD_BLOCK_TYPES
         )
         probe_kwargs = {"deadline": deadline} if deadline is not None else {}
+
+        def body_block(x: int, y: int, z: int, *, crossing: bool) -> str:
+            name = self._get_block_name(x, y, z, strict=True, **probe_kwargs)
+            if crossing and name == "powder_snow" and (x, y, z) in powder_snow_contact:
+                return "air"
+            return name
+
         for step in range(1, samples + 1):
             travel = dist * step / samples
             nx, nz = ox + ux * travel, oz + uz * travel
             if not self._point_allowed(nx, nz, action="flee"):
                 return None
             bx, bz = math.floor(nx), math.floor(nz)
-            foot = self._get_block_name(bx, walk_y, bz, strict=True, **probe_kwargs)
+            foot = body_block(bx, walk_y, bz, crossing=step < samples)
             if not foot or foot in HAZARD_BLOCK_TYPES:
                 return None
             if _is_solid_ground(foot):
@@ -456,9 +453,9 @@ class _TerrainTacticsMixin:
                 return None
             floor_hazards = crossing_hazards if step < samples else HAZARD_BLOCK_TYPES
             for hx, hz in _hitbox_columns(nx, nz):
-                foot, head, floor = (
-                    self._get_block_name(hx, walk_y + dy, hz, strict=True, **probe_kwargs) for dy in (0, 1, -1)
-                )
+                foot = body_block(hx, walk_y, hz, crossing=step < samples)
+                head = body_block(hx, walk_y + 1, hz, crossing=step < samples)
+                floor = self._get_block_name(hx, walk_y - 1, hz, strict=True, **probe_kwargs)
                 # Feet can remain on a trailing upper block until the hitbox clears its edge.
                 if (
                     allow_step_down and walk_y == start_y - 1 and step < samples
