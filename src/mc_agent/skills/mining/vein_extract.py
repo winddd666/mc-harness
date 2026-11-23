@@ -332,7 +332,7 @@ class _VeinExtractMixin:
                 seal_total += len(self._seal_breach(adj_fl_s, cache))
             if not fl_ok and not self._place_bridge_block(floor_cell, cache):
                 break
-            if not self._move_exact((nx, ny, nz), timeout_ms=2800):
+            if not self._move_exact((nx, ny, nz), timeout_ms=2800, verify_runout=True):
                 break
             cur = (nx, ny, nz)
             pocket_wps.append(cur)
