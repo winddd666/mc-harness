@@ -66,9 +66,7 @@ from mc_agent.skills.combat_env._base import (
     _CombatFortificationInterrupted,
 )
 
-
 SUBCORTICAL_COMBAT_BUDGET_S = 7.5
-
 
 class SubcorticalInstinctController:
     """Built-in 0-LLM aggressive instinct controller prior to teammate's full `combat.py` plug-in.
@@ -921,6 +919,8 @@ class SubcorticalInstinctController:
                     retreat_reason = "blast_clearance_unconfirmed"
                 actions.append({
                     "action": "retreat_from_creeper", "ok": retreat_ok and can_continue and clearance_confirmed,
+                    "creeper_target_id": mob_id,
+                    "nearby_creeper_id_after": (close_creeper or {}).get("id"),
                     "moved": flee_res.get("moved_dist"),
                     **({"reason": retreat_reason} if retreat_reason else {}),
                     **({"creeper_distance": close_dist} if close_dist is not None else {}),

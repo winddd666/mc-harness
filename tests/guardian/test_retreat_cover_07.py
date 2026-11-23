@@ -186,7 +186,7 @@ def test_w21_hy10_creeper_stall_can_place_supported_cover_in_place(scene):
 
 
 @pytest.mark.parametrize("after_first", [
-    "close", "pursued", "scan_unavailable", "first_scan_unavailable", "first_scan_empty", "clear", "respawned",
+    "close", "different_creeper", "pursued", "scan_unavailable", "first_scan_unavailable", "first_scan_empty", "clear", "respawned",
 ])
 def test_guardian_rechecks_a_creeper_after_a_short_unshielded_retreat(after_first):
     pos = [0.5, 64.0, 0.5]
@@ -198,10 +198,13 @@ def test_guardian_rechecks_a_creeper_after_a_short_unshielded_retreat(after_firs
     class CreekBot:
         def call(self, action, body=None, **kwargs):
             nonlocal yaw, last_death
-            creeper = {"id": 66, "name": "creeper", "pos": list(creeper_pos), "dist": math.dist(pos, creeper_pos)}
+            creeper_id = 68 if pulses and after_first == "different_creeper" else 66
+            creeper = {"id": creeper_id, "name": "creeper", "pos": list(creeper_pos), "dist": math.dist(pos, creeper_pos)}
             if action == "status":
                 nearest = creeper
-                if pulses and after_first in {"first_scan_unavailable", "first_scan_empty"}:
+                if after_first == "different_creeper":
+                    nearest = {"id": 67, "name": "zombie", "dist": 3.5, "pos": [0.5, 64.0, 4.0]}
+                elif pulses and after_first in {"first_scan_unavailable", "first_scan_empty"}:
                     nearest = {"id": 67, "name": "zombie", "dist": 4.0}
                 return {
                     "pos": list(pos), "health": 20, "food": 20, "on_ground": True, "yaw": yaw,
@@ -232,7 +235,7 @@ def test_guardian_rechecks_a_creeper_after_a_short_unshielded_retreat(after_firs
                 pos[0] -= math.sin(yaw) * 2.3
                 pos[2] -= math.cos(yaw) * 2.3
                 pulses.append(list(pos))
-                if len(pulses) == 1 and after_first in {"close", "pursued", "scan_unavailable"}:
+                if len(pulses) == 1 and after_first in {"close", "different_creeper", "pursued", "scan_unavailable"}:
                     creeper_pos[:] = [5.1, 64.0, -1.8]
                 elif len(pulses) == 2 and after_first == "pursued":
                     creeper_pos[:] = [pos[0] + 4.5, pos[1], pos[2]]
@@ -248,13 +251,17 @@ def test_guardian_rechecks_a_creeper_after_a_short_unshielded_retreat(after_firs
     reaction, = incident["actions"]
     actions = reaction["result"]["actions"]
     assert actions[0]["action"] == "retreat_from_creeper"
+    assert actions[0]["creeper_target_id"] == 66
     assert actions[0]["ok"] is (after_first in {"clear", "first_scan_empty"})
     if after_first == "first_scan_unavailable":
         assert actions[0]["reason"] == "blast_clearance_unconfirmed"
     assert pulses[0] == pytest.approx([0.5, 64.0, -1.8])
-    if after_first in {"close", "pursued", "scan_unavailable"}:
+    if after_first in {"close", "different_creeper", "pursued", "scan_unavailable"}:
         assert actions[0]["creeper_distance"] == pytest.approx(4.6)
-        assert actions[1]["action"] == "creeper_followup_retreat" and actions[1]["ok"] is (after_first == "close")
+        assert actions[0]["nearby_creeper_id_after"] == (68 if after_first == "different_creeper" else 66)
+        assert actions[1]["action"] == "creeper_followup_retreat" and actions[1]["ok"] is (after_first in {"close", "different_creeper"})
+        if after_first == "different_creeper":
+            assert incident["reasons"] == ["pre_hurt_melee"]
         if after_first == "pursued":
             assert actions[1]["reason"] == "creeper_still_close" and actions[1]["creeper_distance"] == pytest.approx(4.5)
         elif after_first == "scan_unavailable":
@@ -527,7 +534,10 @@ def test_creeper_retreat_does_not_report_success_if_the_final_sample_is_dead(mon
     )
 
     action, = outcome["actions"]
-    assert action == {"action": "retreat_from_creeper", "ok": False, "moved": 4.0, "respawned": True}
+    assert action == {
+        "action": "retreat_from_creeper", "ok": False, "moved": 4.0, "respawned": True,
+        "creeper_target_id": 66, "nearby_creeper_id_after": None,
+    }
     assert outcome["requires_replan"] and outcome["status_after"]["alive"] is False
 
 
