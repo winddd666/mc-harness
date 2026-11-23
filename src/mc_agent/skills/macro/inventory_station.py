@@ -114,7 +114,10 @@ from mc_agent.skills.macro._base import (
 )
 
 
-class _InventoryStationMixin:
+from .workbench import _POCKET_TERRAIN, _WorkbenchMixin
+
+
+class _InventoryStationMixin(_WorkbenchMixin):
     def _ensure_free_slots(
         self,
         min_free: int = 3,
@@ -254,64 +257,6 @@ class _InventoryStationMixin:
         item = _clean_block(item)
         if item in {"chest", "barrel", "trapped_chest"}:
             self._placed_storage[(normalize_dimension(dim), tuple(int(v) for v in pos[:3]))] = item
-
-
-    def _corridor_side_recess(self, origin: list[float]) -> tuple[list[int] | None, bool]:
-        """Locate an enclosed recess beside a through corridor, or identify a closed narrow lane."""
-        x, y, z = (math.floor(v) for v in origin[:3])
-        if not 0 <= origin[1] - y < 0.1:
-            return None, False
-        air = {"air", "cave_air", "void_air"}
-        solid = {"stone", "deepslate", "dirt", "cobblestone", "cobbled_deepslate", "andesite", "granite", "tuff", "netherrack"}
-        cache: dict[tuple[int, int, int], str] = {}
-
-        def block(dx: int, dy: int, dz: int) -> str:
-            return _cached_block_name(self.bot, x + dx, y + dy, z + dz, cache)
-
-        for dx, dz in ((1, 0), (0, 1)):
-            if not all(block(k * dx, dy, k * dz) in air for k in (-1, 1) for dy in (0, 1)):
-                continue
-            if not all(block(k * dx, -1, k * dz) in solid for k in (-1, 1)):
-                continue
-            closed_flanks = 0
-            for k in (1, -1):
-                sx, sz = k * dz, k * dx
-                flank = [block(sx, dy, sz) for dy in (0, 1)]
-                # Either level of solid wall prevents a same-level walkable exit.
-                if any(name in solid for name in flank):
-                    closed_flanks += 1
-                    continue
-                if any(name not in air for name in flank):
-                    continue
-                if block(sx, -1, sz) not in solid or block(2 * sx, 0, 2 * sz) not in solid:
-                    continue
-                if not all(block(sx + bend * dx, 0, sz + bend * dz) in solid for bend in (-1, 1)):
-                    continue
-                closed_flanks += 1
-                if self.geofence and self.geofence.check_point(x + sx, z + sz, action="mc_place"):
-                    continue
-                return [x + sx, y, z + sz], True
-            if closed_flanks == 2:
-                return None, True
-        return None, False
-
-
-    def _underground_utility_site(self, status: dict[str, Any]) -> tuple[list[int] | None, bool]:
-        pos = status.get("pos")
-        if (
-            not pos or pos[1] >= 55 or status.get("on_ground") is not True
-            or status.get("in_water") or status.get("in_lava")
-        ):
-            return None, False
-        return self._corridor_side_recess(pos)
-
-
-    @staticmethod
-    def _no_safe_utility_position() -> dict[str, Any]:
-        return {
-            "ok": False, "error": "no_safe_utility_position", "requires_replan": True,
-            "message": "矿道两侧没有可用侧格。请到带侧龛的拓宽处放置，保持回程通道畅通。",
-        }
 
 
     def _storage_blocks_passage(
@@ -1152,7 +1097,7 @@ class _InventoryStationMixin:
     ) -> dict[str, Any] | None:
         """Carve a 1-block wall pocket over a solid floor and place a utility block there."""
         air_set = {"air", "cave_air", "void_air"}
-        terrain = {*STAIR_FILLER_BLOCKS, "grass_block", "coarse_dirt", "podzol", "sandstone", "red_sandstone", "calcite"}
+        terrain = _POCKET_TERRAIN
         jobs = self.world_memory.get_conversion_jobs(dim=dimension) if self.world_memory is not None else []
         pending_cells = {tuple(job["pos"]) for job in jobs if job["remaining"] > 0}
 
@@ -1433,6 +1378,20 @@ class _InventoryStationMixin:
                     return {"ok": True, "reused": True, "pos": pos}
 
         inv_raw, counts = _inventory_snapshot_and_counts(self.bot)
+        site = None
+        if (target_item == "furnace" and temporary_tables is not None and dim == "overworld" and py < 55
+                and (counts.get("crafting_table", 0) > 0 or _plank_equivalent(counts) >= 4 + reserved_planks)):
+            stance = self._workbench_stance(st)
+            placements = self._workbench_placements()
+            previous = placements.get(stance)
+            if previous is not None:
+                table_count = counts.get("crafting_table", 0)
+                if previous.after is None or not previous.after < previous.before <= table_count:
+                    return previous.retry_required()
+                del placements[stance]
+            site = self._local_workbench_site(st)
+            if site is None:
+                return self._no_safe_utility_position()
         if counts.get("crafting_table", 0) < 1:
             required_planks = 4 + reserved_planks
             recipe_item = target_item or "crafting_table"
@@ -1588,6 +1547,8 @@ class _InventoryStationMixin:
         # Leave time to clear a newly placed underground table after crafting.
         if temporary_tables is not None:
             self._reserve_crafting_table_cleanup(py)
+        if site is not None:
+            return self._place_local_workbench(stance, site, temporary_tables)
         side, narrow_lane = self._underground_utility_site(st)
         if dim == "the_nether":
             return self._place_nether_workbench(st, side, narrow_lane, temporary_tables)

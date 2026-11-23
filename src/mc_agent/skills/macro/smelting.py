@@ -969,7 +969,7 @@ class _SmeltingMixin:
             if counts.get("furnace", 0) < 1:
                 cg = self.craft_gear("furnace", 1)
                 if not cg.get("ok"):
-                    return cg
+                    return {**cg, "smelt_stage": "prepare_furnace"}
             side, narrow_lane = self._underground_utility_site(furnace_status)
             if narrow_lane and side is None:
                 return self._no_safe_utility_position()

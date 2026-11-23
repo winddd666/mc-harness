@@ -1,0 +1,201 @@
+"""Safe placement of utility blocks beside an underground standing cell."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from ..combat_env import CombatEnv, HAZARD_BLOCK_TYPES, _hitbox_columns, _is_solid_ground
+from ._base import (
+    ApiError,
+    PICKAXE_TIERS,
+    STAIR_FILLER_BLOCKS,
+    _cached_block_name,
+    _inventory_counts,
+    _SkillBudgetSession,
+    _SkillDeadline,
+    normalize_dimension,
+)
+
+
+_AIR = {"air", "cave_air", "void_air"}
+_POCKET_TERRAIN = {
+    *STAIR_FILLER_BLOCKS, "grass_block", "coarse_dirt", "podzol", "sandstone", "red_sandstone", "calcite",
+}
+
+
+@dataclass
+class _WorkbenchPlacement:
+    pos: tuple[int, int, int]
+    before: int
+    reported_pos: list[int] | None = None
+    observed_block: str | None = None
+    after: int | None = None
+    placement_error: str | None = None
+
+    def retry_required(self) -> dict[str, Any]:
+        return {
+            "ok": False, "error": "workbench_placement_unconfirmed", "requires_replan": True,
+            "pos": list(self.pos), "reported_pos": self.reported_pos, "observed_block": self.observed_block,
+            "table_count_before": self.before, "table_count_after": self.after,
+            "placement_error": self.placement_error,
+            "message": "无法确认临时工作台放置或回收。请先核对台位和背包，或换到干燥、有支撑的站位再试。",
+        }
+
+
+class _WorkbenchMixin:
+    def _corridor_side_recess(self, origin: list[float]) -> tuple[list[int] | None, bool]:
+        """Locate an enclosed recess beside a through corridor, or identify a closed narrow lane."""
+        x, y, z = (math.floor(v) for v in origin[:3])
+        if not 0 <= origin[1] - y < 0.1:
+            return None, False
+        air = {"air", "cave_air", "void_air"}
+        solid = {"stone", "deepslate", "dirt", "cobblestone", "cobbled_deepslate", "andesite", "granite", "tuff", "netherrack"}
+        cache: dict[tuple[int, int, int], str] = {}
+
+        def block(dx: int, dy: int, dz: int) -> str:
+            return _cached_block_name(self.bot, x + dx, y + dy, z + dz, cache)
+
+        for dx, dz in ((1, 0), (0, 1)):
+            if not all(block(k * dx, dy, k * dz) in air for k in (-1, 1) for dy in (0, 1)):
+                continue
+            if not all(block(k * dx, -1, k * dz) in solid for k in (-1, 1)):
+                continue
+            closed_flanks = 0
+            for k in (1, -1):
+                sx, sz = k * dz, k * dx
+                flank = [block(sx, dy, sz) for dy in (0, 1)]
+                # Either level of solid wall prevents a same-level walkable exit.
+                if any(name in solid for name in flank):
+                    closed_flanks += 1
+                    continue
+                if any(name not in air for name in flank):
+                    continue
+                if block(sx, -1, sz) not in solid or block(2 * sx, 0, 2 * sz) not in solid:
+                    continue
+                if not all(block(sx + bend * dx, 0, sz + bend * dz) in solid for bend in (-1, 1)):
+                    continue
+                closed_flanks += 1
+                if self.geofence and self.geofence.check_point(x + sx, z + sz, action="mc_place"):
+                    continue
+                return [x + sx, y, z + sz], True
+            if closed_flanks == 2:
+                return None, True
+        return None, False
+
+
+    def _underground_utility_site(self, status: dict[str, Any]) -> tuple[list[int] | None, bool]:
+        pos = status.get("pos")
+        if (
+            not pos or pos[1] >= 55 or status.get("on_ground") is not True
+            or status.get("in_water") or status.get("in_lava")
+        ):
+            return None, False
+        return self._corridor_side_recess(pos)
+
+
+    @staticmethod
+    def _no_safe_utility_position() -> dict[str, Any]:
+        return {
+            "ok": False, "error": "no_safe_utility_position", "requires_replan": True,
+            "message": "矿道两侧没有可用侧格。请到带侧龛的拓宽处放置，保持回程通道畅通。",
+        }
+
+    @staticmethod
+    def _workbench_stance(status: dict[str, Any]) -> tuple[Any, ...] | None:
+        pos = status.get("pos")
+        if (not pos or status.get("on_ground") is not True or status.get("alive") is False
+                or status.get("in_water") or status.get("in_lava")):
+            return None
+        return (
+            normalize_dimension(status.get("dimension")), str(status.get("last_death")),
+            *map(math.floor, pos[:3]),
+        )
+
+    def _workbench_placements(self, *, create: bool = False) -> dict[tuple[Any, ...], _WorkbenchPlacement]:
+        # The action-budget wrapper and skill are copied for each smelt call.
+        owner = self.bot
+        while isinstance(owner, _SkillBudgetSession):
+            owner = owner.bot
+        pending = getattr(owner, "_local_workbench_placements", None)
+        if pending is None:
+            pending = {}
+            if create:
+                owner._local_workbench_placements = pending
+        return pending
+
+    def _local_workbench_site(self, status: dict[str, Any]) -> tuple[list[int], str] | None:
+        stance = self._workbench_stance(status)
+        if stance is None:
+            return None
+        dim, _, x, y, z = stance
+        origin = status["pos"]
+        side, narrow = self._underground_utility_site(status)
+        if narrow and side is None:
+            return None
+        targets = [side] if narrow else [[x + dx, y, z + dz] for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+        occupied = _hitbox_columns(origin[0], origin[2])
+        jobs = self.world_memory.get_conversion_jobs(dim=dim) if self.world_memory is not None else []
+        protected = {tuple(job["pos"]) for job in jobs if job["remaining"] > 0} | self.protected_positions
+        terrain = CombatEnv(self.bot)
+        carve = None
+        for target in targets:
+            tx, ty, tz = target
+            if (tx, tz) in occupied or tuple(target) in protected:
+                continue
+            if self.geofence and self.geofence.check_point(tx + 0.5, tz + 0.5, action="mc_place"):
+                continue
+            floor = _cached_block_name(self.bot, tx, ty - 1, tz)
+            if floor == "unknown" or floor in HAZARD_BLOCK_TYPES or not _is_solid_ground(floor):
+                continue
+            block = _cached_block_name(self.bot, *target)
+            if block not in _AIR and (narrow or block not in _POCKET_TERRAIN or floor not in _POCKET_TERRAIN):
+                continue
+            if not terrain.has_los(origin, (tx + 0.5, ty, tz + 0.5), dst_height=0.85)["clear"]:
+                continue
+            if block in _AIR:
+                return target, block
+            if carve is None:
+                carve = target, block
+        return carve
+
+    def _place_local_workbench(
+        self, stance: tuple[Any, ...], site: tuple[list[int], str], temporary_tables: list[list[int]],
+    ) -> dict[str, Any]:
+        pos, block = site
+        observed = _cached_block_name(self.bot, *pos)
+        if self._workbench_stance(self.bot.status()) != stance or observed not in _AIR | {block}:
+            return self._no_safe_utility_position()
+        if observed not in _AIR:
+            self._equip_if_present(tuple(PICKAXE_TIERS))
+            dug = self.bot.call("dig", {"pos": pos, "collect": True, "stop_on": ["death"]})
+            if dug.get("interrupted_by") or _cached_block_name(self.bot, *pos) not in _AIR:
+                return self._no_safe_utility_position()
+        records = self._workbench_placements(create=True)
+        attempt = records[stance] = _WorkbenchPlacement(tuple(pos), _inventory_counts(self.bot).get("crafting_table", 0))
+        placement = _SkillBudgetSession(self.bot, 15.0, single_attempt=True)
+        try:
+            response = placement.call("place", {"item": "crafting_table", "pos": pos})
+            attempt.reported_pos = response.get("pos")
+        except ApiError as err:
+            attempt.placement_error = err.code
+        except (_SkillDeadline, httpx.TransportError):
+            placement.stop_pending()
+            attempt.placement_error = "placement_timeout"
+            return attempt.retry_required()
+        attempt.observed_block = _cached_block_name(self.bot, *pos)
+        attempt.after = _inventory_counts(self.bot).get("crafting_table", 0)
+        if self._workbench_stance(self.bot.status()) != stance:
+            return attempt.retry_required()
+        if (
+            attempt.reported_pos in (None, pos) and attempt.observed_block == "crafting_table"
+            and attempt.before - attempt.after == 1
+        ):
+            self._remember_crafting_table_placement(pos, temporary_tables)
+            return {"ok": True, "reused": False, "pos": pos, "verified_temporary": True}
+        if attempt.reported_pos in (None, pos) and attempt.observed_block in _AIR and attempt.after == attempt.before:
+            del records[stance]
+        return attempt.retry_required()
