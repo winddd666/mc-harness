@@ -3610,7 +3610,7 @@ def _run_live(args: argparse.Namespace) -> int:
             else:
                 starting_site = select_dry_isolated_wild_site(
                     bot, bot_name, start_idx=args.site_index, day1=args.day1,
-                    stable_bare_floor=args.stage == "bare", diagonal_fallback=args.stage in ("nether", "cave_combat", *COMBAT_DRILL_STAGES),
+                    stable_bare_floor=args.stage == "bare", diagonal_fallback=True,
                 )
         except Exception as exc:
             msg = str(exc) or exc.__class__.__name__
