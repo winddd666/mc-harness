@@ -149,10 +149,11 @@ class _NavigationMixin:
                         "action": "reset",
                         "strategy": self.strategy,
                         "stop_reason": "reset_needs_surface",
+                        "next_action": "climb_out",
                         "message": (
                             f"你当前在 y={now_y}，比本局最高井口 (y={ref_y}) 低 20 格以上，不能就地重置。"
-                            "如果只是这条支巷挖干了，直接 action='explore' 会继续开支巷；"
-                            "如果要换井：" + self._surface_climb_hint()
+                            + self._surface_climb_hint()
+                            + "若要留在本层采矿，先确认能安全绕过受阻路段，移到另一处安全站位后再 explore。"
                         ),
                         "tree": self.snapshot(),
                     }

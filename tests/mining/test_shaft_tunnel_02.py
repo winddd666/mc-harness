@@ -330,6 +330,11 @@ def test_deep_idle_slice_keeps_the_shaft_and_tries_its_other_branch(monkeypatch,
         assert collar.anchor not in engine.exhausted_collars
         assert "同层" in first["message"]
 
+        reset = engine.run(action="reset")
+        assert reset["stop_reason"] == "reset_needs_surface"
+        assert reset["next_action"] == "climb_out"
+        assert engine.active_node_id == tip.node_id
+
         second = engine.run(**args)
 
     assert second["stop_reason"] == "quota_reached"
