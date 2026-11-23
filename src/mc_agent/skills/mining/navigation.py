@@ -1518,19 +1518,6 @@ class _NavigationMixin:
         return True
 
 
-    def _recover_failed_shaft_rejoin(
-        self, node: ShaftNode, pos: tuple[int, int, int], reason: str | None, *, min_hp_ref: list[float],
-    ) -> bool:
-        if (
-            reason != "cannot_reach_nearest_node"
-            or not self.target_y + SPINE_DESCEND_MIN_DELTA < pos[1] < node.anchor[1]
-            or not self._active_deep_branch_pending()
-        ):
-            return False
-        current = _floor_pos(self.bot.status()["pos"])
-        return current[1] <= pos[1] and self._resume_explore_at_depth(node, current, min_hp_ref=min_hp_ref)
-
-
     @staticmethod
     def _ahead_of_pending_descent(node: ShaftNode, pos: tuple[int, int, int]) -> bool:
         dx, dy, dz = (p - a for p, a in zip(pos, node.anchor))

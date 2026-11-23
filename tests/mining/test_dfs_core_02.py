@@ -115,6 +115,43 @@ def test_rejoin_respects_the_cooldown_after_a_route_dig_times_out(monkeypatch, o
     assert world.block_at(stalled) == obstruction
 
 
+@pytest.mark.parametrize("dry_side_route", [True, False])
+def test_explore_rejoins_another_spine_after_a_blocked_step_up(dry_side_route) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    start, blocked, alternate = (2, 10, 0), (3, 11, 0), (2, 10, 2)
+    world = _MockMineWorld(start_pos=(2.5, 10.0, 0.5), surface_y=64)
+    for x, y, z in (start, (2, 10, 1), alternate):
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    world.blocks[blocked] = "air"  # The head cell stays solid and blocks the step up.
+    if not dry_side_route:
+        world.blocks[(2, 9, 1)] = "water"
+    ore = (2, 10, 6)
+    world.blocks[ore] = "iron_ore"
+
+    with BotSession("tok", bot_username="RejoinFromOrePocket", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=(3, 61, -10), parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        engine.collar_ceiling_y = 61
+        for anchor, direction in ((alternate, "south"), (blocked, "east")):
+            engine._create_node(
+                kind="spine", anchor=anchor, parent_id=collar.node_id,
+                edge_from_parent=ShaftEdge("spine_forward", "east", [collar.anchor, anchor]),
+                branches=[BranchSpec("spine_forward", direction, 4)],
+            )
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=10, strategy="fishbone")
+
+    assert engine.collar_node_id == collar.node_id
+    if dry_side_route:
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == 1
+        assert all(y == 10 for _, y, _ in world.visited_blocks)
+    else:
+        assert result["stop_reason"] == "cannot_reach_nearest_node"
+        assert not world.dig_log and not world.visited_blocks
+
+
 def test_resuming_a_completed_descent_opens_branches_at_the_target_layer(monkeypatch) -> None:
     from mc_agent.skills.mining_dfs import BranchSpec
 

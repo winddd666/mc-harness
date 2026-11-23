@@ -534,6 +534,22 @@ class _RunnerMixin:
         }
 
 
+    def _recover_failed_shaft_rejoin(
+        self, node: ShaftNode, pos: tuple[int, int, int], reason: str | None, *, min_hp_ref: list[float],
+    ) -> bool:
+        if reason != "cannot_reach_nearest_node" or pos[1] >= node.anchor[1] or not self._active_deep_branch_pending():
+            return False
+        current = _floor_pos(self.bot.status()["pos"])
+        if current[1] > pos[1]:
+            return False
+        if pos[1] > self.target_y + SPINE_DESCEND_MIN_DELTA:
+            return self._resume_explore_at_depth(node, current, min_hp_ref=min_hp_ref)
+        # Ore collection can leave the bot on a dry ledge just below the working spine.
+        if node.kind == "spine" and node.anchor[1] - current[1] <= SCAN_BAND:
+            return self._resume_local_branch(node.node_id, min_hp_ref=min_hp_ref)
+        return False
+
+
     def _run(
         self,
         *,
