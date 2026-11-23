@@ -4,12 +4,39 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._base import ApiError, BLOCK_MIN_PICKAXE_TIER, PICKAXE_TIERS, _StairSession, _clean_block
+from ._base import (
+    ApiError,
+    BLOCK_MIN_PICKAXE_TIER,
+    PICKAXE_TIERS,
+    STAIR_FILLER_BLOCKS,
+    _StairSession,
+    _best_pickaxe_in_inv,
+    _clean_block,
+    _plank_equivalent,
+    _stick_craft_batches,
+)
 
 
 _ROCK = {"tuff", "calcite", "basalt", "blackstone", "netherrack", "end_stone", "sandstone", "red_sandstone"}
 _DIAMOND_ONLY = {"ancient_debris", "crying_obsidian"}
 _DIG_INTERRUPTS = {"hurt", "death", "dead", "died", "interrupted"}
+_STONE_PICKAXE_INPUTS = {"cobblestone", "cobbled_deepslate", "blackstone"}
+
+
+def _stair_filler(counts: dict[str, int], excluded: set[str] | frozenset[str] = frozenset()) -> str | None:
+    available = [name for name in STAIR_FILLER_BLOCKS if name not in excluded and counts.get(name, 0) > 0]
+    plank = next((name for name in sorted(counts) if name.endswith("_planks") and name not in excluded and counts[name] > 0), None)
+    if _best_pickaxe_in_inv(counts)[1] >= PICKAXE_TIERS["stone_pickaxe"]:
+        return available[0] if available else plank
+
+    non_recipe = next((name for name in available if name not in _STONE_PICKAXE_INPUTS), None)
+    if non_recipe:
+        return non_recipe
+    stone_inputs = sum(counts.get(name, 0) for name in _STONE_PICKAXE_INPUTS)
+    wood_reserve = (0 if counts.get("crafting_table", 0) else 4) + 2 * _stick_craft_batches(2, counts.get("stick", 0))
+    if plank and stone_inputs <= 3 and _plank_equivalent(counts) > wood_reserve:
+        return plank
+    return available[0] if available else plank
 
 
 class _StairDigStopped(Exception):

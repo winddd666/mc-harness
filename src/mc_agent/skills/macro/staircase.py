@@ -112,21 +112,7 @@ from mc_agent.skills.macro._base import (
     _SkillDeadline,
     _SkillBudgetSession,
 )
-from .stair_tools import _dig_ascent_cell, _StairDigStopped
-
-
-def _stair_filler(counts: dict[str, int], excluded: set[str] | frozenset[str] = frozenset()) -> str | None:
-    candidates = STAIR_FILLER_BLOCKS
-    if _best_pickaxe_in_inv(counts)[1] < PICKAXE_TIERS["stone_pickaxe"]:
-        stone_inputs = {"cobblestone", "cobbled_deepslate", "blackstone"}
-        candidates = tuple(sorted(candidates, key=lambda name: name in stone_inputs))
-    for name in candidates:
-        if name not in excluded and counts.get(name, 0) >= 1:
-            return name
-    for name, count in sorted(counts.items()):
-        if name not in excluded and count >= 1 and name.endswith("_planks"):
-            return name
-    return None
+from .stair_tools import _dig_ascent_cell, _stair_filler, _StairDigStopped
 
 
 class _StaircaseMixin:
