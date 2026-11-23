@@ -119,6 +119,18 @@ from mc_agent.skills.macro._base import (
 )
 
 
+def _pickup_displacement(before: dict[str, Any], after: dict[str, Any]) -> float:
+    if after.get("alive") is False or after.get("ready") is False or any(
+        before.get(key) != after.get(key) for key in ("dimension", "last_death")
+    ):
+        return 0.0
+    start, end = before.get("pos"), after.get("pos")
+    if not all(isinstance(pos, (list, tuple)) and len(pos) >= 3 for pos in (start, end)):
+        return 0.0
+    distance = math.dist(start[:3], end[:3])
+    return round(distance, 2) if math.isfinite(distance) and distance > 0.05 else 0.0
+
+
 class _GatherMixin:
     def _collect_nearby_items(
         self,
@@ -130,6 +142,7 @@ class _GatherMixin:
         target_items: set[str] | frozenset[str] | None = None,
         exclude_items: set[str] | frozenset[str] | None = None,
         verify_targets: bool | None = None,
+        initial_status: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Record bounded approach attempts and confirm targeted pickup with inventory reads."""
         if target_items and (verify_targets is True or (verify_targets is None and target_items & _HIGH_VALUE_DROPS)):
@@ -253,8 +266,18 @@ class _GatherMixin:
                         if err.code in ("interrupted", "dead", "disconnected"):
                             return {"attempts": attempts, "skipped": skipped, "error": row["closer_error"]}
             if row.get("pos"):
-                row["distance_after"] = round(math.dist(row["pos"][:3], pos[:3]), 2)
                 time.sleep(0.25)  # Allow server inventory packets to arrive before verification.
+            if initial_status is not None:
+                try:
+                    after = self.bot.call("status", method="GET", timeout_s=1.0, allow_reauth=False)
+                except (ApiError, httpx.HTTPError):
+                    initial_status = {}
+                else:
+                    row["moved_dist"] = _pickup_displacement(initial_status, after)
+                    row["pos"] = after.get("pos")
+                    initial_status = after
+            if row.get("pos"):
+                row["distance_after"] = round(math.dist(row["pos"][:3], pos[:3]), 2)
         return {"attempts": attempts, "skipped": skipped}
 
 
@@ -371,7 +394,9 @@ class _GatherMixin:
                     result["pos_after"] = row["pos"]
                     visible = None
                 else:
+                    before_move = status
                     status = session.status()
+                    row["moved_dist"] = _pickup_displacement(before_move, status)
                     entities = scan()
                     visible = entities.get(entity_id)
                     row["pos"] = status.get("pos")
@@ -450,6 +475,7 @@ class _GatherMixin:
             fallback_coord=True,
             target_items=wanted,
             verify_targets=wanted is not None,
+            initial_status=st,
         )
         inv_after = _inventory_counts(self.bot)
         gained = _positive_inv_delta(inv_before, inv_after)
@@ -462,7 +488,7 @@ class _GatherMixin:
             "attempted_pickups": len(attempts),
             "attempts": attempts,
             "skipped": approaches["skipped"],
-            "moved_to": [row for row in attempts if row.get("pos")],
+            "moved_to": [row for row in attempts if row.get("moved_dist", 0) > 0],
             "gained": gained,
             "inventory": inv_after,
             "pos_after": state_after.get("pos"),
