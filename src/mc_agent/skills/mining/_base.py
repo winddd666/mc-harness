@@ -338,7 +338,7 @@ class _BudgetSession:
 
     _RETRYABLE_PROBES = frozenset({"status", "inventory", "get_block", "get_entities", "find_blocks"})
 
-    def __init__(self, bot: Any, deadline: float, *, dig_timeout_s: float = 8.0) -> None:
+    def __init__(self, bot: Any, deadline: float, *, dig_timeout_s: float = 8.0, normalize_stance: bool = False) -> None:
         self.deadline = deadline
         self.dig_timeout_s = float(dig_timeout_s)
         self.pickup_budget_remaining = 6.0
@@ -346,6 +346,7 @@ class _BudgetSession:
         self.confirmed_ascent_levels: set[int] = set()
         self.first_pos: list[float] | None = None
         self.last_status: dict[str, Any] = {}
+        self.normalize_stance = normalize_stance
         self._observed_dimension: str | None = None
         self._observed_death_time: Any = None
         self.first_inventory: dict[str, Any] | None = None
@@ -375,7 +376,33 @@ class _BudgetSession:
             stopped.get("stopped") is True and "action" in stopped and stopped["action"] is None
         )
 
-    def _observe_status(self, status: dict[str, Any]) -> None:
+    def _align_soul_sand(self, status: dict[str, Any]) -> dict[str, Any]:
+        pos = status.get("pos")
+        if (not pos or self._observed_dimension != "the_nether" or status.get("on_ground") is not True
+                or status.get("in_water") or status.get("in_lava") or status.get("alive") is False):
+            return status
+        x, y, z = _floor_pos(pos)
+        # Soul sand's collision top is 7/8 of a block; status can round it to .9.
+        if not 0.83 <= float(pos[1]) - y <= 0.93:
+            return status
+        try:
+            support = self.call("get_block", {"pos": [x, y, z]})
+        except ApiError:
+            return status
+        if (support.get("name") or support.get("block")) in {"soul_sand", "minecraft:soul_sand"}:
+            # Geometry uses the cell above the support; receipts use the measured position.
+            return dict(status, raw_pos=pos, pos=[pos[0], float(y + 1), pos[2]])
+        return status
+
+    def align_starting_stance(self, status: dict[str, Any]) -> dict[str, Any]:
+        self.normalize_stance = True
+        aligned = self._align_soul_sand(status)
+        if aligned is not status and self.positions:
+            self.positions[-1] = _floor_pos(aligned["pos"])
+        self.last_status = aligned
+        return aligned
+
+    def _observe_status(self, status: dict[str, Any]) -> dict[str, Any]:
         had_status = bool(self.last_status)
         self.last_status = status
         raw_dimension = status.get("dimension")
@@ -395,10 +422,14 @@ class _BudgetSession:
         pos = status.get("pos")
         if self.first_pos is None and pos:
             self.first_pos = list(pos)
+        if self.normalize_stance:
+            status = self.last_status = self._align_soul_sand(status)
+            pos = status.get("pos")
         if pos and status.get("on_ground", True):
             cell = _floor_pos(pos)
             if not self.positions or cell != self.positions[-1]:
                 self.positions.append(cell)
+        return status
 
     def call(self, path: str, body: dict[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
         endpoint = path.lstrip("/")
@@ -473,7 +504,7 @@ class _BudgetSession:
                 self.first_inventory = result
             self.last_inventory = result
         if endpoint == "status":
-            self._observe_status(result)
+            result = self._observe_status(result)
         return result
 
 

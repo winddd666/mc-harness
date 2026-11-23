@@ -384,7 +384,7 @@ class _ClimbDropsMixin:
         if status.get("on_ground") is not True or not self._climb_target_reached(status, climb["start_y"]):
             return False
         end = _floor_pos(status["pos"])
-        if end == _floor_pos(scoped.first_pos):
+        if scoped.positions and end == scoped.positions[0]:
             return False
         for start_index, route in scoped.climb_routes:
             if end in route and set(route[:route.index(end)]).intersection(scoped.positions[start_index:-1]):
@@ -407,10 +407,10 @@ class _ClimbDropsMixin:
         climb = result["climb"]
         end_y = _floor_pos(after)[1]
         if end_y == climb["end_y"] and (
-            end_y > _floor_pos(before)[1] or climb.get("recorded_route_progress") or self._climb_fence_progress(climb)
+            end_y > climb["start_y"] or climb.get("recorded_route_progress") or self._climb_fence_progress(climb)
         ):
             # The harness must retain partial progress without allowing the next queued action.
-            result.update(ok=True, pos_before=before, pos_after=after)
+            result.update(ok=True, pos_before=before, pos_after=status.get("raw_pos", after))
 
 
     def _climb_out(self, *, deadline: float, max_attempts: int = 40) -> dict[str, Any]:

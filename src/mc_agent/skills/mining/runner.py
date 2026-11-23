@@ -132,7 +132,8 @@ class _RunnerMixin:
         recrafted_before = self.recrafted_picks
         _norm_tgt = str(target or "").strip().lower().removeprefix("minecraft:")
         _dig_cap = 16.0 if _norm_tgt in {"obsidian", "crying_obsidian"} else 8.0
-        scoped = _BudgetSession(original_bot, deadline - min(0.5, budget / 10), dig_timeout_s=_dig_cap)
+        scoped = _BudgetSession(original_bot, deadline - min(0.5, budget / 10),
+                                dig_timeout_s=_dig_cap, normalize_stance=act != "explore")
         self._deadline = scoped.deadline
         self._budget_session = scoped
         self.bot = scoped.session
@@ -145,7 +146,7 @@ class _RunnerMixin:
             if is_climb:
                 result["budget_effective_s"] = budget
                 if result.get("stop_reason") == "surface_reached":
-                    result.update(pos_before=scoped.first_pos, pos_after=scoped.last_status.get("pos"))
+                    result.update(pos_before=scoped.first_pos, pos_after=scoped.last_status.get("raw_pos", scoped.last_status.get("pos")))
             self._confirm_climb_slice_progress(result, scoped)
             if act == "explore":
                 requested = max(1, min(64, int(goal_count)))
@@ -177,7 +178,7 @@ class _RunnerMixin:
                 "strategy": self.strategy,
                 "stop_reason": "life_changed",
                 "pos_before": scoped.first_pos,
-                "pos_after": scoped.last_status.get("pos"),
+                "pos_after": scoped.last_status.get("raw_pos", scoped.last_status.get("pos")),
                 "message": "本轮因生命状态或维度变化结束。请先确认当前位置和背包，再决定如何继续。",
                 "tree": self.snapshot(),
             }
@@ -194,7 +195,7 @@ class _RunnerMixin:
                 act == "explore" and stalled_dig and moved
                 and scoped.positions[0][1] == scoped.positions[-1][1]
                 and scoped.first_pos is not None and last_pos is not None
-                and math.dist(scoped.first_pos, last_pos) < 1.0
+                and math.dist(scoped.first_pos, scoped.last_status.get("raw_pos", last_pos)) < 1.0
             )
             if stalled_dig:
                 stalled_at_feet = bool(last_pos and _floor_pos(last_pos) == scoped.timeout_dig_pos)
@@ -206,7 +207,7 @@ class _RunnerMixin:
             result: dict[str, Any] = {
                 "ok": False, "requires_replan": True, "action": act,
                 "strategy": self.strategy, "stop_reason": "time_slice",
-                "pos_before": scoped.first_pos, "pos_after": scoped.last_status.get("pos"),
+                "pos_before": scoped.first_pos, "pos_after": scoped.last_status.get("raw_pos", last_pos),
                 "tree": self.snapshot(),
             }
             if is_climb:
@@ -507,8 +508,8 @@ class _RunnerMixin:
             "action": "explore",
             "strategy": self.strategy,
             "stop_reason": "layer_switch_upward_refused",
-            "pos_before": status.get("pos"),
-            "pos_after": status.get("pos"),
+            "pos_before": status.get("raw_pos", status.get("pos")),
+            "pos_after": status.get("raw_pos", status.get("pos")),
             "message": message or "当前站位无法确认新层的安全下行或同层路线。请先沿旧井回撤到有支撑的干燥站位，再切换目标层。",
             "tree": self.snapshot(),
         }
@@ -525,7 +526,7 @@ class _RunnerMixin:
             "strategy": self.strategy,
             "stop_reason": "needs_surface_climb",
             "pos_before": scoped.first_pos if scoped is not None else None,
-            "pos_after": scoped.last_status.get("pos") if scoped is not None else None,
+            "pos_after": scoped.last_status.get("raw_pos", scoped.last_status.get("pos")) if scoped is not None else None,
             "message": (
                 "当前深度附近的待挖节点暂时无法接上。请先在同层调整站位，再继续 explore。"
                 "如果无法安全继续，可调用 climb_out 沿已记矿道回撤。"
@@ -548,7 +549,6 @@ class _RunnerMixin:
         if node.kind == "spine" and node.anchor[1] - current[1] <= SCAN_BAND:
             return self._resume_local_branch(node.node_id, min_hp_ref=min_hp_ref)
         return False
-
 
     def _run(
         self,
@@ -676,6 +676,8 @@ class _RunnerMixin:
                     "pos_after": st0.get("pos"),
                     "tree": self.snapshot(),
                 }
+        if act == "explore" and self._budget_session is not None:
+            st0 = self._budget_session.align_starting_stance(st0)
         if act == "explore" and self._active_shaft_is_retired():
             ceiling = self.collar_ceiling_y
             if ceiling is None:
@@ -688,8 +690,8 @@ class _RunnerMixin:
                     "strategy": self.strategy,
                     "stop_reason": "needs_surface_climb",
                     "next_action": "climb_out",
-                    "pos_before": st0.get("pos"),
-                    "pos_after": st0.get("pos"),
+                    "pos_before": st0.get("raw_pos", st0.get("pos")),
+                    "pos_after": st0.get("raw_pos", st0.get("pos")),
                     "message": "当前矿井已枯竭，请沿已记路线继续回撤。" + self._surface_climb_hint(),
                     "tree": self.snapshot(),
                 }
@@ -812,8 +814,8 @@ class _RunnerMixin:
                 "strategy": self.strategy,
                 "stop_reason": "returned_to_collar" if ok_ret else (err_ret or "return_failed"),
                 "collar_reached": ok_ret,
-                "pos_before": st0.get("pos"),
-                "pos_after": st_after.get("pos"),
+                "pos_before": st0.get("raw_pos", st0.get("pos")),
+                "pos_after": st_after.get("raw_pos", st_after.get("pos")),
                 "collar_anchor": list(collar_anchor),
                 "dug_during_return": self.dug_during_return - dug_before,
                 "tree": self.snapshot(),
@@ -852,7 +854,7 @@ class _RunnerMixin:
                 "requires_replan": True,
                 "strategy": self.strategy,
                 "stop_reason": "pickaxe_low",
-                "pos_after": st0.get("pos"),
+                "pos_after": st0.get("raw_pos", st0.get("pos")),
                 "tree": self.snapshot(),
                 **recovery,
             }
@@ -878,8 +880,8 @@ class _RunnerMixin:
                 "action": act,
                 "strategy": self.strategy,
                 "stop_reason": "water_reentry_avoided",
-                "pos_before": st0.get("pos"),
-                "pos_after": st0.get("pos"),
+                "pos_before": st0.get("raw_pos", st0.get("pos")),
+                "pos_after": st0.get("raw_pos", st0.get("pos")),
                 "message": "旧矿道刚被积水中断。请沿干地离开进水点，选一个有支撑的干燥入口再 explore。",
                 "tree": self.snapshot(),
             }
@@ -916,7 +918,7 @@ class _RunnerMixin:
                         "strategy": self.strategy,
                         "stop_reason": "needs_surface_climb",
                         "next_action": "climb_out",
-                        "pos_after": st0.get("pos"),
+                        "pos_after": st0.get("raw_pos", st0.get("pos")),
                         "message": self._surface_climb_hint(),
                         "tree": self.snapshot(),
                     }
@@ -1048,7 +1050,7 @@ class _RunnerMixin:
                             "strategy": self.strategy,
                             "stop_reason": "shaft_rejoin_blocked",
                             "rejoin_error": err_nav,
-                            "pos_after": self.bot.status()["pos"],
+                            "pos_after": (status := self.bot.status()).get("raw_pos", status.get("pos")),
                             "message": "目标层的矿道受阻。请根据阻挡坐标从同层绕行或清理可安全移除的障碍，再继续 explore。",
                             "tree": self.snapshot(),
                         }
@@ -1071,8 +1073,8 @@ class _RunnerMixin:
                             "strategy": self.strategy,
                             "stop_reason": "needs_surface_climb",
                             "rejoin_error": err_nav,
-                            "pos_before": st0.get("pos"),
-                            "pos_after": last_status.get("pos"),
+                            "pos_before": st0.get("raw_pos", st0.get("pos")),
+                            "pos_after": last_status.get("raw_pos", last_status.get("pos")),
                             "message": (
                                 f"回撤到当前节点失败，且你已在地下 y={cur_pos[1]}"
                                 f"（最高井口 y={self.collar_ceiling_y}）。" + self._surface_climb_hint()
@@ -1869,8 +1871,8 @@ class _RunnerMixin:
             "target_gained": target_gained,
             "gained": gained_delta,
             "stop_reason": stop_reason,
-            "pos_before": st0.get("pos"),
-            "pos_after": st_end.get("pos"),
+            "pos_before": st0.get("raw_pos", st0.get("pos")),
+            "pos_after": st_end.get("raw_pos", st_end.get("pos")),
             "mined_ores": mined_ores,
             "breaches_sealed": breaches_sealed,
             "catch_placed": catch_placed,

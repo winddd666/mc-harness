@@ -152,6 +152,70 @@ def test_explore_rejoins_another_spine_after_a_blocked_step_up(dry_side_route) -
         assert not world.dig_log and not world.visited_blocks
 
 
+def test_nether_descent_preserves_soul_sand_support_and_raw_positions(monkeypatch) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    start = (0.5, 96.9, 0.5)
+    world = _MockMineWorld(start_pos=start, surface_y=110, dimension="the_nether",
+                           inventory_items=[{"name": "diamond_pickaxe", "count": 1, "slot": 9}])
+    world.blocks[(0, 97, 0)] = world.blocks[(0, 98, 0)] = "air"
+    supports = {(0, 96, 0), (1, 95, 0), (2, 94, 0)}
+    world.blocks.update(dict.fromkeys(supports, "soul_sand"))
+    world.blocks[(2, 95, 0)] = "ancient_debris"
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+
+    def handler(request):
+        response = world.handler(request)
+        if request.url.path.endswith("/move_to") and response.json()["ok"]:
+            x, y, z = (math.floor(v) for v in world.pos)
+            if world.block_at((x, y - 1, z)) == "soul_sand":
+                world.pos[1] = y - 0.1
+        return response
+
+    with BotSession("tok", bot_username="SoulSandDescent", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(
+            kind="collar", anchor=(0, 97, 0), parent_id=None, edge_from_parent=None,
+            branches=[BranchSpec("stair_down", "east", 2, branch_target_y=95)],
+        )
+        engine.collar_node_id = collar.node_id
+        engine.target_y = 95
+        result = engine.run(target="ancient_debris", target_y=95, goal_count=1, max_duration_s=15)
+        assert engine.nodes[engine.active_node_id].anchor == (2, 95, 0)
+        retreat = engine.run(action="return_collar", max_duration_s=15)
+
+    assert result["stop_reason"] == "quota_reached"
+    assert result["target_gained"] == 1
+    assert result["pos_before"] == list(start) and result["pos_after"] == [2.5, 94.9, 0.5]
+    assert supports.isdisjoint(pos for pos, _, _ in world.dig_log)
+    assert retreat["collar_reached"] is True and retreat["pos_after"] == list(start)
+
+
+@pytest.mark.parametrize(("support", "grounded"), [("soul_sand", False), ("air", True)])
+def test_nether_stance_does_not_align_without_confirmed_soul_sand(support, grounded) -> None:
+    import time
+
+    from mc_agent.skills.mining_dfs import _BudgetSession
+
+    world = _MockMineWorld(start_pos=(0.5, 96.9, 0.5), dimension="the_nether")
+    world.blocks[(0, 96, 0)] = support
+
+    def handler(request):
+        response = world.handler(request)
+        if request.url.path.endswith("/status"):
+            payload = response.json()
+            payload["result"]["on_ground"] = grounded
+            return httpx.Response(200, json=payload)
+        return response
+
+    with BotSession("tok", bot_username="UnconfirmedStance", transport=httpx.MockTransport(handler)) as bot:
+        scoped = _BudgetSession(bot, deadline=time.monotonic() + 10, normalize_stance=True)
+        status = scoped.session.status()
+
+    assert status["pos"] == [0.5, 96.9, 0.5]
+    assert scoped.positions == ([(0, 96, 0)] if grounded else [])
+
+
 def test_resuming_a_completed_descent_opens_branches_at_the_target_layer(monkeypatch) -> None:
     from mc_agent.skills.mining_dfs import BranchSpec
 
