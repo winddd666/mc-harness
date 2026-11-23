@@ -811,9 +811,13 @@ class _TerrainTacticsMixin:
         dx, dz = direction
         yaw = math.atan2(dx, dz)
         feet_y = math.floor(origin[1] + 0.05)
+        axis = origin[0] if dx else origin[2]
+        # The seal is in that direction, so back away while keeping the hitbox inside this cell.
+        fraction = axis - math.floor(axis)
+        max_step = min(0.55, fraction - 0.31 if dx + dz > 0 else 0.69 - fraction)
         self.invalidate_block_cache()
         try:
-            if self.probe_retreat(origin, yaw, 0.55, deadline=time.monotonic() + 0.55) != (feet_y, False):
+            if max_step <= 0 or self.probe_retreat(origin, yaw, max_step, deadline=time.monotonic() + 0.55) != (feet_y, False):
                 return None
         except _TerrainProbeExpired:
             return None
@@ -831,9 +835,10 @@ class _TerrainTacticsMixin:
             return None
         if column not in _hitbox_columns(current["pos"][0], current["pos"][2]):
             return current
+        pulse_ms = round(220 * max_step / 0.55)
         try:
             self.bot.call(
-                "control", {"forward": True, "sneak": True, "yaw": yaw, "ms": 220, "stop_on": ["death"]},
+                "control", {"forward": True, "sneak": True, "yaw": yaw, "ms": pulse_ms, "stop_on": ["death"]},
                 timeout_s=0.45, allow_reauth=False,
             )
         except ApiError:
@@ -841,7 +846,7 @@ class _TerrainTacticsMixin:
         after = refresh_footing()
         point = after.get("pos")
         if (
-            not point or math.dist(point[:3], origin[:3]) > 0.55
+            not point or math.dist(point[:3], origin[:3]) > max_step
             or [math.floor(point[0]), math.floor(point[1] + 0.05), math.floor(point[2])]
             != [math.floor(origin[0]), feet_y, math.floor(origin[2])]
             or after.get("on_ground") is not True or any(after.get(key) for key in ("busy", "in_water", "in_lava"))

@@ -105,3 +105,59 @@ def test_arrow_cover_closes_one_exposed_lane_with_a_second_shooter_nearby(other_
     assert writes == ([wall] if other_lane in {"covered", "opens_after_placement"} else [])
     if other_lane != "covered":
         assert result["reason"] == "projectile_lane_unconfirmed"
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("terrain", ["rear_wall", "rear_drop", "missing_footing", "overshot"])
+def test_overlapping_shaft_seal_uses_clearance_inside_the_current_cell(side, terrain):
+    from mc_agent.skills.combat_env import CombatEnv, yaw_to_unit_xz
+
+    x, y, z = 444403, 72, 371953
+    status = {
+        "pos": [x + 0.5, y, z + (0.29 if side == 1 else 0.71)], "dimension": "overworld", "last_death": {"t": 1},
+        "health": 18, "ready": True, "alive": True, "on_ground": True, "in_water": False,
+    }
+    seal_cells = [(x, y, z - side), (x, y + 1, z - side)]
+    commands = []
+    placed = set()
+
+    class TunnelBot:
+        def status(self):
+            return dict(status)
+
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return self.status()
+            if action == "inventory":
+                return {"items": [{"name": "cobblestone", "count": 24}]}
+            if action == "get_block":
+                cell = tuple(body["pos"])
+                if cell in placed:
+                    return {"name": "cobblestone"}
+                _, cy, cz = cell
+                if cy == y - 1 and (cz != z + side or terrain != "rear_drop"):
+                    return {"name": None if terrain == "missing_footing" and cz == z else "stone"}
+                return {"name": "stone" if cz == z + side and terrain == "rear_wall" else "air"}
+            if action == "control":
+                commands.append("step")
+                assert body["sneak"] is True and yaw_to_unit_xz(body["yaw"]) == pytest.approx((0, side))
+                assert 0 < body["ms"] <= 160
+                landing = 0.5 + 0.25 * side if terrain == "overshot" else 0.5
+                status["pos"] = [x + 0.5, y, z + landing]
+            if action == "place":
+                cell = tuple(body["pos"])
+                commands.append(cell)
+                placed.add(cell)
+            return {"ok": True}
+
+    env = CombatEnv(TunnelBot())
+    result = env.build_tactical(
+        "full_seal", threat_pos=[x + 0.5, y, z + 0.5 - 3 * side],
+        seal_life=("overworld", {"t": 1}),
+    )
+
+    supported = terrain in {"rear_wall", "rear_drop"}
+    assert result["ok"] is supported
+    assert commands == (["step", *seal_cells] if supported else ["step"] if terrain == "overshot" else [])
+    if not supported:
+        assert result["reason"] == "seal_hitbox_overlap"
