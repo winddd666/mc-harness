@@ -8,8 +8,10 @@ from mc_agent.harness.mc_tools import McToolset
 
 
 @pytest.mark.parametrize("entry", ["sync", "async"])
-@pytest.mark.parametrize("layout", ["straight", "corner"])
-@pytest.mark.parametrize("pocket", [True, False])
+@pytest.mark.parametrize("layout,pocket", [
+    ("straight", True), ("straight", False), ("corner", True), ("corner", False),
+    ("shelf", True), ("shelf_blocked", False), ("shelf_unsupported", False), ("shelf_open_above", False),
+])
 def test_new_underground_furnace_leaves_return_passage_open(entry, layout, pocket):
     origin = [354885.5, 16.0, 367998.5]
     passage = [354885, 16, 367999]
@@ -18,7 +20,18 @@ def test_new_underground_furnace_leaves_return_passage_open(entry, layout, pocke
     # while the upcoming passage connects to the rest of the mine.
     exit_cell = (354885, 368000) if layout == "straight" else (354884, 367999)
     walk = {(354885, 367998), (354885, 367999), exit_cell}
-    if pocket:
+    shelf_blocks = {}
+    if layout.startswith("shelf"):
+        walk = {(354885, z) for z in range(367996, 368001)}
+        recess = [354887, 17, 367998]
+        shelf_blocks = {
+            tuple(recess): "air",
+            (354886, 17, 367998): "bedrock" if layout == "shelf_blocked" else "air",
+            (354886, 18, 367998): "air",
+            (354887, 16, 367998): "water" if layout == "shelf_unsupported" else "stone",
+            (354887, 18, 367998): "air" if layout == "shelf_open_above" else "stone",
+        }
+    elif pocket:
         walk.add((354886, 367998))
     contents = {"raw_iron": 6, "coal": 2, "furnace": 1, "stone_pickaxe": 1}
     placed = []
@@ -40,6 +53,8 @@ def test_new_underground_furnace_leaves_return_passage_open(entry, layout, pocke
             name = "stone" if y < 16 else "bedrock"
             if [x, y, z] in placed:
                 name = "furnace"
+            elif (x, y, z) in shelf_blocks:
+                name = shelf_blocks[(x, y, z)]
             elif y in (16, 17) and (x, z) in walk:
                 name = "air"
             result = {"name": name}

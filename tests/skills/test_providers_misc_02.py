@@ -640,12 +640,17 @@ def test_window_view_allows_near_entity() -> None:
 
 
 @pytest.mark.parametrize("item", ["crafting_table", "furnace"])
-@pytest.mark.parametrize("flank", ["recess", "closed", "feet_blocked", "head_blocked"])
+@pytest.mark.parametrize("flank", ["recess", "closed", "feet_blocked", "head_blocked", "open_above_shelf"])
 def test_new_utility_uses_side_recess_and_keeps_both_passages_open(item, flank) -> None:
     from mc_agent.harness.mc_tools import McToolset
 
-    side = [0, -54, 1]
-    side_air = {"recess": (-54, -53), "closed": (), "feet_blocked": (-53,), "head_blocked": (-54,)}[flank]
+    shelf = item == "furnace" and flank == "feet_blocked"
+    placement_allowed = flank == "recess" or shelf
+    side = [0, -53 if shelf else -54, 1]
+    side_air = {
+        "recess": (-54, -53), "closed": (), "feet_blocked": (-53,),
+        "head_blocked": (-54,), "open_above_shelf": (-53, -52),
+    }[flank]
     placements = []
     uses = []
     placed = False
@@ -675,7 +680,7 @@ def test_new_utility_uses_side_recess_and_keeps_both_passages_open(item, flank) 
             result = {"name": name}
         elif path == "place":
             placements.append(body)
-            assert body == {"item": item, "pos": side} and flank == "recess"
+            assert body == {"item": item, "pos": side} and placement_allowed
             placed = True
             result = {"placed": item, "pos": side}
         elif path == "craft":
@@ -710,7 +715,7 @@ def test_new_utility_uses_side_recess_and_keeps_both_passages_open(item, flank) 
             for y in (-54, -53):
                 assert bot.call("get_block", {"pos": [x, y, 0]})["name"] == "air"
 
-    if flank == "recess":
+    if placement_allowed:
         assert result["ok"] and placements and uses
         assert placed is (item == "furnace")  # The active furnace stays off the return lane.
     else:
