@@ -1,6 +1,37 @@
 from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
+
+def test_corridor_ore_retry_stops_without_the_required_main_hand_pickaxe() -> None:
+    ore = (1, 20, 0)
+    world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=64, inventory_items=[
+        {"name": "stone_pickaxe", "count": 1, "slot": 41},
+        {"name": "iron_pickaxe", "count": 1, "slot": 44},
+    ])
+    world.offhand = {"name": "shield", "count": 1, "slot": 45}
+    world.blocks[ore] = "diamond_ore"
+    digs = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "dig":
+            digs.append(tuple(json.loads(request.content)["pos"]))
+            if len(digs) == 1:
+                world.held = dict(world.items[0])
+                return httpx.Response(200, json={"ok": False, "error": {"code": "invalid_tool"}})
+        if endpoint == "equip" and digs:
+            return httpx.Response(200, json={"ok": False, "error": {"code": "missing_item"}})
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="UnconfirmedCorridorPickaxe", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        ok, reason, _, _ = engine._dig_cell_safely(ore, collect_rock=True, parent_node_id=0, cache={})
+
+    assert not ok and reason == "insufficient_pickaxe_tier"
+    assert digs == [ore] and world.block_at(ore) == "diamond_ore"
+    assert world.held["name"] == "stone_pickaxe" and world.offhand["name"] == "shield"
+
+
 @pytest.mark.parametrize("floor", ["stone", "water", "air"])
 @pytest.mark.parametrize(("start", "spine_y", "old_target_y"), [((5, 14, 0), 16, 16), ((-8, -24, 0), -21, -54)])
 def test_diamond_explore_resumes_below_an_unreachable_spine(monkeypatch, floor, start, spine_y, old_target_y) -> None:

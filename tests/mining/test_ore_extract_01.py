@@ -631,6 +631,55 @@ def test_descent_keeps_using_a_stone_pickaxe_across_budget_slices(monkeypatch) -
     assert all(held == "stone_pickaxe" for _, _, held in world.dig_log)
 
 
+@pytest.mark.parametrize("slot_only", [False, True])
+def test_dfs_keeps_the_equipped_shield_while_switching_pickaxes(monkeypatch, slot_only) -> None:
+    import mc_agent.skills.mining_dfs as mining
+
+    clock = _MiningClock()
+    monkeypatch.setattr(mining.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mining.time, "sleep", clock.sleep)
+    start = (0, 45, 0)
+    world = _MockMineWorld(
+        start_pos=(0.5, 45.0, 0.5), surface_y=64, track_durability=True,
+        inventory_items=[
+            {"name": "stone_pickaxe", "count": 1, "slot": 41, "durability": [131, 131]},
+            {"name": "iron_pickaxe", "count": 1, "slot": 44, "durability": [5, 250]},
+        ],
+    )
+    shield = {"name": "shield", "count": 1, "slot": 45}
+    world.offhand = shield.copy()
+    world.blocks[start] = world.blocks[(0, 46, 0)] = "air"
+    world.blocks[(21, 24, 0)] = "diamond_ore"
+
+    def handler(request):
+        if request.url.path.endswith("/dig"):
+            clock.now += 0.65
+        response = world.handler(request)
+        if slot_only and request.url.path.endswith("/inventory"):
+            packet = response.json()
+            inv = packet["result"]
+            inv["items"].append(inv.pop("offhand"))
+            return httpx.Response(200, json=packet)
+        return response
+
+    with BotSession("tok", bot_username="ShieldAcrossSlices", transport=httpx.MockTransport(handler)) as bot:
+        skills = MacroSkills(bot)
+        skills.mining_dfs._init_collar(start, target_y=24, geofence=None, viable_dirs=["east"])
+        bot.call("equip", {"item": "iron_pickaxe", "slot": "hand"})
+        args = dict(target="diamond", target_y=24, goal_count=1, max_duration_s=32, strategy="fishbone")
+        first = skills.mine_dfs(**args)
+        first_shield = bot.inventory()["items"][-1] if slot_only else bot.inventory()["offhand"]
+        second = skills.mine_dfs(**args)
+        second_shield = bot.inventory()["items"][-1] if slot_only else bot.inventory()["offhand"]
+
+    assert first_shield == second_shield == shield
+    assert first["stop_reason"] == "time_slice_progress" and first["target_gained"] == 0
+    assert second["stop_reason"] == "quota_reached" and second["target_gained"] == world._count("diamond") == 1
+    assert all(held == ("iron_pickaxe" if block == "diamond_ore" else "stone_pickaxe")
+               for _, block, held in world.dig_log)
+    assert all(not equip.endswith(":off-hand") for equip in world.equip_log)
+
+
 def test_engine_recrafts_burner_stone_pickaxe_when_durability_low(monkeypatch) -> None:
     """Rock digging must auto-craft a stone burner pick instead of stopping at pickaxe_low."""
     world = _MockMineWorld(

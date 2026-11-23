@@ -328,31 +328,14 @@ class _NavigationMixin:
 
 
     def _find_offhand_swap_item(self, inv: dict[str, Any], *, max_exclude_tier: int = 3) -> str | None:
-        items = [
-            r
-            for r in (inv.get("items") or [])
-            if isinstance(r, dict) and r.get("name") and int(r.get("count") or 1) > 0
+        names = [
+            str(row["name"]).removeprefix("minecraft:")
+            for row in (inv.get("items") or [])
+            if isinstance(row, dict) and row.get("slot") != 45 and row.get("name") and int(row.get("count") or 1) > 0
         ]
-        counts: dict[str, int] = {}
-        for r in items:
-            n = str(r["name"]).removeprefix("minecraft:")
-            counts[n] = counts.get(n, 0) + int(r.get("count") or 1)
-        seal = _pick_seal_material(counts)
-        if seal:
-            return seal
-        non_pick = [
-            str(r["name"]).removeprefix("minecraft:")
-            for r in items
-            if str(r["name"]).removeprefix("minecraft:") not in PICKAXE_TIERS
-        ]
-        if non_pick:
-            return non_pick[0]
-        lower_pick = [
-            str(r["name"]).removeprefix("minecraft:")
-            for r in items
-            if PICKAXE_TIERS.get(str(r["name"]).removeprefix("minecraft:"), 99) < max_exclude_tier
-        ]
-        return lower_pick[0] if lower_pick else None
+        seal = _pick_seal_material(dict.fromkeys(names, 1))
+        non_pick = next((name for name in names if name not in PICKAXE_TIERS), None)
+        return seal or non_pick or next((name for name in names if PICKAXE_TIERS.get(name, 99) < max_exclude_tier), None)
 
 
     def _equip_for_block_tier(
@@ -362,12 +345,17 @@ class _NavigationMixin:
         for_ore: bool = False,
         inv_snapshot: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any] | None, str | None, int, int]:
-        """Protect 1 high-tier pickaxe in offhand while mining rock; equip required tier on demand."""
+        """Equip the required pickaxe while preserving an equipped shield."""
         inv = inv_snapshot if isinstance(inv_snapshot, dict) else self.bot.inventory()
         picks, max_tier, total_rem = _pickaxe_inventory_summary(inv)
         held_name = str((inv.get("held") or {}).get("name") or "").removeprefix("minecraft:") or None
 
-        if required_tier <= 2:
+        shield_names = {"shield", "minecraft:shield"}
+        has_shield = (inv.get("offhand") or {}).get("name") in shield_names or any(
+            isinstance(row, dict) and row.get("slot") == 45 and row.get("name") in shield_names
+            for row in (inv.get("items") or [])
+        )
+        if required_tier <= 2 and not has_shield:
             low_main = [p for p in picks if not p.get("in_offhand") and int(p["tier"]) <= 2]
             high_main = [p for p in picks if not p.get("in_offhand") and int(p["tier"]) >= 3]
             high_off = [p for p in picks if p.get("in_offhand") and int(p["tier"]) >= 3]
@@ -382,7 +370,7 @@ class _NavigationMixin:
                     pass
 
         chosen = _choose_pickaxe_for_tier(picks, required_tier, prefer_stone=not for_ore)
-        if chosen is not None and chosen.get("in_offhand"):
+        if chosen is not None and chosen.get("in_offhand") and not has_shield:
             swap_item = self._find_offhand_swap_item(inv, max_exclude_tier=int(chosen["tier"]))
             if swap_item:
                 try:
@@ -396,14 +384,18 @@ class _NavigationMixin:
 
         if chosen is not None and (chosen.get("in_offhand") or chosen["name"] != held_name):
             try:
-                self.bot.call("equip", {"item": chosen["name"], "slot": "hand"})
-                held_name = chosen["name"]
-                if for_ore:
-                    self.ore_pick_equips += 1
-                elif chosen["name"] in {"stone_pickaxe", "wooden_pickaxe"}:
-                    self.stone_pick_rock_equips += 1
+                equipped = self.bot.call("equip", {"item": chosen["name"], "slot": "hand"})
             except ApiError:
-                pass
+                equipped = {}
+            if "held" not in equipped:
+                equipped = self.bot.inventory()
+            held_name = str((equipped.get("held") or {}).get("name") or "").removeprefix("minecraft:") or None
+            if held_name != chosen["name"]:
+                return None, held_name, max_tier, total_rem
+            if for_ore:
+                self.ore_pick_equips += 1
+            elif chosen["name"] in {"stone_pickaxe", "wooden_pickaxe"}:
+                self.stone_pick_rock_equips += 1
         return chosen, held_name, max_tier, total_rem
 
 
@@ -586,7 +578,10 @@ class _NavigationMixin:
                         if live_blk in PASSABLE_BLOCKS:
                             return True, None, mined_ore, deferred_added
                         bname = live_blk
-                        self._equip_for_block_tier(int(BLOCK_MIN_PICKAXE_TIER.get(bname, 1)), for_ore=(bname in TRACKED_ORES))
+                        tier = int(BLOCK_MIN_PICKAXE_TIER.get(bname, 1))
+                        equipped, _, _, _ = self._equip_for_block_tier(tier, for_ore=(bname in TRACKED_ORES))
+                        if tier > 1 and equipped is None:
+                            return False, "insufficient_pickaxe_tier", mined_ore, deferred_added
                         continue
                     return False, "dig_failed", mined_ore, deferred_added
 
