@@ -225,6 +225,10 @@ class _ActionsMixin:
                 **(geofence_clamped_info or {}),
             }, ensure_ascii=False)
 
+        # Reuse the dispatched geometry, including any omitted height or clamped range.
+        y = payload.get("y")
+        move_target = {key: payload[key] for key in ("x", "y", "z", "range") if key in payload} if "x" in payload else None
+        block_before_move = self.last_block_pos()
         raw = self._call_json("move_to", payload, timeout_s=eff_move_timeout)
         try:
             first = json.loads(raw)
@@ -290,6 +294,8 @@ class _ActionsMixin:
                         return json.dumps(
                             {
                                 "ok": True,
+                                "move_target": move_target,
+                                **(geofence_clamped_info or {}),
                                 "result": {
                                     "already_in_range": True,
                                     "pos": list(pos_now[:3]),
@@ -378,11 +384,15 @@ class _ActionsMixin:
             except (TypeError, ValueError):
                 pass
         out_raw = self._annotate_stale_entity(raw, entity_id)
-        if geofence_clamped_info is not None:
+        if move_target is not None or geofence_clamped_info is not None:
             try:
                 parsed_out = json.loads(out_raw)
                 if isinstance(parsed_out, dict):
-                    parsed_out.update(geofence_clamped_info)
+                    # Only an unconfirmed block transition needs an arrival check upstream.
+                    if (move_target is not None and parsed_out.get("ok") is True
+                            and (block_before_move is None or block_before_move == self.last_block_pos())):
+                        parsed_out["move_target"] = move_target
+                    parsed_out.update(geofence_clamped_info or {})
                     out_raw = json.dumps(parsed_out, ensure_ascii=False)
             except (TypeError, ValueError):
                 pass
@@ -444,6 +454,8 @@ class _ActionsMixin:
         }
         if geofence_info:
             receipt.update(geofence_info)
+        if receipt.get("ok") is True:
+            receipt["move_target"] = {"x": waypoint[0], "z": waypoint[1], "range": range_m}
         return json.dumps(receipt, ensure_ascii=False)
 
 

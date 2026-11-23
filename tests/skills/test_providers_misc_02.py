@@ -233,6 +233,8 @@ def test_move_to_far_coordinates_reports_one_waypoint_and_remaining_distance(tim
     assert move_calls[0]["z"] == pytest.approx(25.6)
     assert "y" not in move_calls[0]
     assert response["ok"] is not timed_out
+    if not timed_out:
+        assert response["move_target"] == move_calls[0]
     result = response["result"]
     assert result["partial_move"] is True
     assert result["pos"] == pos
@@ -393,6 +395,44 @@ def test_move_to_fails_fast_when_action_lease_is_busy() -> None:
     assert result["error"]["code"] == "action_busy"
     assert result["error"]["action"] == "dig"
     assert calls == ["status"]
+
+
+@pytest.mark.parametrize("origin_y, args, expected_target, upstream_error", [
+    (69.0, {}, {"range": 2.0}, False),
+    (69.0, {"range": 0}, {"range": 0.0}, False),
+    (69.0, {"y": 0}, {"range": 2.0}, False),
+    (69.0, {"y": 0}, {"range": 2.0}, True),
+    (4.0, {"y": 0, "range": 20}, {"y": 0.0, "range": 16.0}, False),
+])
+def test_coordinate_move_reports_dispatched_target(origin_y, args, expected_target, upstream_error) -> None:
+    from mc_agent.harness.mc_tools import McToolset
+
+    origin = [1000.51, origin_y, 1000.5]
+    position = {"x": 1002.0, "z": 1000.5}
+    expected = {**position, **expected_target}
+    dispatched = []
+
+    def handler(request):
+        path = request.url.path.rsplit("/", 1)[-1]
+        if path == "status":
+            result = {"pos": origin, "dimension": "overworld"}
+        else:
+            assert path == "move_to"
+            dispatched.append(json.loads(request.content))
+            if upstream_error:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "movement_not_confirmed"}})
+            result = {"pos": origin}
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        toolset = McToolset(bot)
+        toolset.update_block_pos(origin)
+        receipt = json.loads(toolset.mc_move_to(**position, **args))
+    assert dispatched == [expected]
+    assert receipt["ok"] is True and receipt["move_target"] == expected
+    if upstream_error:
+        assert receipt["result"]["already_in_range"] is True
+        assert receipt["result"]["distance"] == 1.49
 
 
 def test_move_to_already_in_range_is_success_not_failure() -> None:
