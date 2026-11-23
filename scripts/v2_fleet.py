@@ -809,6 +809,16 @@ def triage_bot_dir(bd: pathlib.Path) -> BotRow:
         crash_tail = "\n".join(lines[-6:])
     if crash_tail and terminal is None:
         status = "crash"
+    startup_error = ""
+    if status == "empty":
+        stage_rejection = re.search(
+            r"^l3_wild_endurance_runner\.py: error: (argument --stage: invalid choice: .+?) \(choose from ",
+            stdout,
+            flags=re.M,
+        )
+        if stage_rejection:
+            startup_error = stage_rejection[1]
+            status = "not_ready"
     reason = cs.get("stop_reason")
     stop_reasons = {"completed": ("deadline", "episode_cap"), "interrupted": ("interrupted",)}
     stop_reason = reason if reason in stop_reasons.get(status, ()) else ""
@@ -883,7 +893,7 @@ def triage_bot_dir(bd: pathlib.Path) -> BotRow:
         ),
         baseline_points=baseline_points,
         earned_points=score - baseline_points if score is not None else None,
-        error=str(cs.get("error") or summary.get("error") or scene_meta.get("error") or ""),
+        error=str(cs.get("error") or summary.get("error") or scene_meta.get("error") or startup_error),
         death_receipts=lifecycle.death_receipts,
         respawns=lifecycle.respawns,
         connection_changes=lifecycle.connection_changes,
