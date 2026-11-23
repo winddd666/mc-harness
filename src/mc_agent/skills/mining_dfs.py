@@ -302,13 +302,29 @@ class MiningDFSEngine(
         if not route:
             return route
         entry = route[0]
-        if entry[1] == anchor[1] and math.dist(anchor, entry) == 1:
-            try:
-                if self._level_walk_is_clear(entry, anchor):
-                    return [anchor, *route]
-            except ApiError:
-                pass
-        return route
+        dx, drop, dz = entry[0] - anchor[0], anchor[1] - entry[1], entry[2] - anchor[2]
+        if drop not in (0, 1, 2) or abs(dx) + abs(dz) != max(1, drop) or dx * dz:
+            return route
+        try:
+            if drop == 0:
+                return [anchor, *route] if self._level_walk_is_clear(entry, anchor) else route
+
+            # A resumed descent can start below its saved node. Re-read both ends and
+            # any skipped step before making the excavated prefix part of the return route.
+            connection = _interpolate_cells(anchor, entry)
+            cache: dict[tuple[int, int, int], str] = {}
+            for index, (x, y, z) in enumerate(connection):
+                clearance = [(x, y + offset, z) for offset in range(2 if index else 1, -1, -1)]
+                if (
+                    self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_rejoin") is not None
+                    or not self._is_solid_floor((x, y - 1, z), cache)
+                    or any(self._get_block_name(cell, cache) not in PASSABLE_BLOCKS for cell in clearance)
+                    or self._adjacent_fluid_or_falling(clearance, cache) is not None
+                ):
+                    return route
+        except ApiError:
+            return route
+        return [*connection[:-1], *route]
 
     def _recover_collar_side_step(
         self, pos: tuple[int, int, int], blockers: dict[str, dict[str, Any]], *,

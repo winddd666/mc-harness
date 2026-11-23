@@ -100,17 +100,33 @@ def test_return_repairs_a_single_missing_floor_on_a_recorded_descent(monkeypatch
         assert not world.place_log and missing not in world.visited_blocks
 
 
-@pytest.mark.parametrize("entry_floor", ["stone", "water", "air", "unobserved"])
-def test_failed_descent_from_an_adjacent_entrance_keeps_only_the_connected_stair(monkeypatch, entry_floor) -> None:
+@pytest.mark.parametrize(
+    "entry_drop, entry_floor",
+    [(drop, floor) for drop in (0, 1, 2) for floor in ("stone", "water", "air", "unobserved")]
+    + [(1, "low_headroom"), (2, "missing_step")],
+)
+def test_failed_descent_from_an_adjacent_entrance_keeps_only_the_connected_stair(monkeypatch, entry_drop, entry_floor) -> None:
     from mc_agent.skills.mining_dfs import BranchSpec
 
     old_stair = [(0, y, 51 - y) for y in range(57, 50, -1)]
-    junction, start, confirmed, missed = old_stair[-1], (1, 51, 0), (3, 49, 0), (4, 48, 0)
+    junction = old_stair[-1]
+    entrance = [(x, 51 - x, 0) for x in range(1, entry_drop + 1)] if entry_drop else [(1, 51, 0)]
+    start_x, start_y, _ = entrance[-1]
+    confirmed = (start_x + 2, start_y - 2, 0)
+    missed = (start_x + 3, start_y - 3, 0)
     displaced = (11, 42, 1)
-    world = _MockMineWorld(start_pos=(1.6, 51.0, 0.5), surface_y=64)
-    for x, y, z in [*old_stair, start, displaced]:
+    world = _MockMineWorld(start_pos=(start_x + 0.6, float(start_y), 0.5), surface_y=64)
+    for x, y, z in [*old_stair, *entrance, displaced]:
         world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
-    world.blocks[(0, 50, 0)] = "stone" if entry_floor == "unobserved" else entry_floor
+    for x, y, z in entrance:
+        world.blocks[(x, y + 2, z)] = "air"
+    if entry_floor in {"water", "air"}:
+        world.blocks[(0, 50, 0)] = entry_floor
+    elif entry_floor == "low_headroom":
+        world.blocks[(start_x, start_y + 2, 0)] = "stone"
+    elif entry_floor == "missing_step":
+        x, y, z = entrance[0]
+        world.blocks[(x, y - 1, z)] = "air"
 
     def handler(request):
         if entry_floor == "unobserved" and request.url.path.endswith("/get_block"):
@@ -143,9 +159,9 @@ def test_failed_descent_from_an_adjacent_entrance_keeps_only_the_connected_stair
             assert working.branches[0].status == "pending"
             return
         assert tip.anchor == confirmed and tip.parent_id == working.node_id
-        assert tip.edge_from_parent.waypoints == [junction, start, confirmed]
-        assert tip.branches[0].status == "pending" and tip.branches[0].steps == 33
-        world.pos[:] = [3.5, 49.0, 0.5]
+        assert tip.edge_from_parent.waypoints == [junction, *entrance, confirmed]
+        assert tip.branches[0].status == "pending" and tip.branches[0].steps == 33 - entry_drop
+        world.pos[:] = [confirmed[0] + 0.5, float(confirmed[1]), 0.5]
         prior_digs = list(world.dig_log)
         returned = engine.run(action="return_collar", max_duration_s=20)
 
