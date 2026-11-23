@@ -2,7 +2,8 @@ from tests.guardian._common import *  # noqa: F401,F403
 
 
 @pytest.mark.parametrize("after_place", [
-    "respawned", "ready_respawn", "unready", "busy", "water", "airborne", "unknown", "stop_failed", "stop_unreleased", "recovered",
+    "respawned", "ready_respawn", "unready", "busy", "water", "airborne", "unknown", "partial_status",
+    "stop_failed", "stop_unreleased", "unknown_ack", "recovered", "recovered_after_shift",
 ])
 def test_poll_hands_off_interrupted_direct_shaft_seal(monkeypatch, after_place):
     from mc_agent.skills.combat_env import CombatEnv
@@ -24,6 +25,8 @@ def test_poll_hands_off_interrupted_direct_shaft_seal(monkeypatch, after_place):
             if action == "status":
                 if "place" in writes and after_place == "unknown":
                     raise httpx.ReadTimeout("status after placement was unavailable")
+                if "place" in writes and after_place == "partial_status":
+                    return {key: status[key] for key in ("pos", "dimension", "last_death")}
                 return dict(status)
             if action == "events":
                 hit = {"seq": 1, "type": "hurt", "health": 3.1, "source": "arrow"}
@@ -50,10 +53,14 @@ def test_poll_hands_off_interrupted_direct_shaft_seal(monkeypatch, after_place):
                     status["in_water"] = True
                 elif after_place == "airborne":
                     status["on_ground"] = False
+                elif after_place == "recovered_after_shift":
+                    status["pos"] = [start[0] + 0.5, *status["pos"][1:]]
                 raise httpx.ReadTimeout("shaft placement exceeded budget")
             if action == "control":
                 status["pos"] = [start[0], start[1], status["pos"][2] + 9.0]
             if action == "stop":
+                if after_place == "unknown_ack":
+                    return {"ok": True}
                 return {"ok": after_place != "stop_failed", "released": after_place != "stop_unreleased"}
             return {"ok": True}
 
@@ -67,7 +74,12 @@ def test_poll_hands_off_interrupted_direct_shaft_seal(monkeypatch, after_place):
     monkeypatch.setattr(guard.combat_env, "build_tactical", build)
     monkeypatch.setattr(guard.combat_env, "dig_cover_pocket", lambda: {"ok": False, "reason": "no_filler_block"})
     monkeypatch.setattr(CombatEnv, "seek_natural_cover", lambda *_args, **_kwargs: {"ok": False})
-    monkeypatch.setattr(CombatEnv, "probe_retreat", lambda *_args, **_kwargs: (77, False))
+    def probe(_env, origin, *_args, **_kwargs):
+        if "place" in writes:
+            assert origin == status["pos"]
+        return (77, False)
+
+    monkeypatch.setattr(CombatEnv, "probe_retreat", probe)
 
     incident = guard.poll()
 
@@ -76,7 +88,7 @@ def test_poll_hands_off_interrupted_direct_shaft_seal(monkeypatch, after_place):
     assert incident["requires_replan"]
     assert any(event["type"] == "guardian.fortification_budget_exceeded" and event["endpoint"] == "place" for event in events)
     after_timeout = writes[writes.index("place") + 1:]
-    if after_place == "recovered":
+    if after_place in {"recovered", "recovered_after_shift"}:
         assert after_timeout == ["stop", "look", "control"]
         assert result["ok"] and result["mode"] == "flee"
         return

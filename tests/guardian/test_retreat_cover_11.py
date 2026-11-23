@@ -109,6 +109,7 @@ def test_combat_fortification_timeout_leaves_time_to_retreat(monkeypatch, enclos
                 return {"entities": [shooter]}
             if action == "stop":
                 timeline.append(action)
+                return {"stopped": True, "released": True}
             if action == endpoint:
                 timeline.append(action)
                 assert 0.0 < kwargs["timeout_s"] <= 3.0

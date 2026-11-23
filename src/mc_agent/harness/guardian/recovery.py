@@ -232,7 +232,7 @@ class _RecoveryMixin:
         latest = {}
         try:
             stop = self.bot.call("stop", {}, timeout_s=0.5)
-            stopped = stop.get("ok") is not False and self._reported_action_release(stop) is not False
+            stopped = stop.get("ok") is not False and self._reported_action_release(stop) is True
         except (ApiError, httpx.HTTPError, _RecoveryBudgetExceeded):
             pass
         try:
@@ -243,11 +243,13 @@ class _RecoveryMixin:
             latest.get("ready") is False or latest.get("alive") is False
             or bool(latest and any(latest.get(key) != before.get(key) for key in ("dimension", "last_death")))
         )
-        if life_unavailable or not stopped or not latest.get("pos") or latest.get("on_ground") is False or any(
-            latest.get(key) for key in ("busy", "in_water", "in_lava")
+        if (
+            life_unavailable or not stopped or not latest.get("pos")
+            or any(latest.get(key) is not True for key in ("ready", "alive", "on_ground"))
+            or any(latest.get(key) for key in ("busy", "in_water", "submerged", "in_lava", "on_fire"))
         ):
             raise _CombatFortificationInterrupted(latest, life_unavailable=life_unavailable)
-        return failure
+        return {**failure, "status_after": latest}
 
 
     def _run_subcortical_combat(self, trigger: ThreatTrigger) -> dict[str, Any]:

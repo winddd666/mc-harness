@@ -1122,6 +1122,10 @@ class _LavaCoverFleeMixin:
                 seal = self.fortify(st0, lambda: self.build_tactical("full_seal", threat_pos=threat_pos, **seal_options))
                 if seal.get("ok"):
                     return {"ok": True, "mode": "sealed", "moved_dist": 0.0, "pos_after": seal.get("pos_after") or pos0, "seal": seal}
+                after_timeout = seal.get("status_after") if seal.get("reason") == "fortification_budget" else None
+                if after_timeout:
+                    st0, pos0 = after_timeout, after_timeout["pos"]
+                    expected_life = (st0.get("dimension"), st0.get("last_death"))
                 seal_pos = seal.get("pos_after")
                 if (
                     verify_live_shooters and seal.get("placed") and seal_pos
