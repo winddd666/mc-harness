@@ -232,7 +232,7 @@ def _spread_overworld(
 ) -> tuple[list[float] | None, dict[str, Any]]:
     from mc_agent.kb import normalize_dimension
 
-    rcon_batch(
+    replies = rcon_batch(
         [
             f"execute in minecraft:overworld run tp {bot_name} {x} 120 {z}",
             f"execute in minecraft:overworld run spreadplayers {x} {z} 0 {radius} false {bot_name}",
@@ -240,14 +240,17 @@ def _spread_overworld(
         timeout=45,
     )
     status: dict[str, Any] = {}
+    failed_reads = 0
     deadline = time.monotonic() + 12.0
     while time.monotonic() < deadline:
         time.sleep(0.8)
         try:
             sample = bot.status()
         except Exception:
+            failed_reads += 1
             continue
         if not isinstance(sample, dict):
+            failed_reads += 1
             continue
         status = sample
         pos = status.get("pos")
@@ -264,6 +267,16 @@ def _spread_overworld(
             continue
         if status.get("on_ground") is True or status.get("in_water") or status.get("in_lava"):
             return list(map(float, pos[:3])), status
+    stance = {
+        key: status[key] for key in ("pos", "dimension", "ready", "alive", "on_ground", "in_water", "in_lava")
+        if key in status
+    }
+    command_replies = [str(row.get("reply") or "")[:160] for row in (replies or [])]
+    print(
+        f"[Scene Survey] {bot_name} landing unconfirmed center=({x},{z}) radius={radius} "
+        f"failed_reads={failed_reads} last_status={json.dumps(stance)} replies={json.dumps(command_replies)}",
+        flush=True,
+    )
     return None, status
 
 
@@ -463,7 +476,7 @@ def select_dry_isolated_wild_site(
     for search, region_idx, cx, cz in candidates:
         confirmed, st = _spread_overworld(bot, bot_name, cx, cz, 32)
         if st.get("in_water") or st.get("in_lava"):
-            rejected["wet_landing"] += 1
+            rejected["wet_landing" if confirmed is not None else "landing_unconfirmed"] += 1
             continue
         pos = _dry_overworld_position(st)
         if pos is None:
@@ -3610,7 +3623,7 @@ def _run_live(args: argparse.Namespace) -> int:
             else:
                 starting_site = select_dry_isolated_wild_site(
                     bot, bot_name, start_idx=args.site_index, day1=args.day1,
-                    stable_bare_floor=args.stage == "bare", diagonal_fallback=args.stage in ("nether", "cave_combat", *COMBAT_DRILL_STAGES),
+                    stable_bare_floor=args.stage == "bare", diagonal_fallback=True,
                 )
         except Exception as exc:
             msg = str(exc) or exc.__class__.__name__
