@@ -391,7 +391,7 @@ class _BudgetSession:
             return status
         if (support.get("name") or support.get("block")) in {"soul_sand", "minecraft:soul_sand"}:
             # Geometry uses the cell above the support; receipts use the measured position.
-            return dict(status, raw_pos=pos, pos=[pos[0], float(y + 1), pos[2]])
+            return dict(status, raw_pos=pos, soul_sand_support=(x, y, z), pos=[pos[0], float(y + 1), pos[2]])
         return status
 
     def align_starting_stance(self, status: dict[str, Any]) -> dict[str, Any]:

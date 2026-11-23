@@ -762,6 +762,24 @@ class _CollarRadarMixin:
         return pos, [], {"stop_reason": "no_viable_collar_direction", "collar_blockers": blockers}
 
 
+    def _align_legacy_soul_sand_collar(self, status: dict[str, Any]) -> None:
+        support = status.get("soul_sand_support")
+        collar = self.nodes.get(self.collar_node_id)
+        # An unconnected entry can be corrected without changing the geometry of a saved edge.
+        if (support is None or len(self.nodes) != 1 or collar is None or collar.kind != "collar"
+                or collar.anchor != support or any(b.completed_waypoints for b in collar.branches)):
+            return
+        collar.anchor = _floor_pos(status["pos"])
+        if self.collar_ceiling_y is None or collar.anchor[1] > self.collar_ceiling_y:
+            self.collar_ceiling_y = collar.anchor[1]
+        self._record_corridor(collar.anchor)
+
+
+    def _is_current_soul_sand_support(self, cell: tuple[int, int, int]) -> bool:
+        scoped = self._budget_session
+        return scoped is not None and scoped.last_status.get("soul_sand_support") == cell
+
+
     def _try_restore_saved_shaft(
         self,
         cur_pos: tuple[int, int, int],

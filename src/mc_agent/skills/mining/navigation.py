@@ -949,6 +949,7 @@ class _NavigationMixin:
             if (
                 stance.get("alive") is False or stance.get("ready") is False
                 or not stance.get("on_ground", True) or stance.get("health", min_hp) < min_hp
+                or stance.get("soul_sand_support") == cell
                 or _floor_pos(stance["pos"]) != (x, y + 1, z)
                 or self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_rejoin") is not None
                 or self.skills._is_block_avoided(cell)
@@ -985,6 +986,7 @@ class _NavigationMixin:
         except ApiError:
             return -1
         if any(name in FLUID_BLOCKS | UTILITY_BLOCKS | {"bedrock"} or self.skills._is_block_avoided(pt)
+               or self._is_current_soul_sand_support(pt)
                for pt, name in zip(cells, names)
                if name not in PASSABLE_BLOCKS):
             return -1
@@ -1009,7 +1011,7 @@ class _NavigationMixin:
             | {tuple(p) for p in self.bridge_blocks_placed}
         )
         for pt in (target_wp, (target_wp[0], target_wp[1] + 1, target_wp[2])):
-            if pt not in self_placed or self.skills._is_block_avoided(pt):
+            if pt not in self_placed or self.skills._is_block_avoided(pt) or self._is_current_soul_sand_support(pt):
                 continue
             try:
                 if self._get_block_name(pt) in UTILITY_BLOCKS:
@@ -1297,6 +1299,7 @@ class _NavigationMixin:
         st = self.bot.status()
         if st.get("alive") is False or st.get("ready") is False:
             return False, "not_ready"
+        self._align_legacy_soul_sand_collar(st)
         if st.get("on_ground", True):
             cur_pos = _floor_pos(st["pos"])
         else:
