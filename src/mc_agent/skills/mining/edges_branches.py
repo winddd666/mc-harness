@@ -97,6 +97,7 @@ from mc_agent.skills.mining._base import (
     _is_two_block_vertical_gap,
     _descent_start_beside_anchor,
     _confirmed_descent_prefix,
+    _descending_waypoint_prefix,
     _omitted_waypoint_index,
     _interpolate_cells,
     _floor_pos,
@@ -364,8 +365,8 @@ class _EdgesBranchesMixin:
         dx, dz = DIRECTIONS[direction]
         cache: dict[tuple[int, int, int], str] = {}
         st0 = self.bot.status()
-        start_anchor = _floor_pos(st0["pos"])
-        self._record_corridor(start_anchor)
+        parent = self.nodes.get(parent_node_id)
+        confirmed = start_anchor = parent.anchor if parent is not None else _floor_pos(st0["pos"])
         waypoints: list[tuple[int, int, int]] = [start_anchor]
         steps_done = 0
         stop_reason = "completed"
@@ -378,18 +379,18 @@ class _EdgesBranchesMixin:
             if time.monotonic() >= deadline:
                 stop_reason = "time_slice"
                 break
-            st = self.bot.status()
-            if st.get("alive") is False or st.get("ready") is False:
-                stop_reason = "not_ready"
+            st = st0 if not steps_done else self.bot.status()
+            issue = self._short_walk_stance_error(st, min_hp_ref[0])
+            if issue or _floor_pos(st["pos"]) != confirmed:
+                stop_reason = issue or "movement_not_confirmed"
                 break
             hp_now = st.get("health")
-            if isinstance(hp_now, (int, float)) and hp_now < min_hp_ref[0]:
-                stop_reason = "hurt"
-                break
             if isinstance(hp_now, (int, float)):
                 min_hp_ref[0] = float(hp_now)
 
-            bx, by, bz = _floor_pos(st["pos"])
+            if not steps_done:
+                self._record_corridor(start_anchor)
+            bx, by, bz = confirmed
             if by >= target_y:
                 stop_reason = "reached_target_y"
                 break
@@ -461,6 +462,7 @@ class _EdgesBranchesMixin:
             if move_failure is not None:
                 stop_reason = move_failure
                 break
+            confirmed = step_pt
             steps_done += 1
             if self._budget_session is not None:
                 self._budget_session.confirmed_ascent_levels.add(step_pt[1])
@@ -492,9 +494,9 @@ class _EdgesBranchesMixin:
 
         st_end = self.bot.status()
         end_anchor = _floor_pos(st_end["pos"])
-        self._record_corridor(end_anchor)
-        if waypoints[-1] != end_anchor:
-            waypoints.append(end_anchor)
+        stop_reason = self._short_walk_stance_error(st_end, min_hp_ref[0]) or stop_reason
+        if waypoints[-1] != confirmed:
+            waypoints.append(confirmed)
         return {
             "steps_done": steps_done,
             "stop_reason": stop_reason,
@@ -1265,6 +1267,49 @@ class _EdgesBranchesMixin:
             route = [(x + i * dx, y, z + i * dz) for i in range(steps + 1)]
             if waypoints[-1] == route[-1] and all(pt in self.known_corridor_positions for pt in route):
                 self._record_partial_branch(node, branch, route, steps)
+        return True
+
+
+    def _retry_spine_descent_at_depth(
+        self, node: ShaftNode, incoming: ShaftEdge, *, geofence: Any, min_hp_ref: list[float],
+    ) -> bool:
+        if not self.radar_enabled or node.kind != "spine" or node.anchor[1] <= self.target_y + SCAN_BAND:
+            return False
+        x, y, z = node.anchor
+        tried = {branch.direction for branch in node.branches if branch.kind == "stair_down"}
+        reverse = OPPOSITE_DIR.get(incoming.direction)
+        # A level branch and a descent probe different footing. Leave recorded routes intact.
+        directions = tuple(
+            direction for direction, (dx, dz) in DIRECTIONS.items()
+            if direction != reverse and direction not in tried and all(
+                (x + dx, y + dy, z + dz) not in self.known_corridor_positions for dy in (0, 1)
+            )
+        )
+        if not directions:
+            return False
+        branches = self._probe_dry_descent(node.anchor, directions=directions, geofence=geofence, min_hp_ref=min_hp_ref)
+        if not branches:
+            return False
+        node.branches.extend(branches)
+        return True
+
+
+    def _preserve_displaced_stair_edge(self, node: ShaftNode, branch: BranchSpec, edge: dict[str, Any]) -> bool:
+        ascending = branch.kind == "stair_up"
+        waypoints = edge["waypoints"]
+        route = waypoints if ascending else _descending_waypoint_prefix(waypoints, node.anchor[1])
+        if (
+            edge["stop_reason"] not in {"unsafe_stance", "not_grounded"}
+            and tuple(edge["end_anchor"]) == waypoints[-1] and len(route) == len(waypoints)
+        ):
+            return False
+        branch.status = "pending"
+        if not ascending:
+            route = self._connect_descent_entry(node.anchor, route)
+        if route and route[0] == node.anchor:
+            height = abs(route[-1][1] - node.anchor[1])
+            if height:
+                self._record_partial_branch(node, branch, route, height)
         return True
 
 

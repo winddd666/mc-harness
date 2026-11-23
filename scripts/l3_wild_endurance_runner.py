@@ -26,6 +26,9 @@ re-apply the slice loadout) within one poll (~8s).
 
 `--print-plan` prints the exact ground-prep + reset RCON batch for a stage without touching the
 server, so scene requests can be reviewed offline before #1 triggers a live run.
+
+`MC_WORLD_ID` is a stable map identifier within the Bot API endpoint. Set it in the
+environment or `MC_ENV_FILE` and change it when the endpoint starts serving a different map.
 """
 
 from __future__ import annotations
@@ -3560,7 +3563,7 @@ def _run_live(args: argparse.Namespace) -> int:
     from httpx import TransportError
     from mc_agent.auth import TokenStore
     from mc_agent.bot import BotSession
-    from mc_agent.config import Settings
+    from mc_agent.config import Settings, parse_dotenv
     from mc_agent.errors import ApiError
     from mc_agent.harness.curriculum import CurriculumSupervisor
     from mc_agent.harness.geofence import VoidGeofence
@@ -3571,6 +3574,11 @@ def _run_live(args: argparse.Namespace) -> int:
     assert pathlib.Path(mc_agent.__file__).resolve().is_relative_to(WT_ROOT / "src")
 
     settings = Settings.load(dotenv_path=ENV_FILE)
+    world_id = os.environ.get("MC_WORLD_ID", "").strip()
+    if not world_id:
+        world_id = parse_dotenv(ENV_FILE).get("MC_WORLD_ID", "").strip()
+    if world_id:
+        os.environ["MC_WORLD_ID"] = world_id
     rec = TokenStore(token_file).get(bot_name)
     if rec is None:
         raise SystemExit(f"Missing cached token for {bot_name} in {token_file}")

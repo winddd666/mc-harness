@@ -20,8 +20,6 @@ from mc_agent.skills.mining._base import (
     normalize_dimension,
     PICKAXE_TIERS,
     SHAFT_SEAL_BLOCKS,
-    _best_pickaxe_in_inv,
-    _compute_empty_slots,
     _expected_drops_for_blocks,
     _inventory_counts,
     _inventory_counts_from_raw,
@@ -93,7 +91,6 @@ from mc_agent.skills.mining._base import (
     _is_two_step_stair,
     _is_two_block_vertical_gap,
     _descent_start_beside_anchor,
-    _descending_waypoint_prefix,
     _omitted_waypoint_index,
     _interpolate_cells,
     _floor_pos,
@@ -801,6 +798,11 @@ class _RunnerMixin:
             st_after = self.bot.status()
             hp_after = st_after.get("health")
             collar_anchor = self.nodes[self.collar_node_id].anchor
+            if ok_ret:
+                err_ret = self._short_walk_stance_error(st_after, min_hp_ref[0])
+                if err_ret is None and _floor_pos(st_after["pos"]) != collar_anchor:
+                    err_ret = "movement_not_confirmed"
+                ok_ret = err_ret is None
             result = {
                 "ok": ok_ret,
                 "requires_replan": not ok_ret,
@@ -1407,6 +1409,8 @@ class _RunnerMixin:
                 if self._backtrack_exceeds_explore_limit(edge, parent, min(cur_pos[1], node.anchor[1])):
                     if self._resume_local_branch(node.node_id, min_hp_ref=min_hp_ref):
                         continue
+                    if self._retry_spine_descent_at_depth(node, edge, geofence=geofence, min_hp_ref=min_hp_ref):
+                        continue
                     stop_reason = "shaft_rejoin_blocked"
                     break
                 ok_bt, err_bt = self._walk_waypoints(
@@ -1454,31 +1458,32 @@ class _RunnerMixin:
                     next_branch.status = "pruned"
                     next_branch.prune_reason = "offset_already_explored"
                     continue
-            if is_level or branch_kind == "stair_down":
-                stance = _floor_pos(self.bot.status()["pos"])
-                if is_level:
-                    needs_rejoin = stance[1] != node.anchor[1] or (branch_kind == "offset_retry" and stance != node.anchor)
-                else:
-                    x, y, z = node.anchor
-                    dx, dz = DIRECTIONS[next_branch.direction]
-                    # A displaced start must still connect to this branch's saved anchor.
-                    needs_rejoin = (
-                        stance not in (node.anchor, (x + 2 * dx, y - 2, z + 2 * dz))
-                        and not _descent_start_beside_anchor(stance, node.anchor, next_branch.direction)
-                    )
-                    if needs_rejoin and stance[1] < y - DEPTH_RESET_THRESHOLD:
-                        stop_reason = "movement_not_confirmed"
-                        break
-                if needs_rejoin:
-                    reached, reason = self._resume_shaft_tip(node.node_id, min_hp_ref=min_hp_ref)
-                    if not reached:
-                        if auto_relocations_this_slice < 1 and self._recover_failed_shaft_rejoin(
-                            node, stance, reason, min_hp_ref=min_hp_ref,
-                        ):
-                            auto_relocations_this_slice += 1
-                            continue
-                        stop_reason = reason or "movement_not_confirmed"
-                        break
+            stance = _floor_pos(self.bot.status()["pos"])
+            if branch_kind == "stair_up":
+                needs_rejoin = stance != node.anchor
+            elif is_level:
+                needs_rejoin = stance[1] != node.anchor[1] or (branch_kind == "offset_retry" and stance != node.anchor)
+            else:
+                x, y, z = node.anchor
+                dx, dz = DIRECTIONS[next_branch.direction]
+                # A displaced start must still connect to this branch's saved anchor.
+                needs_rejoin = (
+                    stance not in (node.anchor, (x + 2 * dx, y - 2, z + 2 * dz))
+                    and not _descent_start_beside_anchor(stance, node.anchor, next_branch.direction)
+                )
+                if needs_rejoin and stance[1] < y - DEPTH_RESET_THRESHOLD:
+                    stop_reason = "movement_not_confirmed"
+                    break
+            if needs_rejoin:
+                reached, reason = self._resume_shaft_tip(node.node_id, min_hp_ref=min_hp_ref)
+                if not reached:
+                    if auto_relocations_this_slice < 1 and self._recover_failed_shaft_rejoin(
+                        node, stance, reason, min_hp_ref=min_hp_ref,
+                    ):
+                        auto_relocations_this_slice += 1
+                        continue
+                    stop_reason = reason or "movement_not_confirmed"
+                    break
             next_branch.status = "active"
             try:
                 if branch_kind in {"stair_down", "stair_up"}:
@@ -1571,18 +1576,9 @@ class _RunnerMixin:
 
             elif branch_kind in {"stair_down", "stair_up"}:
                 end_anchor = tuple(edge_res["end_anchor"])
-                if not is_up:
-                    waypoints = edge_res["waypoints"]
-                    verified_route = _descending_waypoint_prefix(waypoints, node.anchor[1])
-                    if er == "unsafe_stance" or end_anchor != waypoints[-1] or len(verified_route) < len(waypoints):
-                        next_branch.status = "pending"
-                        verified_route = self._connect_descent_entry(node.anchor, verified_route)
-                        if verified_route and verified_route[0] == node.anchor:
-                            descent = node.anchor[1] - verified_route[-1][1]
-                            if descent > 0:
-                                self._record_partial_branch(node, next_branch, verified_route, descent)
-                        stop_reason = er if er in {"hurt", "not_ready", "pickaxe_low", "unsafe_stance"} else "movement_not_confirmed"
-                        break
+                if self._preserve_displaced_stair_edge(node, next_branch, edge_res):
+                    stop_reason = er if er in {"hurt", "not_ready", "pickaxe_low", "unsafe_stance", "not_grounded"} else "movement_not_confirmed"
+                    break
                 reached_band = (end_anchor[1] >= eff_y - 1) if is_up else (end_anchor[1] <= eff_y + 2)
 
                 fluid_trap = self._note_fluid_abort(er)
