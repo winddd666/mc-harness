@@ -64,6 +64,7 @@ from mc_agent.skills.mining._base import (
     OFFSET_RETRY_STEPS,
     NODE_REJOIN_DISTANCE,
     SPINE_DESCEND_MIN_DELTA,
+    RADAR_SPINE_DESCEND_MIN_DELTA,
     RECRAFT_PICK_DURABILITY,
     MAX_IDLE_ITERATIONS,
     MAX_IDLE_SECONDS,
@@ -1213,6 +1214,7 @@ class _RunnerMixin:
         last_excavated = len(self.excavated_positions)
         last_node_count = len(self.nodes)
         last_active_node = self.active_node_id
+        spine_descent_gap = RADAR_SPINE_DESCEND_MIN_DELTA if self.radar_enabled else SPINE_DESCEND_MIN_DELTA
         while stop_reason != "quota_reached" and time.monotonic() < deadline:
             # Spin guard: this loop is deadline-bounded only, so an iteration that neither
             # excavates, nor grows the tree, nor switches nodes would burn the whole slice
@@ -1292,12 +1294,16 @@ class _RunnerMixin:
 
             edge = node.edge_from_parent
             if (
-                node.kind == "spine" and edge is not None and not self.radar_enabled
-                and node.anchor[1] - self.target_y > SPINE_DESCEND_MIN_DELTA
+                node.kind == "spine" and (edge is not None or self.radar_enabled)
+                and node.anchor[1] - self.target_y > spine_descent_gap
                 and not any(b.kind == "stair_down" and b.branch_target_y == self.target_y for b in node.branches)
+                and (not self.radar_enabled or self._best_radar_target_for_anchor(node.anchor, at_spine=True) is None)
             ):
                 # An existing spine can still have the branch plan from its old target layer.
-                plan = self._spine_branches(edge.direction, node.anchor, geofence)
+                forward = edge.direction if edge is not None else next(
+                    (branch.direction for branch in node.branches if branch.kind == "spine_forward"), "north",
+                )
+                plan = self._spine_branches(forward, node.anchor, geofence)
                 if plan and plan[0].kind == "stair_down":
                     node.branches.insert(0, plan[0])
 

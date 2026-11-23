@@ -279,6 +279,7 @@ NODE_REJOIN_DISTANCE = 16.0
 # fishbone skeleton never emits vertical branches; when the caller raises target depth
 # mid-shaft we still must descend, otherwise the spine tunnels sideways on the stale layer.
 SPINE_DESCEND_MIN_DELTA = 4
+RADAR_SPINE_DESCEND_MIN_DELTA = 10
 # Craft a burner stone pickaxe below this total durability so the iron pick stays for ore.
 RECRAFT_PICK_DURABILITY = 100
 # Main DFS loop is deadline-bounded; bail out after this many iterations with zero progress.

@@ -65,6 +65,7 @@ from mc_agent.skills.mining._base import (
     OFFSET_RETRY_STEPS,
     NODE_REJOIN_DISTANCE,
     SPINE_DESCEND_MIN_DELTA,
+    RADAR_SPINE_DESCEND_MIN_DELTA,
     RECRAFT_PICK_DURABILITY,
     MAX_IDLE_ITERATIONS,
     MAX_IDLE_SECONDS,
@@ -908,18 +909,17 @@ class _EdgesBranchesMixin:
             ("spine_forward", forward_dir, 4),
         ]
 
-        if not self.radar_enabled:
-            out_fb: list[BranchSpec] = []
-            # Fishbone has no vertical branch by design (one shaft = one layer). If the
-            # caller switched to a deeper target_y mid-shaft, schedule a stair_down first
-            # so the tree keeps digging down instead of tunneling sideways forever.
+        rt = self._best_radar_target_for_anchor(anchor, at_spine=True)
+        if not self.radar_enabled or (rt is None and anchor[1] - self.target_y > RADAR_SPINE_DESCEND_MIN_DELTA):
+            plan: list[BranchSpec] = []
+            # Descend to the requested layer when there is no more specific radar target.
             drop = anchor[1] - self.target_y
             if drop > SPINE_DESCEND_MIN_DELTA:
                 for d in (forward_dir, left_d, right_d):
                     dx, dz = DIRECTIONS[d]
                     if self._geofence_blocked(geofence, anchor[0] + dx * 3, anchor[2] + dz * 3, action="mine_dfs_spine_drop") is not None:
                         continue
-                    out_fb.append(
+                    plan.append(
                         BranchSpec(
                             kind="stair_down",
                             direction=d,
@@ -937,7 +937,7 @@ class _EdgesBranchesMixin:
                         dx, dz = DIRECTIONS[d]
                         if self._geofence_blocked(geofence, anchor[0] + dx * 3, anchor[2] + dz * 3, action="mine_dfs_spine_climb") is not None:
                             continue
-                        out_fb.append(
+                        plan.append(
                             BranchSpec(
                                 kind="stair_up",
                                 direction=d,
@@ -950,10 +950,9 @@ class _EdgesBranchesMixin:
                 dx, dz = DIRECTIONS[d]
                 if self._geofence_blocked(geofence, anchor[0] + dx * ln, anchor[2] + dz * ln, action="mine_dfs_spine") is not None:
                     continue
-                out_fb.append(BranchSpec(kind=kind, direction=d, steps=ln))
-            return out_fb
+                plan.append(BranchSpec(kind=kind, direction=d, steps=ln))
+            return plan
 
-        rt = self._best_radar_target_for_anchor(anchor, at_spine=True)
         if not self.surgical_enabled:
             # 'v5' mode: bug-fixed original v4 Spine steering (fixed 8/4 step lengths, stair_down only, no stair_up)
             extra_descent: BranchSpec | None = None
