@@ -302,3 +302,25 @@ class MiningDFSEngine(
             and any(branch.status == "pending" for branch in active.branches)
         )
 
+    def _resume_pending_ancestor_after_retreat(self, pos: tuple[int, int, int]) -> None:
+        stop = self._explore_backtrack_stop
+        active = self.nodes.get(self.active_node_id)
+        if stop is None or active is None or active.kind != "switchback":
+            return
+        collar, target_y, landing, _ = stop
+        if (
+            collar is not self.nodes.get(self.collar_node_id) or target_y != self.target_y
+            or active.anchor != _floor_pos(landing)
+            or pos[1] <= landing[1] + DEPTH_RESET_THRESHOLD
+            or any(branch.status == "pending" for branch in active.branches)
+        ):
+            return
+        # The retreat passed the spent descent. Resume unfinished work along its approach.
+        ancestor = self.nodes.get(active.parent_id)
+        while ancestor is not None:
+            if ancestor.anchor[1] <= pos[1] and any(branch.status == "pending" for branch in ancestor.branches):
+                self.active_node_id = ancestor.node_id
+                self._explore_backtrack_stop = None
+                return
+            ancestor = self.nodes.get(ancestor.parent_id)
+

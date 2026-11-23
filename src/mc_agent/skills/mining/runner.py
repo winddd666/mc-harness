@@ -944,6 +944,8 @@ class _RunnerMixin:
                 self._init_collar(solid_pos, target_y=self.target_y, geofence=geofence, viable_dirs=viable_dirs)
         else:
             collar = self.nodes[self.collar_node_id]
+            if st0.get("on_ground") and not st0.get("in_water") and not st0.get("in_lava"):
+                self._resume_pending_ancestor_after_retreat(cur_pos)
             active = self.nodes.get(self.active_node_id or -1)
             if not self._tree_has_pending_branches():
                 self._archive_current_shaft_to_ledger(mark_exhausted=True)

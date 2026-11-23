@@ -85,6 +85,54 @@ def test_exhausted_descent_stops_before_compounding_short_backtracks(monkeypatch
     assert retreat["pos_after"][1] == collar_y
 
 
+def test_explore_after_retreat_skips_the_spent_tip_for_an_upper_pending_branch(monkeypatch) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec, DIRECTIONS
+
+    route = [(65 - y, y, 0) for y in range(65, 18, -1)]
+    world = _MockMineWorld(
+        start_pos=(46.5, 19.0, 0.5), surface_y=65,
+        inventory_items=[{"name": "diamond_pickaxe", "count": 1, "slot": 9}],
+    )
+    for x, y, z in route:
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    world.blocks[(20, 44, -1)] = "diamond_ore"
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+
+    with BotSession("tok", bot_username="ResumePendingAncestor", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=route[0], parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, 65
+        junction = engine._create_node(
+            kind="switchback", anchor=route[20], parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", route[:21]),
+            branches=[BranchSpec("stair_down", "north", 99, branch_target_y=-54)],
+        )
+        transit = engine._create_node(
+            kind="switchback", anchor=route[22], parent_id=junction.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", route[20:23]), branches=[],
+        )
+        spent = engine._create_node(
+            kind="switchback", anchor=route[-1], parent_id=transit.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", route[22:]),
+            branches=[BranchSpec("stair_down", d, 73, status="pruned", offset_tried=True) for d in DIRECTIONS],
+        )
+        args = dict(target="diamond", target_y=-54, goal_count=1, max_duration_s=20, strategy="fishbone")
+        blocked = engine.run(**args)
+        assert blocked["stop_reason"] == "shaft_rejoin_blocked"
+        assert blocked["pos_after"][1] == 19
+        assert not world.dig_log
+
+        world.pos[:] = [0.5, 65.0, 0.5]
+        world.visited_blocks.clear()
+        resumed = engine.run(**args)
+
+    assert resumed["stop_reason"] == "quota_reached"
+    assert resumed["target_gained"] == 1
+    assert min(y for _, y, _ in world.visited_blocks) >= 44
+    assert engine.collar_node_id == collar.node_id
+    assert engine.nodes[spent.node_id].edge_from_parent.waypoints == route[22:]
+
+
 @pytest.mark.parametrize("local_branch_available", [True, False])
 def test_blocked_target_level_backtrack_preserves_the_shaft(monkeypatch, local_branch_available) -> None:
     import mc_agent.skills.mining_dfs as mining
