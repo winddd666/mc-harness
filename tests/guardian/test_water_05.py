@@ -350,6 +350,77 @@ def test_melee_retreat_back_into_water_goes_to_shore_in_same_poll(monkeypatch, l
         assert shore_calls == []
 
 
+@pytest.mark.parametrize("landing", ["water", "rescan", "dry", "respawned", "respawn_at_shore_start", "loading", "clear", "blocked"])
+def test_pre_hurt_melee_retreat_hands_critical_water_landing_to_shore(monkeypatch, landing):
+    zombie = {"id": 44, "name": "zombie", "dist": 1.6, "pos": [2.1, 63, 0.5]}
+    status = {
+        "pos": [0.5, 63, 0.5], "health": 5.67, "food": 20, "oxygen": 20, "on_ground": True,
+        "alive": True, "ready": True, "dimension": "overworld", "last_death": {"t": 1},
+        "in_water": False, "nearest_hostile": zombie,
+    }
+    shore_calls = []
+
+    class BankBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                return {"events": []}
+            if action == "inventory":
+                return {"items": []}
+            if action == "get_entities" and landing == "rescan":
+                return {"entities": [{"id": 55, "name": "zombie", "pos": [0.5, 62, 0.5]}]}
+            raise AssertionError(action)
+
+    def retreat(trigger):
+        assert trigger["source"] == "pre_hurt_melee"
+        pursuer = {"id": 55, "name": "zombie", "dist": 2.1, "pos": [0.5, 62, 0.5]}
+        if landing == "blocked":
+            pursuer["blocked_by_wall"] = True
+        if landing == "clear":
+            pursuer.update(dist=6.0, pos=[-3.75, 62, 0.5])
+        if landing == "rescan":
+            del pursuer["pos"]
+        status.update(
+            pos=[2.25, 62.2, 0.5], health=0.67, in_water=landing != "dry", on_ground=False,
+            ready=landing != "loading", nearest_hostile=pursuer, last_death={"t": 2 if landing == "respawned" else 1},
+        )
+        return {"handled": True, "mode": "cover_or_flee", "status_after": dict(status),
+                "actions": [{"action": "flee", "ok": False, "reason": "unsafe_landing", "moved": 1.75}]}
+
+    def reach_shore(threat, **options):
+        shore_calls.append((threat, options))
+        if landing == "respawn_at_shore_start":
+            status.update(last_death={"t": 2}, health=20)
+            return escape_deep_water_to_shore(threat, **options)
+        status.update(pos=[3.5, 63, 0.5], in_water=False, on_ground=True)
+        return {"ok": True, "in_water": False}
+
+    guard = GenerationGuard(BankBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    escape_deep_water_to_shore = guard.combat_env.escape_deep_water_to_shore
+    monkeypatch.setattr(guard.combat_env, "has_los", lambda *_: {"clear": True})
+    monkeypatch.setattr(guard, "_run_subcortical_combat", retreat)
+    monkeypatch.setattr(guard.combat_env, "escape_deep_water_to_shore", reach_shore)
+    incident = guard.poll()
+    actions = [a["action"] for a in incident["actions"]]
+    if landing in {"water", "rescan", "respawn_at_shore_start"}:
+        assert actions == ["subcortical_combat", "escape_to_shore"]
+        assert shore_calls == [([0.5, 62, 0.5], {
+            "keep_shield": False, "shield_target_id": 55, "surface_first": False, "avoid_close_threat": True,
+            "under_attack": True, "expected_life": ("overworld", {"t": 1}),
+        })]
+        assert incident["requires_replan"]
+        if landing == "respawn_at_shore_start":
+            assert incident["actions"][-1]["result"]["mode"] == "respawned"
+            assert "death_or_connection_changed" in incident["reasons"]
+        else:
+            assert "water_float" in incident["reasons"]
+            assert incident["status"]["on_ground"] is True and incident["status"]["in_water"] is False
+    else:
+        assert actions == ["subcortical_combat"]
+        assert shore_calls == []
+
+
 def test_bug069_surface_recovery_faces_skeleton_and_swims_away_using_live_position():
     status = {
         "pos": [6378.7, 62.2, -6442.3], "health": 17, "food": 20, "oxygen": 180, "yaw": -1.5708,

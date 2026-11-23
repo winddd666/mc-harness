@@ -203,6 +203,97 @@ class _SensingMixin:
         return any(isinstance(health, (int, float)) and 0 < health <= 10.0 for health in health_samples)
 
 
+    def _check_combat_handoff_liquid(
+        self, before: dict[str, Any], current: dict[str, Any], actions: list[dict[str, Any]], *,
+        melee_warning: bool, has_shield: bool,
+    ) -> tuple[dict[str, Any], str | None]:
+        if (
+            not self._same_life(before, current)
+            or not any(a["action"] in {"subcortical_combat", "combat_or_flee"} for a in actions)
+            or any(isinstance(a.get("result"), dict) and a["result"].get("mode") == "lava_escape" for a in actions)
+        ):
+            return current, None
+        falling_over_lava = False
+        if self._nether_fast_fall(current):
+            current, falling_over_lava = self._observe_fall_contact(current, event_name="guardian.nether_fall_lava")
+        if not self._same_life(before, current):
+            return current, "death_or_connection_changed"
+        if current.get("in_lava") or falling_over_lava:
+            if current.get("in_lava"):
+                self._last_lava_contact_at = time.monotonic()
+            self._in_reflex = True
+            try:
+                actions.append(self._action("escape_lava", self.combat_env.escape_lava))
+                return self.combat_env._safe_status(current), "in_lava"
+            finally:
+                self._in_reflex = False
+        hp = current.get("health")
+        if not (
+            melee_warning and not before.get("in_water") and current.get("in_water") and not current.get("busy")
+            and isinstance(hp, (int, float)) and 0 < hp <= self.WATER_SHORE_MAX_HP
+        ):
+            return current, None
+        name, distance, entity_id, pos = self._extract_hostile_info(current)
+        if (
+            name not in PRE_HURT_MELEE_MOBS or entity_id is None or not 0 <= distance <= 3.5
+            or current["nearest_hostile"].get("blocked_by_wall")
+        ):
+            return current, None
+        self._in_reflex = True
+        try:
+            shore = self._recover_water_landing_after_retreat(
+                before, current, threat_pos=pos, threat_id=entity_id, threat_name=name,
+                has_shield=has_shield, avoid_close_threat=True, urgent=True,
+            )
+            if shore is None:
+                return current, None
+            actions.append(shore)
+            after = self.combat_env._safe_status(current)
+            return after, "water_float" if self._same_life(before, after) else "death_or_connection_changed"
+        finally:
+            self._in_reflex = False
+
+
+    def _recover_water_landing_after_retreat(
+        self, before: dict[str, Any], landing: dict[str, Any], *,
+        threat_pos: list[float] | None, threat_id: int | None, threat_name: str,
+        has_shield: bool, avoid_close_threat: bool = False, urgent: bool = False,
+    ) -> dict[str, Any] | None:
+        if (
+            not landing.get("in_water") or landing.get("in_lava")
+            or landing.get("ready") is False or landing.get("alive") is False
+            or any(landing.get(key) != before.get(key) for key in ("last_death", "dimension"))
+        ):
+            return None
+        if threat_pos is None and isinstance(threat_id, int):
+            threat_pos = self._find_hostile_position(threat_id, threat_name, timeout_s=0.35 if urgent else 0.6)
+        if urgent and not self._same_observed_melee_position(landing.get("pos"), threat_pos, max_distance=4.5):
+            return None
+        oxygen = landing.get("oxygen")
+        options = {
+            "keep_shield": has_shield or bool(landing.get("blocking")), "shield_target_id": threat_id,
+            "surface_first": isinstance(oxygen, (int, float)) and oxygen <= 0,
+            **({"avoid_close_threat": True} if avoid_close_threat else {}),
+        }
+
+        def escape() -> dict[str, Any]:
+            if not urgent:
+                return self.combat_env.escape_deep_water_to_shore(threat_pos, **options)
+            try:
+                with self.bot.limit_until(time.monotonic() + 2.5):
+                    return self.combat_env.escape_deep_water_to_shore(
+                        threat_pos, under_attack=True, expected_life=(before.get("dimension"), before.get("last_death")), **options,
+                    )
+            except _RecoveryBudgetExceeded:
+                self.combat_env._best_effort_stop(timeout_s=0.25)
+                return {"ok": False, "reason": "time_budget"}
+
+        shore = self._action("escape_to_shore", escape)
+        self._last_water_escape_at = time.monotonic()
+        self._last_water_escape_failed = not (shore.get("ok") and (shore.get("result") or {}).get("in_water") is not True)
+        return shore
+
+
     def _can_reprobe_melee_retreat(
         self, before: dict[str, Any], current: dict[str, Any], target_id: int,
     ) -> bool:

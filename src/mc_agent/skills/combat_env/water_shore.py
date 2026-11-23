@@ -304,9 +304,12 @@ class _WaterShoreMixin:
         prefer_recent_dry_bank: bool = False,
         under_attack: bool = False,
         recently_used_banks: Sequence[tuple[float, float, float]] = (),
+        expected_life: tuple[Any, Any] | None = None,
     ) -> dict[str, Any]:
         """Swim up and move toward the nearest walkable dry shoreline block (or retreat at surface)."""
         st0 = self.bot.status()
+        if expected_life is not None and (st0.get("dimension"), st0.get("last_death")) != expected_life:
+            return {"ok": False, "mode": "respawned", "in_water": bool(st0.get("in_water")), "pos_after": st0.get("pos")}
         previous_bank = self._nearby_water_bank
         self._nearby_water_bank = None
         if st0.get("alive") is False or st0.get("ready") is False:

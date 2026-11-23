@@ -957,33 +957,6 @@ class _RecoveryMixin:
             return None
         return landing if self.combat_env._on_same_footing({**before, "pos": pos}, landing) else None
 
-    def _recover_water_landing_after_retreat(
-        self, before: dict[str, Any], landing: dict[str, Any], *,
-        threat_pos: list[float] | None, threat_id: int | None, threat_name: str,
-        has_shield: bool, avoid_close_threat: bool = False,
-    ) -> dict[str, Any] | None:
-        if (
-            not landing.get("in_water") or landing.get("in_lava")
-            or landing.get("ready") is False or landing.get("alive") is False
-            or any(landing.get(key) != before.get(key) for key in ("last_death", "dimension"))
-        ):
-            return None
-        if threat_pos is None and isinstance(threat_id, int):
-            threat_pos = self._find_hostile_position(threat_id, threat_name, timeout_s=0.6)
-        oxygen = landing.get("oxygen")
-        shore = self._action(
-            "escape_to_shore",
-            lambda: self.combat_env.escape_deep_water_to_shore(
-                threat_pos, keep_shield=has_shield or bool(landing.get("blocking")),
-                shield_target_id=threat_id, surface_first=isinstance(oxygen, (int, float)) and oxygen <= 0,
-                **({"avoid_close_threat": True} if avoid_close_threat else {}),
-            ),
-        )
-        self._last_water_escape_at = time.monotonic()
-        self._last_water_escape_failed = not (shore.get("ok") and (shore.get("result") or {}).get("in_water") is not True)
-        return shore
-
-
     def _try_cornered_melee_strike(
         self, before: dict[str, Any], attacker: dict[str, Any] | None, counts: dict[str, int], *, hurt_source: str,
     ) -> dict[str, Any] | None:

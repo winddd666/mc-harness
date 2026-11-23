@@ -1694,30 +1694,15 @@ class _PollLoopMixin:
             if "death_or_connection_changed" not in reasons:
                 reasons.append("death_or_connection_changed")
             replan = True
-        if (
-            not in_lava and self._same_life(status, post_status)
-            and any(a["action"] in {"subcortical_combat", "combat_or_flee"} for a in actions)
-            and not any(
-                isinstance(a.get("result"), dict) and a["result"].get("mode") == "lava_escape" for a in actions
+        if not in_lava:
+            post_status, liquid_reason = self._check_combat_handoff_liquid(
+                status, post_status, actions,
+                melee_warning=pre_trigger is not None and pre_trigger.get("source") == "pre_hurt_melee",
+                has_shield=has_shield,
             )
-        ):
-            falling_over_lava = False
-            if self._nether_fast_fall(post_status):
-                post_status, falling_over_lava = self._observe_fall_contact(post_status, event_name="guardian.nether_fall_lava")
-            if not self._same_life(status, post_status):
-                if "death_or_connection_changed" not in reasons:
-                    reasons.append("death_or_connection_changed")
-                replan = True
-            elif post_status.get("in_lava") or falling_over_lava:
-                if post_status.get("in_lava"):
-                    self._last_lava_contact_at = time.monotonic()
-                self._in_reflex = True
-                try:
-                    actions.append(self._action("escape_lava", self.combat_env.escape_lava))
-                    post_status = self.combat_env._safe_status(post_status)
-                finally:
-                    self._in_reflex = False
-                reasons.append("in_lava")
+            if liquid_reason is not None:
+                if liquid_reason not in reasons:
+                    reasons.append(liquid_reason)
                 replan = True
         post_events_verified = False
         if actions:
