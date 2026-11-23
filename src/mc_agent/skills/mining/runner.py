@@ -1399,9 +1399,8 @@ class _RunnerMixin:
                     # to unfinished work below it before walking up the shaft.
                     if self._resume_deepest_branch(node, min_hp_ref=min_hp_ref, descendants_only=True):
                         continue
-                reached_y = min(cur_pos[1], node.anchor[1])
-                ascent_ceiling = max(reached_y, self.target_y) + DEPTH_RESET_THRESHOLD
-                if reached_y <= self.target_y + SCAN_BAND and (
+                ascent_ceiling = self._explore_backtrack_ceiling(min(cur_pos[1], node.anchor[1]))
+                if (
                     (parent is not None and parent.anchor[1] > ascent_ceiling)
                     or any(waypoint[1] > ascent_ceiling for waypoint in edge.waypoints)
                 ):
@@ -1899,7 +1898,7 @@ class _RunnerMixin:
         if stop_reason == "dig_cell_avoided":
             out_res["message"] = "当前可走分支的挖掘格处于超时冷却。请先处理障碍，或改从同层的安全站位进矿。"
         if stop_reason == "shaft_rejoin_blocked":
-            out_res["message"] = "目标层没有可直接接续的已知分支。请从同层安全位置继续探矿，或调用 climb_out 回撤。"
+            out_res["message"] = "当前深度没有可安全接续的已知分支。请从同层安全位置继续探矿，或调用 climb_out 回撤。"
         if stop_reason == "no_progress":
             if self._active_deep_branch_pending():
                 out_res["message"] = "已保留当前深度的矿道和待挖分支。请在同层确认安全站位，再继续 explore。"

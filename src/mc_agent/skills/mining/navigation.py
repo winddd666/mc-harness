@@ -1480,6 +1480,16 @@ class _NavigationMixin:
             raise
 
 
+    def _explore_backtrack_ceiling(self, floor_y: int) -> int:
+        scoped = self._budget_session
+        planned_ascent = 0
+        if scoped is not None:
+            visited = (pos[1] for pos in scoped.positions if pos in self.known_corridor_positions)
+            floor_y = min(floor_y, min(visited, default=floor_y))
+            planned_ascent = sum(y > max(floor_y, self.target_y) for y in scoped.confirmed_ascent_levels)
+        return max(floor_y, self.target_y) + planned_ascent + DEPTH_RESET_THRESHOLD
+
+
     def _should_resume_at_depth(self, node: ShaftNode, pos: tuple[int, int, int]) -> bool:
         collar = self.nodes[self.collar_node_id]
         ceiling = collar.anchor[1]

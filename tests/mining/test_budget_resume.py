@@ -540,10 +540,11 @@ def test_blocked_descent_backtrack_resumes_the_deepest_pending_node(monkeypatch)
     world.blocks[(3, 25, 0)] = "iron_ore"
     with BotSession("tok", bot_username="ResumeDeepAlternative", transport=httpx.MockTransport(world.handler)) as bot:
         engine = MacroSkills(bot).mining_dfs
-        collar = engine._create_node(kind="collar", anchor=(0, 64, -36), parent_id=None,
+        # Keep the failed walk within the explore limit so it can reach the deeper alternate.
+        collar = engine._create_node(kind="collar", anchor=(0, 36, -8), parent_id=None,
                                      edge_from_parent=None, branches=[mining.BranchSpec("stair_down", "north", 40)])
         engine.collar_node_id = collar.node_id
-        engine.collar_ceiling_y = collar.anchor[1]
+        engine.collar_ceiling_y = 64
         engine._create_node(
             kind="switchback", anchor=(2, 26, 0), parent_id=collar.node_id,
             edge_from_parent=ShaftEdge("stair_down", "east", [collar.anchor, (2, 26, 0)]),

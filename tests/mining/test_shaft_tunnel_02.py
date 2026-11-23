@@ -38,8 +38,48 @@ def test_exhausted_deep_node_tries_local_descent_and_keeps_its_shaft(monkeypatch
         assert result["stop_reason"] == "quota_reached"
         assert not walks
     else:
-        assert result["stop_reason"] == "backtrack_blocked"
-        assert walks == [route]
+        assert result["stop_reason"] == "shaft_rejoin_blocked"
+        assert result["pos_after"][1] == 28
+        assert not walks
+
+
+@pytest.mark.parametrize(("start_y", "collar_y"), [(38, 51), (42, 49)])
+def test_exhausted_descent_stops_before_compounding_short_backtracks(monkeypatch, start_y, collar_y) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec, DIRECTIONS
+
+    route = [(x, collar_y - x, 0) for x in range(collar_y - 38 + 1)]
+    world = _MockMineWorld(start_pos=(collar_y - start_y + 0.5, float(start_y), 0.5), surface_y=64)
+    for x, y, z in route:
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    world.blocks[(-1, collar_y - 1, 0)] = "bedrock"
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+
+    with BotSession("tok", bot_username="CumulativeBacktrack", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(
+            kind="collar", anchor=route[0], parent_id=None, edge_from_parent=None,
+            branches=[BranchSpec("stair_down", "west", 35)],
+        )
+        engine.collar_node_id = collar.node_id
+        engine.collar_ceiling_y = 64
+        parent = collar
+        for upper, lower in ((collar_y, 45), (45, 42), (42, 38)):
+            start, end = collar_y - upper, collar_y - lower
+            parent = engine._create_node(
+                kind="switchback", anchor=route[end], parent_id=parent.node_id,
+                edge_from_parent=ShaftEdge("stair_down", "east", route[start:end + 1]),
+                branches=[BranchSpec("stair_down", d, 20, status="pruned", offset_tried=True) for d in DIRECTIONS],
+            )
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=6)
+        explore_steps = list(world.visited_blocks)
+        retreat = engine.run(action="return_collar", max_duration_s=10)
+
+    assert result["stop_reason"] == "shaft_rejoin_blocked"
+    assert result["pos_after"][1] == 45
+    assert min(y for _, y, _ in explore_steps) <= 39
+    assert max(y for _, y, _ in explore_steps) == 45
+    assert engine.collar_node_id == collar.node_id
+    assert retreat["pos_after"][1] == collar_y
 
 
 @pytest.mark.parametrize("local_branch_available", [True, False])
