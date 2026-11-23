@@ -1195,7 +1195,20 @@ class SubcorticalInstinctController:
             snap = env.arena_snapshot(pos)
             enclosure = snap["enclosure"]
             has_weapon = any(counts.get(w, 0) > 0 or held_name == w for w in MELEE_WEAPON_ORDER)
-            if snap["enclosure"] == "carved_shaft" and env._pick_filler_block(counts) is not None:
+            pursuer_id = None
+            if (
+                enclosure == "open_cave" and not has_shield and not in_water and st.get("on_ground") is True
+                and mob_name in RANGED_MOBS and isinstance(mob_id, int) and mob_id == trig_id
+                and trigger.get("source") == "tool_interrupted_hurt" and trigger.get("hurt_source") == "arrow"
+            ):
+                pursuer_id = env.close_visible_melee(pos, hostiles, exclude_id=mob_id)
+            if pursuer_id is not None:
+                mode = "cover_or_flee"
+                retreat, _ = self.ranked_melee_retreat(
+                    env, st, pursuer_id, critical=True, verify_melee_clearance=True, live_hostiles=hostiles,
+                )
+                actions.append({"action": "flee", "entity_id": pursuer_id, "moved": retreat.get("moved_dist"), **retreat})
+            elif enclosure == "carved_shaft" and env._pick_filler_block(counts) is not None:
                 seal = env.fortify(st, lambda: env.build_tactical("full_seal", threat_pos=mob_pos))
                 actions.append(self._seal_action(seal))
                 mode = "sealed_shaft" if seal.get("ok") else "flee"

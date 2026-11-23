@@ -98,3 +98,76 @@ def test_repeated_arrow_hits_through_a_shield_prompt_cover_before_critical_healt
     assert cover_checks == ([(far["pos"], [near["pos"]], False)] if hits == 2 else [])
     assert incident["requires_replan"] is cover_found
 
+
+@pytest.mark.parametrize("scene", ["clear", "wall", "unknown", "far", "shielded", "no_safe_exit"])
+def test_arrow_interrupt_with_close_melee_checks_retreat_before_digging(monkeypatch, scene):
+    from mc_agent.skills.combat_env._base import yaw_to_unit_xz
+
+    origin = [325148.5, 21, 346960.5]
+    skeleton = {"id": 42, "name": "skeleton", "dist": 8.1, "pos": [origin[0] + 8.1, 21, origin[2]]}
+    distance = 5.0 if scene == "far" else 2.1
+    zombie = {"id": 43, "name": "zombie", "dist": distance, "pos": [origin[0], 21, origin[2] - distance]}
+    status = {
+        "pos": origin, "health": 13.83, "food": 20, "dimension": "overworld", "is_day": True,
+        "ready": True, "alive": True, "on_ground": True, "nearest_hostile": zombie,
+    }
+    writes = []
+
+    class CaveBot:
+        yaw = 0.0
+
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "inventory":
+                pick = {"name": "stone_pickaxe", "count": 1}
+                return {"items": [pick], "held": pick, "offhand": {"name": "shield"} if scene == "shielded" else None}
+            if action == "get_entities":
+                return {"entities": [zombie, skeleton]}
+            if action == "get_block":
+                x, y, z = body["pos"]
+                if z == 346959 and y == 22:
+                    if scene == "unknown":
+                        raise httpx.ReadTimeout("block was not observed")
+                    if scene == "wall":
+                        return {"name": "stone"}
+                supported = y == 20 and (scene != "no_safe_exit" or (x, z) == (325148, 346960))
+                return {"name": "stone" if supported else "air"}
+            if action == "look" and "yaw" in body:
+                self.yaw = body["yaw"]
+            if action == "control" and body.get("forward"):
+                writes.append("retreat")
+                dx, dz = yaw_to_unit_xz(self.yaw)
+                pos = [origin[0] + 2.25 * dx, origin[1], origin[2] + 2.25 * dz]
+                status.update(pos=pos, nearest_hostile={**zombie, "dist": math.dist(pos, zombie["pos"])})
+            if action == "move_to":
+                pytest.fail("expected one bounded retreat pulse")
+            return {"ok": True}
+
+    def cover(tactic):
+        assert tactic == "cover_pocket"
+        writes.append(tactic)
+        return {"ok": True}
+
+    guard = GenerationGuard(CaveBot(), EventSink(lambda _: None), checkpoint=lambda: None, skills=object())
+    monkeypatch.setattr(guard.combat_env, "arena_snapshot", lambda _pos: {"enclosure": "open_cave"})
+    monkeypatch.setattr(guard.combat_env, "build_tactical", cover)
+    outcome = guard._run_subcortical_combat({
+        "source": "tool_interrupted_hurt", "hurt_source": "arrow", "primary_type": "skeleton",
+        "primary_entity_id": skeleton["id"], "primary_pos": skeleton["pos"], "distance": 8.1,
+    })
+
+    action, *_ = outcome["actions"]
+    if scene == "clear":
+        assert writes == ["retreat"]
+        assert action["action"] == "flee" and action["entity_id"] == zombie["id"] and action["ok"]
+        assert action["target_distance_after"] > 3.5
+        assert math.dist(status["pos"], skeleton["pos"]) >= skeleton["dist"]
+    elif scene == "no_safe_exit":
+        assert writes == []
+        assert action["action"] == "flee" and not action["ok"] and action["reason"] == "no_safe_retreat"
+        assert status["pos"] == origin
+    else:
+        assert writes == ["cover_pocket"]
+        assert action["action"] == "cover_pocket" and action["ok"]
+

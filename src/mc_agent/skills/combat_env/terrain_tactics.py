@@ -165,6 +165,30 @@ class _TerrainTacticsMixin:
         return {"clear": True, "blocker": None, "dist": round(total_dist, 2)}
 
 
+    def close_visible_melee(
+        self, origin: Sequence[float], hostiles: Sequence[dict[str, Any]], *, exclude_id: int,
+    ) -> int | None:
+        """Confirm a melee pursuer within reach when the entity scan lacks wall data."""
+        deadline = time.monotonic() + 0.35
+        for entity in hostiles:
+            entity_id, point = entity.get("id"), entity.get("pos")
+            blocked = entity.get("blocked_by_wall")
+            if (
+                not isinstance(entity_id, int) or entity_id == exclude_id or blocked is True
+                or entity.get("alive") is False or _clean_block_name(entity.get("name")) not in PRE_HURT_MELEE_MOBS
+                or not isinstance(point, (list, tuple)) or len(point) < 3
+                or not all(isinstance(coord, (int, float)) and math.isfinite(coord) for coord in point[:3])
+                or math.dist(origin[:3], point[:3]) > 3.5
+            ):
+                continue
+            try:
+                if blocked is False or self.has_los(origin, point, deadline=deadline)["clear"]:
+                    return entity_id
+            except _TerrainProbeExpired:
+                break
+        return None
+
+
     def probe_ray(
         self,
         origin: Sequence[float],
