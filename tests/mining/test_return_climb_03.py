@@ -2,6 +2,54 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("stance", ["grounded", "airborne", "water", "displaced"])
+def test_descent_checks_the_landing_again_after_a_vein_scan(monkeypatch, stance) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    start, landing, ore = (0, 40, 0), (2, 38, 0), (3, 37, 0)
+    world = _MockMineWorld(start_pos=(0.5, 40.0, 0.5), surface_y=64)
+    world.blocks[start] = world.blocks[(0, 41, 0)] = "air"
+    scanned = False
+    writes_after_scan = []
+
+    def handler(request):
+        nonlocal scanned
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if scanned and endpoint in {"dig", "move_to", "control", "place"}:
+            writes_after_scan.append(endpoint)
+        response = world.handler(request)
+        if endpoint == "find_blocks" and world.pos == [2.5, 38.0, 0.5] and not scanned:
+            scanned = True
+            world.blocks[ore] = "iron_ore"
+            if stance == "displaced":
+                world.blocks[(2, 38, 1)] = world.blocks[(2, 39, 1)] = "air"
+                world.pos[:] = [2.5, 38.0, 1.5]
+        if scanned and endpoint == "status" and stance in {"airborne", "water"}:
+            status = response.json()
+            status["result"].update(on_ground=stance == "water", in_water=stance == "water")
+            return httpx.Response(200, json=status)
+        return response
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="ConfirmDescentStance", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        branch = BranchSpec("stair_down", "east", 4, branch_target_y=30)
+        collar = engine._create_node(kind="collar", anchor=start, parent_id=None, edge_from_parent=None, branches=[branch])
+        engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, start[1]
+        result = engine.run(target="iron", target_y=30, goal_count=1, max_duration_s=20, strategy="fishbone")
+
+    assert scanned
+    if stance == "grounded":
+        assert result["stop_reason"] == "quota_reached" and result["target_gained"] == world._count("raw_iron") == 1
+    else:
+        assert not writes_after_scan
+        assert result["stop_reason"] == "unsafe_stance" and not result["ok"]
+        assert result["target_gained"] == 0 and world.block_at(ore) == "iron_ore"
+        tip = engine.nodes[engine.active_node_id]
+        assert tip.anchor == landing and tip.edge_from_parent.waypoints == [start, landing]
+        assert tip.branches[0].status == "pending" and tip.branches[0].steps == 2
+
+
 @pytest.mark.parametrize("landing", ["dry", "missing_support", "lower", "retry_blocked"])
 def test_level_excavation_rejoins_after_overshooting_a_step(monkeypatch, landing) -> None:
     from mc_agent.skills.mining_dfs import BranchSpec

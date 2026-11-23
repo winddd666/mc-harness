@@ -1577,13 +1577,13 @@ class _RunnerMixin:
                 if not is_up:
                     waypoints = edge_res["waypoints"]
                     verified_route = _descending_waypoint_prefix(waypoints, node.anchor[1])
-                    if end_anchor != waypoints[-1] or len(verified_route) < len(waypoints):
+                    if er == "unsafe_stance" or end_anchor != waypoints[-1] or len(verified_route) < len(waypoints):
                         next_branch.status = "pending"
                         if verified_route and verified_route[0] == node.anchor:
                             descent = node.anchor[1] - verified_route[-1][1]
                             if descent > 0:
                                 self._record_partial_branch(node, next_branch, verified_route, descent)
-                        stop_reason = er if er in {"hurt", "not_ready", "pickaxe_low"} else "movement_not_confirmed"
+                        stop_reason = er if er in {"hurt", "not_ready", "pickaxe_low", "unsafe_stance"} else "movement_not_confirmed"
                         break
                 reached_band = (end_anchor[1] >= eff_y - 1) if is_up else (end_anchor[1] <= eff_y + 2)
 

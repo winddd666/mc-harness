@@ -135,7 +135,6 @@ class _EdgesBranchesMixin:
 
         next_stance = self.bot.status()
         confirmed = start_anchor = _floor_pos(next_stance["pos"])
-        self._record_corridor(start_anchor)
         waypoints.append(start_anchor)
 
         for _ in range(max_steps):
@@ -155,6 +154,11 @@ class _EdgesBranchesMixin:
                 min_hp_ref[0] = float(hp_now)
 
             cur = _floor_pos(st["pos"])
+            if cur != confirmed or not st.get("on_ground", True) or st.get("in_water") or st.get("in_lava"):
+                stop_reason = "unsafe_stance"
+                break
+            if not steps_done:
+                self._record_corridor(start_anchor)
             bx, by, bz = cur
             if by <= target_y:
                 stop_reason = "reached_target_y"
