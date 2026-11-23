@@ -174,7 +174,10 @@ def test_portal_reports_construction_phase_failures(monkeypatch, place_fails, co
         assert "interact" not in calls
 
 
-@pytest.mark.parametrize("scene", ["retry", "changed", "far", "fresh", "timeout", "no_position", "late_reconnect"])
+@pytest.mark.parametrize("scene", [
+    "retry", "changed", "far", "fresh", "timeout", "no_position", "late_reconnect",
+    "short_obsidian", "short_ignition", "short_both",
+])
 def test_portal_recounts_the_same_frame_before_resuming_within_budget(monkeypatch, scene) -> None:
     from mc_agent.harness.mc_tools import McToolset
 
@@ -185,9 +188,17 @@ def test_portal_recounts_the_same_frame_before_resuming_within_budget(monkeypatc
     position = [10.5, 64.0, 20.5]
     occupied = {}
     blocked = {(12, 66, 22), (12, 67, 22), (10, 68, 22), (11, 68, 22)}
-    if scene in {"fresh", "timeout"}:
+    shortages = {
+        "short_obsidian": {"obsidian": 1},
+        "short_ignition": {"flint_and_steel": 1},
+        "short_both": {"obsidian": 6, "flint_and_steel": 1},
+    }
+    missing = shortages.get(scene, {})
+    if scene in {"fresh", "timeout"} or missing:
         blocked.clear()
     bag = {"obsidian": 10, "flint_and_steel": 1}
+    for item, amount in missing.items():
+        bag[item] -= amount
     actions = []
     lit = False
     timeout_pending = scene == "timeout"
@@ -257,7 +268,14 @@ def test_portal_recounts_the_same_frame_before_resuming_within_budget(monkeypatc
             assert bag["obsidian"] == 10
             return
         assert first["portal_origin"] == origin and first["existing_obsidian"] == 0
-        if scene == "fresh":
+        if missing:
+            assert first["error"] == "missing_materials" and first["required_obsidian"] == 10
+            assert first["missing_materials"] == missing
+            assert not any(name in {"dig", "place", "interact"} for name, _ in actions)
+            for item, amount in missing.items():
+                bag[item] += amount
+            first = json.loads(tools.mc_skill_build_portal(enter=False))
+        if scene == "fresh" or missing:
             assert first["ok"] and first["placed_obsidian"] == first["obsidian_consumed"] == 10
             assert bag["obsidian"] == 0
             return
@@ -287,6 +305,7 @@ def test_portal_recounts_the_same_frame_before_resuming_within_budget(monkeypatc
         assert second["portal_origin"] == origin
         if scene == "changed":
             assert second["error"] == "missing_materials" and second["required_obsidian"] == 5
+            assert second["missing_materials"] == {"obsidian": 1}
             assert second["existing_obsidian"] == 5 and bag["obsidian"] == 4
             assert len([name for name, _ in actions if name in {"dig", "place", "interact"}]) == first_writes
         else:

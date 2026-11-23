@@ -1013,12 +1013,17 @@ class _CombatPortalMixin:
         obs_cnt = counts.get("obsidian", 0)
         fns_cnt = counts.get("flint_and_steel", 0)
         required_obsidian = len(frame) - len(existing)
-        if obs_cnt < required_obsidian or fns_cnt < 1:
+        gaps = {"obsidian": required_obsidian - obs_cnt, "flint_and_steel": 1 - fns_cnt}
+        missing = {item: amount for item, amount in gaps.items() if amount > 0}
+        if missing:
+            labels = {"obsidian": "黑曜石", "flint_and_steel": "打火石"}
+            shortage = "、".join(f"{amount} {labels[item]}" for item, amount in missing.items())
             return {
                 "ok": False, "requires_replan": True, **progress,
                 "error": "missing_materials", "required_obsidian": required_obsidian,
                 "obsidian": obs_cnt, "flint_and_steel": fns_cnt,
-                "message": f"当前门框还缺 {required_obsidian} 格黑曜石，需要一件打火石。背包有 {obs_cnt} 黑曜石、{fns_cnt} 打火石。",
+                "missing_materials": missing,
+                "message": f"建门还需补 {shortage}。当前门框还需放置 {required_obsidian} 格黑曜石。",
                 **({"unfinished_portal_origin": list(remembered)} if remembered and origin != remembered else {}),
             }
         self._unfinished_portal_frames[dimension] = origin
