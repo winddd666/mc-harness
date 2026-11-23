@@ -1148,30 +1148,31 @@ class _InventoryStationMixin:
         px: int,
         py: int,
         pz: int,
-        item: str = "crafting_table",
+        item: str = "crafting_table", *, dimension: str | None = "overworld",
     ) -> dict[str, Any] | None:
         """Carve a 1-block wall pocket over a solid floor and place a utility block there."""
         air_set = {"air", "cave_air", "void_air"}
-        fluid_or_bedrock = {"water", "lava", "flowing_water", "flowing_lava", "bedrock"}
-        non_solid = air_set | fluid_or_bedrock | {"short_grass", "tall_grass", "leaf_litter"}
-
-        def _blk_name(pos_xyz: list[int]) -> str:
-            res = self.bot.call("get_block", {"pos": pos_xyz})
-            return str(res.get("name") or res.get("block") or "air").removeprefix("minecraft:")
+        terrain = {*STAIR_FILLER_BLOCKS, "grass_block", "coarse_dirt", "podzol", "sandstone", "red_sandstone", "calcite"}
+        jobs = self.world_memory.get_conversion_jobs(dim=dimension) if self.world_memory is not None else []
+        pending_cells = {tuple(job["pos"]) for job in jobs if job["remaining"] > 0}
 
         for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             floor_pos = [px + dx, py - 1, pz + dz]
             wall_pos = [px + dx, py, pz + dz]
             try:
-                if _blk_name(floor_pos) in non_solid:
+                if tuple(wall_pos) in pending_cells or _cached_block_name(self.bot, *floor_pos) not in terrain:
                     continue
-                w_name = _blk_name(wall_pos)
-                if w_name in fluid_or_bedrock or w_name == "crafting_table":
+                w_name = _cached_block_name(self.bot, *wall_pos)
+                if w_name not in terrain and w_name not in air_set:
                     continue
                 if w_name not in air_set:
                     if w_name in BLOCK_MIN_PICKAXE_TIER or "stone" in w_name or "deepslate" in w_name:
                         self._equip_if_present(tuple(PICKAXE_TIERS))
-                    self.bot.call("dig", {"pos": wall_pos, "collect": True, "stop_on": ["death"]})
+                    dug = self.bot.call("dig", {"pos": wall_pos, "collect": True, "stop_on": ["death"]})
+                    if dug.get("interrupted_by"):
+                        return None
+                    if _cached_block_name(self.bot, *wall_pos) not in air_set:
+                        continue
                 placed = self.bot.call("place", {"item": item, "pos": wall_pos})
                 return {"ok": True, "reused": False, "carved_pocket": wall_pos, **placed}
             except ApiError:
@@ -1609,7 +1610,7 @@ class _InventoryStationMixin:
                     return {"ok": True, "reused": False, **placed}
                 except ApiError:
                     continue
-            pocket = self._carve_and_place_table(px, py, pz)
+            pocket = self._carve_and_place_table(px, py, pz, dimension=dim)
             if pocket is not None:
                 self._remember_crafting_table_placement(
                     pocket.get("pos") or pocket.get("carved_pocket"), temporary_tables,

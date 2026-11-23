@@ -992,7 +992,7 @@ class _SmeltingMixin:
                     except ApiError:
                         continue
                 if furnace_pos is None:
-                    pocket = self._carve_and_place_table(fx, fy, fz, item="furnace")
+                    pocket = self._carve_and_place_table(fx, fy, fz, item="furnace", dimension=dim)
                     if pocket is not None:
                         furnace_pos = pocket.get("pos") or pocket.get("carved_pocket")
                     else:
