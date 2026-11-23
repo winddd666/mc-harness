@@ -20,20 +20,14 @@ from mc_agent.skills.combat_env._base import (
     _is_los_transparent,
     _is_full_cover_block,
     _is_lava_block,
-    _water_requires_surface,
     _combat_status_unavailable,
     _hitbox_columns,
-    footing_blocks,
-    _is_control_signal,
-    retreat_made_progress,
     ranged_retreat_positions,
     melee_clear_for_projectile_cover,
     _is_solid_ground,
     aim_yaw_pitch,
     yaw_to_unit_xz,
     ThreatTrigger,
-    CombatOutcome,
-    CombatController,
     _TerrainProbeExpired,
     _CombatFortificationInterrupted,
 )
@@ -1299,20 +1293,26 @@ class _LavaCoverFleeMixin:
         pulse_ms = 450 if urgent else 350
         if short_step:
             pulse_ms = 300 if short_climb else 220
-        if expected_life is not None:
+
+        def recheck_retreat_leg(start: dict[str, Any], moved: float) -> dict[str, Any] | None:
             current = self._safe_status(timeout_s=0.2)
             if respawned_since(st0, current):
                 return {"ok": False, "mode": "respawned", "respawned": True, "moved_dist": 0.0, "pos_after": current.get("pos")}
-            point = current.get("pos")
+            point, origin = current.get("pos"), start.get("pos")
             same_ready_life = (
-                (current.get("dimension"), current.get("last_death")) == expected_life
+                all(current.get(key) == start.get(key) for key in ("dimension", "last_death"))
                 and current.get("ready") is True and not current.get("busy") and point
             )
             if same_ready_life and (current.get("on_ground") is False or any(current.get(k) for k in ("in_water", "submerged", "in_lava"))):
-                return {"ok": False, "mode": "flee", "reason": "unsafe_landing", "moved_dist": 0.0, "pos_after": point,
+                return {"ok": False, "mode": "flee", "reason": "unsafe_landing", "moved_dist": moved, "pos_after": point,
                         **{k: current.get(k) for k in ("on_ground", "in_water", "in_lava")}}
-            if not same_ready_life or current.get("on_ground") is not True or math.dist(point[:3], pos0[:3]) > 0.3:
-                return {"ok": False, "mode": "flee", "reason": "retreat_position_changed", "moved_dist": 0.0, "pos_after": point}
+            if not same_ready_life or current.get("on_ground") is not True or not origin or math.dist(point[:3], origin[:3]) > 0.3:
+                return {"ok": False, "mode": "flee", "reason": "retreat_position_changed", "moved_dist": moved, "pos_after": point}
+            return None
+
+        if expected_life is not None and (issue := recheck_retreat_leg(st0, 0.0)) is not None:
+            return issue
+
         def retreat_result(st: dict[str, Any]) -> dict[str, Any]:
             pos = st.get("pos") or pos0
             moved = math.hypot(float(pos[0]) - float(pos0[0]), float(pos[2]) - float(pos0[2]))
@@ -1404,6 +1404,8 @@ class _LavaCoverFleeMixin:
                 break
         else:
             return result
+        if expected_life is not None and (issue := recheck_retreat_leg(st_mid, result["moved_dist"])) is not None:
+            return issue
         goal_y, _ = route
         try:
             self.bot.call(
