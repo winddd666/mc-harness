@@ -2935,21 +2935,24 @@ def _install_bare_diamond_guard(toolset: Any) -> None:
     )
     run_agent = actor.run_mc_agent
 
-    def read_observation(path: str, *, method: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    def replan(code: str, message: str, *, requires_replan: bool = True, **details: Any) -> str:
+        return json.dumps({
+            "ok": False, "requires_replan": requires_replan, "gained": {}, "stop_reason": code,
+            "error": {"code": code, "message": message}, **details,
+        }, ensure_ascii=False)
+
+    def read_observation(path: str, *, method: str, body: dict[str, Any] | None = None) -> dict[str, Any] | str | None:
         timeout_s, imminent = toolset._clamp_tool_budget(2.0, max_s=2.0, min_s=0.0)
         if imminent:
-            return None
+            return replan(
+                "episode_deadline_imminent", "本集剩余时间不足以核对钻石装备。请结束本集。",
+                requires_replan=False,
+            )
         try:
             result = toolset.bot.call(path, body, method=method, timeout_s=timeout_s, allow_reauth=False)
         except Exception:
             return None
         return result if isinstance(result, dict) and result.get("ready") is not False else None
-
-    def replan(code: str, message: str, **details: Any) -> str:
-        return json.dumps({
-            "ok": False, "requires_replan": True, "gained": {}, "stop_reason": code,
-            "error": {"code": code, "message": message}, **details,
-        }, ensure_ascii=False)
 
     def run_with_diamond_guard(*args: Any, **kwargs: Any) -> dict:
         if kwargs.get("toolset") is not toolset or kwargs.get("target_advancement") != SHINY_GEAR:
@@ -2968,6 +2971,8 @@ def _install_bare_diamond_guard(toolset: Any) -> None:
                 and ore in {"diamond", "diamond_ore", "deepslate_diamond_ore"}
             ):
                 inventory = read_observation("inventory", method="GET")
+                if isinstance(inventory, str):
+                    return inventory
                 try:
                     counts = total_owned_counts(inventory) if inventory and isinstance(inventory.get("items"), list) else None
                 except (TypeError, ValueError, OverflowError):
@@ -2985,6 +2990,8 @@ def _install_bare_diamond_guard(toolset: Any) -> None:
                     progress = read_observation(
                         "advancements", method="POST", body={"status": "completed", "include_recipes": False},
                     )
+                    if isinstance(progress, str):
+                        return progress
                     completed = (progress or {}).get("advancements")
                     boots_verified = isinstance(completed, list) and any(
                         isinstance(row, dict) and row.get("status") == "completed"
