@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from mc_agent.bot import BotSession
+from mc_agent.harness.geofence import VoidGeofence
 from mc_agent.harness.mc_tools import McToolset
 
 
@@ -138,3 +139,60 @@ def test_low_wood_pickup_requires_a_locally_supported_approach(monkeypatch, dept
         assert lower_result["attempted_pickups"] == 0
         assert lower_result["pos_after"] == landing
         assert lower_result["skipped"][0]["reason"] == "unsafe_route"
+
+
+@pytest.mark.parametrize("terrain", ["dry_step", "gap", "water", "airborne", "fence", "two_steps"])
+def test_targeted_pickup_can_descend_only_from_a_supported_dry_step(monkeypatch, terrain):
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    bx, by, bz = 373009, 39, 395011
+    position = [bx + 0.65, by, bz + 0.5]
+    drop = [bx + 2.65, by - (2 if terrain == "two_steps" else 1), bz + 0.5]
+    fence = VoidGeofence(center_x=position[0], center_z=position[2], radius=1.25, margin=0) if terrain == "fence" else None
+    moves = []
+    collected = False
+
+    def handler(request):
+        nonlocal collected, position
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "status":
+            result = {"pos": position, "dimension": "overworld", "on_ground": terrain != "airborne"}
+        elif route == "inventory":
+            result = {"items": [{"name": "raw_iron", "count": 1}] if collected else []}
+        elif route == "get_entities":
+            result = {"entities": [] if collected else [{"id": 3316033, "item": "raw_ironx1", "pos": drop}]}
+        elif route == "get_block":
+            x, y, z = body["pos"]
+            name = "air"
+            if z == bz:
+                if x <= bx and y == by - 1:
+                    name = "stone"
+                elif x > bx and y == drop[1] - 1 and terrain != "gap":
+                    name = "water" if terrain == "water" else "stone"
+            result = {"name": name}
+        elif route == "move_to":
+            assert terrain == "dry_step"
+            moves.append(body)
+            position = [body[k] for k in ("x", "y", "z")]
+            collected = True
+            result = {"pos": position}
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot, geofence=fence)
+        outcome = json.loads(tools.mc_skill_collect_drops(radius=6, max_pickups=1, item_types=["raw_iron"]))
+        bag = json.loads(tools.mc_inventory())["result"]["items"]
+
+    if terrain == "dry_step":
+        assert outcome["ok"] and outcome["gained"] == {"raw_iron": 1}
+        assert bag == [{"name": "raw_iron", "count": 1}]
+        assert outcome["moved_to"][0]["pos"] == drop
+        move, = moves
+        assert [move[k] for k in ("x", "y", "z")] == drop and move["range"] == 0.25
+        assert move["stop_on"] == ["hurt", "death"] and move["timeout"] <= 1600
+    else:
+        assert not moves and not bag and not outcome["gained"]
+        assert outcome["attempted_pickups"] == 0
+        assert outcome["skipped"][0]["reason"] == ("height_difference" if terrain == "two_steps" else "unsafe_route")
