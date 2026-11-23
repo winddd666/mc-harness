@@ -763,7 +763,7 @@ def test_step_requires_settled_arrival_on_requested_layer(landing_y, on_ground, 
     monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
     with BotSession("tok", bot_username="WrongLevelStep", transport=httpx.MockTransport(handler)) as bot:
         engine = MacroSkills(bot).mining_dfs
-        monkeypatch.setattr(engine, "_move_exact", lambda cell: False)
+        monkeypatch.setattr(engine, "_move_exact", lambda cell, **kwargs: False)
         monkeypatch.setattr(engine, "_hop_up_to", lambda cell: False)
         assert engine._step_to((1, 21, 0)) is False
 

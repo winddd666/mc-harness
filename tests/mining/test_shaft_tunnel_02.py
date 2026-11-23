@@ -518,8 +518,9 @@ def test_stair_control_aims_toward_the_landing(dz, dy, monkeypatch) -> None:
     assert len(controls) == 1
 
 
-@pytest.mark.parametrize("beyond", ["dry", "cliff", "unobserved", "deep_drop"])
-def test_descending_move_never_falls_back_to_unchecked_forward_control(monkeypatch, beyond) -> None:
+@pytest.mark.parametrize("beyond", ["dry", "cliff", "unobserved", "read_timeout", "deep_drop"])
+@pytest.mark.parametrize("recorded", [False, True], ids=["excavated", "recorded"])
+def test_descending_move_never_falls_back_to_unchecked_forward_control(monkeypatch, beyond, recorded) -> None:
     step_y = 78 if beyond == "deep_drop" else 82
     start, step = (0, 83, 0), (0, step_y, 1)
     world = _MockMineWorld(start_pos=(0.5, 83.0, 0.5), surface_y=100)
@@ -536,8 +537,11 @@ def test_descending_move_never_falls_back_to_unchecked_forward_control(monkeypat
         endpoint = request.url.path.rsplit("/", 1)[-1]
         if endpoint == "move_to":
             return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
-        if endpoint == "get_block" and beyond == "unobserved" and json.loads(request.content)["pos"] == [0, 81, 2]:
-            return httpx.Response(200, json={"ok": False, "error": {"code": "chunk_not_loaded"}})
+        if endpoint == "get_block" and json.loads(request.content)["pos"] == [0, 81, 2]:
+            if beyond == "unobserved":
+                return httpx.Response(200, json={"ok": False, "error": {"code": "chunk_not_loaded"}})
+            if beyond == "read_timeout":
+                raise httpx.ReadTimeout("runout block read timed out")
         if endpoint == "control":
             controls.append(json.loads(request.content))
             world.pos[:] = [0.5, 82.0, 1.5] if beyond == "dry" else [0.5, 60.0, 2.5]
@@ -545,14 +549,18 @@ def test_descending_move_never_falls_back_to_unchecked_forward_control(monkeypat
 
     with BotSession("tok", bot_username="StairRunout", transport=httpx.MockTransport(handler)) as bot:
         engine = MacroSkills(bot).mining_dfs
-        result = engine._move_excavated_step(step, from_cell=start, head_cells=[(0, step_y + 1, 1)], cache={},
-                                             deadline=math.inf, min_hp=20.0)
+        if recorded:
+            moved, _ = engine._walk_waypoints([start, step], min_hp_ref=[20.0])
+            assert moved is (beyond == "dry")
+        else:
+            failure = engine._move_excavated_step(step, from_cell=start, head_cells=[(0, step_y + 1, 1)], cache={},
+                                                   deadline=math.inf, min_hp=20.0)
+            assert failure == (None if beyond == "dry" else "movement_not_confirmed")
 
     if beyond == "dry":
-        assert result is None and len(controls) == 1
+        assert len(controls) == 1
         assert world.pos == [0.5, 82.0, 1.5]
     else:
         assert not controls
-        assert result == "movement_not_confirmed"
         assert world.pos == [0.5, 83.0, 0.5]
 

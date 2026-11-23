@@ -731,7 +731,7 @@ class _NavigationMixin:
                         return False
                     y -= 1
                 reached |= (bx, bz) == (x, z)
-        except ApiError:
+        except (ApiError, httpx.HTTPError):
             return False
         return reached
 
@@ -806,7 +806,8 @@ class _NavigationMixin:
         )
         if jump_first and self._hop_up_to(cell, repair_support=repair_support):
             return True
-        if self._move_exact(cell):
+        descending = from_cell is not None and cell[1] < from_cell[1]
+        if self._move_exact(cell, verify_runout=descending):
             return True
         if not jump_first and self._hop_up_to(cell):
             return True
@@ -816,12 +817,15 @@ class _NavigationMixin:
             return False
         if not grounded:
             return False
-        dx = cell[0] + 0.5 - float(pos[0])
-        dz = cell[2] + 0.5 - float(pos[2])
-        if max(abs(dx), abs(dz)) > 1.6:
-            return False
-        yaw = math.atan2(-dx, -dz)
         for jump in (True, False):
+            dx = cell[0] + 0.5 - float(pos[0])
+            dz = cell[2] + 0.5 - float(pos[2])
+            if max(abs(dx), abs(dz)) > 1.6:
+                return False
+            verify_runout = descending or cell[1] < math.floor(pos[1])
+            if verify_runout and not self._control_runout_is_safe(pos, cell, ms=650, jump=jump):
+                continue
+            yaw = math.atan2(-dx, -dz)
             try:
                 self.bot.call(
                     "control",
@@ -838,6 +842,7 @@ class _NavigationMixin:
                 return False
             if _floor_pos(position) == cell:
                 return True
+            pos = position
         return False
 
 
@@ -1159,7 +1164,8 @@ class _NavigationMixin:
                     continue
             if deadline is not None and time.monotonic() >= deadline:
                 return False, "walk_time_slice"
-            if self._move_exact(wp):
+            descending = wp[1] < cur[1]
+            if self._move_exact(wp, verify_runout=descending):
                 continue
             dx_w = wp[0] - cur[0]
             dy_w = wp[1] - cur[1]
@@ -1185,14 +1191,14 @@ class _NavigationMixin:
                 continue
             cleared = self._clear_incidental_obstruction_only(wp)
             self.dug_during_return += cleared
-            if cleared > 0 and self._move_exact(wp):
+            if cleared > 0 and self._move_exact(wp, verify_runout=descending):
                 continue
             # A recorded corridor cell that got filled in (collapse / inflow debris) used to end
             # the walk here ("backtrack_blocked") and force a full staircase re-dig (live s12/s15).
             repaired = self._clear_route_obstruction(wp)
             if repaired > 0:
                 self.dug_during_return += repaired
-                if self._move_exact(wp):
+                if self._move_exact(wp, verify_runout=descending):
                     continue
             try:
                 feet = self._get_block_name((wp[0], wp[1], wp[2]))
