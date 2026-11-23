@@ -930,14 +930,15 @@ class _CollarRadarMixin:
     ) -> bool:
         if reason != "cannot_reach_nearest_node" or pos[1] > node.anchor[1]:
             return False
-        if pos[1] == node.anchor[1]:
-            # An unsafe landing can leave a viable descent at the current dry stance.
+        deep_branch = self._active_deep_branch_pending()
+        if pos[1] == node.anchor[1] or (not deep_branch and node.kind == "spine" and math.dist(pos, node.anchor) <= 3.5):
+            # A nearby ledge above the target can offer a dry descent even close to the collar.
             return (
                 pos[1] > self.target_y + 10
                 and _floor_pos(self.bot.status()["pos"]) == pos
                 and self._resume_explore_at_depth(node, pos, min_hp_ref=min_hp_ref)
             )
-        if not self._active_deep_branch_pending():
+        if not deep_branch:
             return False
         current = _floor_pos(self.bot.status()["pos"])
         if current[1] > pos[1]:

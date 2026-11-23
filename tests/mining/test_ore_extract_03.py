@@ -2,6 +2,56 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("floor", ["stone", "water", "air"])
+@pytest.mark.parametrize("strategy", ["radar", "fishbone"])
+def test_blocked_shallow_spine_rejoins_from_a_dry_ledge(monkeypatch, floor, strategy) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    start, spine_anchor, collar_anchor = (3, 88, 2), (1, 89, 0), (-14, 103, 0)
+    ore = (3, 86, 4)
+    world = _MockMineWorld(start_pos=(3.4, 88.0, 2.6), surface_y=103)
+    for x, y, z in (start, spine_anchor):
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    world.blocks[(3, 87, 2)] = floor
+    world.blocks[ore] = "iron_ore"
+    for x, z in ((2, 2), (4, 2), (3, 1)):
+        world.blocks[(x, 86, z)] = "bedrock"
+    rejected = []
+
+    def handler(request):
+        if request.url.path.endswith("/move_to"):
+            args = json.loads(request.content)
+            target = tuple(math.floor(args[axis]) for axis in "xyz")
+            if target == spine_anchor:
+                rejected.append(target)
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="ShallowSpineRejoin", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=collar_anchor, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, collar_anchor[1]
+        saved_edge = ShaftEdge("stair_down", "east", [collar_anchor, spine_anchor])
+        spine = engine._create_node(
+            kind="spine", anchor=spine_anchor, parent_id=collar.node_id, edge_from_parent=saved_edge,
+            branches=[BranchSpec("spine_forward", "east", 7)],
+        )
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20, strategy=strategy)
+
+    assert rejected == [spine_anchor]
+    if floor == "stone":
+        assert result["stop_reason"] == "quota_reached" and result["target_gained"] == world._count("raw_iron") == 1
+        assert result["pos_after"][1] == ore[1]
+        assert engine.nodes[engine.collar_node_id].anchor == start
+        archived = next(shaft for shaft in engine.ledger.saved_shafts if shaft["collar_anchor"] == list(collar_anchor))
+        assert not archived["retired"]
+    else:
+        assert result["stop_reason"] == "cannot_reach_nearest_node" and engine.active_node_id == spine.node_id
+        assert engine.nodes[engine.collar_node_id] is collar and spine.edge_from_parent is saved_edge
+        assert not world.dig_log and not world.place_log and not world.visited_blocks
+
+
 @pytest.mark.parametrize("strategy", ["radar", "v5"])
 @pytest.mark.parametrize(("target_y", "root", "wet_approach"), [
     (-54, False, False), (-54, True, False), (11, False, False), (-54, False, True),
