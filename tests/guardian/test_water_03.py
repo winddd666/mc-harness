@@ -686,14 +686,20 @@ def test_lava_escape_skips_a_shore_path_that_left_the_bot_at_the_same_rim(monkey
         assert headings[0] < 0 < headings[1]
 
 
-@pytest.mark.parametrize("water_floor", ["stone", "lava", "air"])
+@pytest.mark.parametrize("water_floor, offset, path_floor", [
+    ("stone", (1, 0), "stone"), ("lava", (1, 0), "stone"), ("air", (1, 0), "stone"),
+    ("stone", (2, 0), "stone"), ("stone", (2, 0), "lava"),
+    ("stone", (1, 1), "stone"), ("stone", (1, 1), "air"),
+])
 @pytest.mark.parametrize("entry", ["poll", "boundary", "tool"])
-def test_critical_post_lava_burning_can_douse_in_verified_adjacent_water(monkeypatch, water_floor, entry):
+def test_critical_post_lava_burning_can_douse_in_verified_adjacent_water(monkeypatch, water_floor, offset, path_floor, entry):
     status = {
         "pos": [0.5, 63.6, 0.5], "health": 5, "food": 20, "dimension": "overworld",
         "ready": True, "alive": True, "in_water": False, "in_lava": True, "on_ground": False, "on_fire": True,
     }
     targets = []
+    wx, wz = offset
+    safe = water_floor == path_floor == "stone"
 
     class CaveBot:
         def call(self, action, body=None, **kwargs):
@@ -705,8 +711,8 @@ def test_critical_post_lava_burning_can_douse_in_verified_adjacent_water(monkeyp
                 return {"items": [{"name": "cooked_beef", "count": 2}]}
             if action == "get_block":
                 x, y, z = body["pos"]
-                blocks = {(0, 63, 0): "stone", (1, 63, 0): "water", (1, 62, 0): water_floor}
-                return {"name": blocks.get((x, y, z), "air")}
+                blocks = {(0, 63, 0): "stone", (wx, 63, wz): "water", (wx, 62, wz): water_floor}
+                return {"name": blocks.get((x, y, z), path_floor if y == 63 else "air")}
             if action == "move_to":
                 targets.append([body[k] for k in ("x", "y", "z")])
                 status.update(pos=targets[-1], in_water=True, on_fire=False)
@@ -729,10 +735,10 @@ def test_critical_post_lava_burning_can_douse_in_verified_adjacent_water(monkeyp
         receipt = guard.handle_preemption(
             {"source": "boundary_threat", "primary_type": "lava"}, interrupted_name="mc_skill_mine_dfs",
         )
-        assert receipt["status_after"]["in_water"] is (water_floor == "stone")
+        assert receipt["status_after"]["in_water"] is safe
     escape_event, douse = (event for event in events if event["type"] == "guardian.action.completed")
     assert escape_event["action"] == ("boundary_escape_lava" if entry == "boundary" else "escape_lava")
     assert douse["action"] == "douse_in_water"
-    assert douse["ok"] is (water_floor == "stone")
-    assert targets == ([[1.5, 63, 0.5]] if water_floor == "stone" else [])
+    assert douse["ok"] is safe
+    assert targets == ([[wx + 0.5, 63, wz + 0.5]] if safe else [])
 
