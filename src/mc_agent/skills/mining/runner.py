@@ -20,8 +20,6 @@ from mc_agent.skills.mining._base import (
     normalize_dimension,
     PICKAXE_TIERS,
     SHAFT_SEAL_BLOCKS,
-    _best_pickaxe_in_inv,
-    _compute_empty_slots,
     _expected_drops_for_blocks,
     _inventory_counts,
     _inventory_counts_from_raw,
@@ -801,6 +799,11 @@ class _RunnerMixin:
             st_after = self.bot.status()
             hp_after = st_after.get("health")
             collar_anchor = self.nodes[self.collar_node_id].anchor
+            if ok_ret:
+                err_ret = self._short_walk_stance_error(st_after, min_hp_ref[0])
+                if err_ret is None and _floor_pos(st_after["pos"]) != collar_anchor:
+                    err_ret = "movement_not_confirmed"
+                ok_ret = err_ret is None
             result = {
                 "ok": ok_ret,
                 "requires_replan": not ok_ret,

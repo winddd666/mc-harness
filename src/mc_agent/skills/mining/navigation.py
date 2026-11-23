@@ -1302,8 +1302,9 @@ class _NavigationMixin:
         if deadline is not None and time.monotonic() >= deadline:
             return False, "walk_time_slice"
         st = self.bot.status()
-        if st.get("alive") is False or st.get("ready") is False:
-            return False, "not_ready"
+        issue = self._recorded_walk_interruption(st, min_hp_ref[0])
+        if issue not in (None, "not_grounded") or st.get("in_water") or st.get("in_lava") or st.get("submerged"):
+            return False, issue or "not_grounded"
         self._align_legacy_soul_sand_collar(st)
         if st.get("on_ground", True):
             cur_pos = _floor_pos(st["pos"])
@@ -1311,6 +1312,9 @@ class _NavigationMixin:
             settled, grounded = self._settled_position(st["pos"])
             if not grounded:
                 return False, "not_grounded"
+            scoped = self._budget_session
+            if scoped is not None and (issue := self._short_walk_stance_error(scoped.last_status, min_hp_ref[0])):
+                return False, issue
             cur_pos = _floor_pos(settled)
         # A slice can end between nodes. Resume the recorded edge toward the
         # goal subtree, without first walking to the far end and doubling back.
