@@ -1304,13 +1304,15 @@ class _LavaCoverFleeMixin:
             if respawned_since(st0, current):
                 return {"ok": False, "mode": "respawned", "respawned": True, "moved_dist": 0.0, "pos_after": current.get("pos")}
             point = current.get("pos")
-            if (
-                (current.get("dimension"), current.get("last_death")) != expected_life
-                or current.get("ready") is not True or current.get("on_ground") is not True
-                or any(current.get(key) for key in ("in_lava", "in_water", "submerged"))
-                or not point or math.dist(point[:3], pos0[:3]) > 0.3
-            ):
-                return {"ok": False, "mode": "flee", "reason": "retreat_position_changed", "moved_dist": 0.0}
+            same_ready_life = (
+                (current.get("dimension"), current.get("last_death")) == expected_life
+                and current.get("ready") is True and not current.get("busy") and point
+            )
+            if same_ready_life and (current.get("on_ground") is False or any(current.get(k) for k in ("in_water", "submerged", "in_lava"))):
+                return {"ok": False, "mode": "flee", "reason": "unsafe_landing", "moved_dist": 0.0, "pos_after": point,
+                        **{k: current.get(k) for k in ("on_ground", "in_water", "in_lava")}}
+            if not same_ready_life or current.get("on_ground") is not True or math.dist(point[:3], pos0[:3]) > 0.3:
+                return {"ok": False, "mode": "flee", "reason": "retreat_position_changed", "moved_dist": 0.0, "pos_after": point}
         def retreat_result(st: dict[str, Any]) -> dict[str, Any]:
             pos = st.get("pos") or pos0
             moved = math.hypot(float(pos[0]) - float(pos0[0]), float(pos[2]) - float(pos0[2]))

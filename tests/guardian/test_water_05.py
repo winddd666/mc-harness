@@ -244,7 +244,10 @@ def test_poll_enters_water_near_recent_shooter_before_next_hurt(monkeypatch, rec
 
 
 @pytest.mark.parametrize("respawned", [False, True])
-def test_ranged_knockback_into_water_goes_to_shore_in_same_poll(monkeypatch, respawned):
+@pytest.mark.parametrize("during_probe", [False, True])
+def test_ranged_knockback_into_water_goes_to_shore_in_same_poll(monkeypatch, respawned, during_probe):
+    from mc_agent.skills.combat_env import CombatEnv
+
     shooter = {"id": 44, "name": "skeleton", "dist": 6.0, "pos": [6.5, 67.0, 0.5]}
     status = {
         "pos": [0.5, 63.2, 0.5], "health": 9.5, "food": 20, "oxygen": 400,
@@ -252,6 +255,7 @@ def test_ranged_knockback_into_water_goes_to_shore_in_same_poll(monkeypatch, res
         "dimension": "overworld", "last_death": {"t": 1}, "nearest_hostile": shooter,
     }
     shore_calls = []
+    retreat_writes = []
 
     class RiverBot:
         def call(self, action, body=None, **kwargs):
@@ -261,14 +265,21 @@ def test_ranged_knockback_into_water_goes_to_shore_in_same_poll(monkeypatch, res
                 return {"events": [] if kwargs["params"]["since"] else [{"seq": 1, "type": "hurt", "source": "arrow"}]}
             if action == "inventory":
                 return {"items": []}
+            if action == "get_entities":
+                return {"entities": [shooter]}
+            if action in {"look", "control", "move_to"}:
+                retreat_writes.append(action)
             return {"ok": True}
+
+    def enter_water():
+        status.update(in_water=True, health=1.5, pos=[-1.5, 62.6, 0.5], on_ground=False)
+        if respawned:
+            status["last_death"] = {"t": 2}
 
     def fall_into_water(_pos, *, wait_for_ground, expected_life):
         assert wait_for_ground is True
         assert expected_life == ("overworld", {"t": 1})
-        status.update(in_water=True, health=1.5, pos=[-1.5, 62.6, 0.5])
-        if respawned:
-            status["last_death"] = {"t": 2}
+        enter_water()
         return {"ok": False, "mode": "flee", "reason": "unsafe_landing", "moved_dist": 0.0}
 
     def reach_shore(attacker_pos, *, keep_shield, shield_target_id, surface_first):
@@ -277,12 +288,31 @@ def test_ranged_knockback_into_water_goes_to_shore_in_same_poll(monkeypatch, res
         return {"ok": True, "in_water": False}
 
     guard = GenerationGuard(RiverBot(), EventSink(lambda _: None), checkpoint=lambda: None)
-    monkeypatch.setattr(guard.combat_env, "flee", fall_into_water)
+    if during_probe:
+        status.update(pos=[0.5, 63, 0.5], on_ground=True)
+        monkeypatch.setattr(CombatEnv, "seek_natural_cover", lambda *_args, **_kwargs: {"ok": False})
+        monkeypatch.setattr(guard.combat_env, "dig_cover_pocket", lambda *_args: {"ok": False, "reason": "no_filler_block"})
+        monkeypatch.setattr(guard.combat_env, "arena_snapshot", lambda _pos: {"enclosure": "surface"})
+
+        probe_count = 0
+
+        def probe(*_args, **_kwargs):
+            nonlocal probe_count
+            probe_count += 1
+            if probe_count <= 2:
+                return None  # No initial lateral sidestep before ordinary retreat planning.
+            enter_water()
+            return 63, False
+
+        monkeypatch.setattr(guard.combat_env, "probe_retreat", probe)
+    else:
+        monkeypatch.setattr(guard.combat_env, "flee", fall_into_water)
     monkeypatch.setattr(guard.combat_env, "escape_deep_water_to_shore", reach_shore)
 
     incident = guard.poll()
 
-    names = [action["action"] for action in incident["actions"]]
+    names = [action["action"] for action in incident["actions"] if not during_probe or action["action"] != "dig_cover"]
+    assert retreat_writes == []
     if respawned:
         assert names == ["combat_or_flee"]
         assert shore_calls == []
