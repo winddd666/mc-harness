@@ -466,7 +466,7 @@ class _ClimbDropsMixin:
                         "climbed": y_part - start_y,
                         "target_y": target_y,
                         "minimum_y": minimum_y,
-                        "reached": reached,
+                        "reached": reached and not hurt,
                         "attempts": 0,
                         "method": "walk",
                     }
@@ -519,8 +519,46 @@ class _ClimbDropsMixin:
             dirs.remove(self._climb_dir)
             dirs.insert(0, self._climb_dir)
         attempts = 0
-        while time.monotonic() < deadline and attempts < max_attempts:
+        interrupted_by = None
+
+        def observed_interruption(status: dict[str, Any], minimum_health: float) -> str | None:
+            if status.get("alive") is False:
+                return "life_changed"
+            if status.get("ready") is False:
+                return "not_ready"
+            health = status.get("health")
+            if isinstance(health, (int, float)) and health < minimum_health:
+                return "hurt"
+            return None
+
+        def construct(primitive: str, **kwargs: Any) -> dict[str, Any]:
+            nonlocal stance, interrupted_by
+            previous_health = stance.get("health")
+            minimum_health = max(hp_ref[0], previous_health) if isinstance(previous_health, (int, float)) else hp_ref[0]
+            try:
+                result = self._escape_primitive(primitive, deadline=deadline, **kwargs)
+            except ApiError as err:
+                result = {"last_error": {"code": err.code}}
+            except (ValueError, KeyError, TypeError):
+                result = {}
+            codes = {result.get("stop_reason"), (result.get("last_error") or {}).get("code")}
+            if codes & {"died", "dead", "death", "life_changed", "body_changed"}:
+                interrupted_by = "life_changed"
+            else:
+                interrupted_by = next((code for code in ("hurt", "interrupted", "not_ready") if code in codes), None)
+            try:
+                stance = self.bot.status()
+            except (ApiError, _MiningDeadline):
+                if not interrupted_by:
+                    raise
+            interrupted_by = interrupted_by or observed_interruption(stance, minimum_health)
+            return result
+
+        while not interrupted_by and time.monotonic() < deadline and attempts < max_attempts:
             stance = self.bot.status()
+            interrupted_by = observed_interruption(stance, hp_ref[0])
+            if interrupted_by:
+                break
             cur_cell = _floor_pos(stance.get("pos") or [0, 64, 0])
             cur_y = cur_cell[1]
             at_height = cur_y >= minimum_y
@@ -538,14 +576,10 @@ class _ClimbDropsMixin:
                     continue
                 attempts += 1
                 failed.add(("stair", d))
-                try:
-                    self._escape_primitive("dig_staircase", deadline=deadline,
-                                           direction=d, steps=1, vertical="up", stop_on_ore=False)
-                except (ApiError, ValueError, KeyError, TypeError):
-                    if self._active_geofence is not None and self._active_geofence.enabled:
-                        stance = self.bot.status()
-                    continue
-                stance = self.bot.status()
+                construct("dig_staircase", direction=d, steps=1, vertical="up", stop_on_ore=False)
+                if interrupted_by:
+                    failed.discard(("stair", d))
+                    break
                 gained = _floor_pos(stance.get("pos") or [0, cur_y, 0])[1] - int(cur_y)
                 if gained > 0:
                     self._climb_failures.pop(cur_cell, None)
@@ -553,6 +587,8 @@ class _ClimbDropsMixin:
                     moved += gained
                     cur_y += gained
                     break          # keep using the direction that just worked
+            if interrupted_by:
+                break
             if moved > 0:
                 continue
             if time.monotonic() >= deadline or attempts >= max_attempts:
@@ -563,11 +599,9 @@ class _ClimbDropsMixin:
             ):
                 failed.add(("pillar", "pillar"))
                 attempts += 1
-                try:
-                    self._escape_primitive("dig_staircase", deadline=deadline,
-                                           direction="pillar", steps=1, vertical="pillar", stop_on_ore=False)
-                except (ApiError, ValueError, KeyError, TypeError):
-                    pass
+                construct("dig_staircase", direction="pillar", steps=1, vertical="pillar", stop_on_ore=False)
+                if interrupted_by:
+                    failed.discard(("pillar", "pillar"))
                 continue
             # Tunnel sideways to clear a blocked ascent, or toward the fence interior
             # without climbing higher once the height target is met.
@@ -585,17 +619,14 @@ class _ClimbDropsMixin:
                 failed.add(("tunnel", d))
                 attempts += 1
                 try:
-                    tunnel = self._escape_primitive("dig_level_tunnel", deadline=deadline,
-                                                    direction=d, steps=steps, stop_on_ore=False)
+                    tunnel = construct("dig_level_tunnel", direction=d, steps=steps, stop_on_ore=False)
                 except _MiningDeadline:
                     failed.discard(("tunnel", d))
                     raise
-                except (ApiError, ValueError, KeyError, TypeError):
-                    continue
-                if tunnel.get("stop_reason") == "time_slice":
+                if interrupted_by or tunnel.get("stop_reason") == "time_slice":
                     failed.discard(("tunnel", d))
                     break
-                after = _floor_pos(self.bot.status().get("pos") or [0, cur_y, 0])
+                after = _floor_pos(stance.get("pos") or [0, cur_y, 0])
                 if after != before:
                     self._climb_dir = d
                     escaped = True
@@ -603,12 +634,12 @@ class _ClimbDropsMixin:
             if escaped:
                 continue
             break
-        end_status = self.bot.status()
-        end_y = _floor_pos(end_status.get("pos") or [0, 64, 0])[1]
-        reached = self._climb_target_reached(end_status, minimum_y)
+        end_status = stance if interrupted_by else self.bot.status()
+        end_y = _floor_pos(end_status.get("pos") or [0, start_y, 0])[1]
+        reached = not interrupted_by and self._climb_target_reached(end_status, minimum_y)
         if reached:
             self._detach_retired_shaft()
-        return {
+        result = {
             "start_y": start_y,
             "end_y": end_y,
             "climbed": end_y - start_y,
@@ -618,6 +649,9 @@ class _ClimbDropsMixin:
             "attempts": attempts,
             "method": method if not walked else f"{method}+stair",
         }
+        if interrupted_by:
+            result["interrupted_by"] = interrupted_by
+        return result
 
 
     @staticmethod

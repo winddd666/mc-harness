@@ -146,7 +146,7 @@ class _RunnerMixin:
                                strategy=strategy, deadline=scoped.deadline)
             if is_climb:
                 result["budget_effective_s"] = budget
-                if result.get("stop_reason") == "surface_reached":
+                if result.get("stop_reason") == "surface_reached" or (result.get("climb") or {}).get("interrupted_by"):
                     result.update(pos_before=scoped.first_pos, pos_after=scoped.last_status.get("raw_pos", scoped.last_status.get("pos")))
             self._confirm_climb_slice_progress(result, scoped)
             if act == "explore":
@@ -574,8 +574,7 @@ class _RunnerMixin:
             made_progress = climb["climbed"] > 0 or progressed_inward or progressed_on_route
             interrupted = climb.get("interrupted_by")
             ok_climb = bool(climb["reached"]) and not interrupted
-            # Never hand control back while the bot is floating: live n0152 drowned during the
-            # model's next (empty) turns after unstick left it in_water.
+            # Finish the water escape before returning if the ascent was safe to continue.
             wet_after = False
             try:
                 if not interrupted and self.bot.status().get("in_water"):
@@ -603,11 +602,11 @@ class _RunnerMixin:
                 "action": "climb_out",
                 "strategy": self.strategy,
                 "stop_reason": "surface_reached" if ok_climb else (
-                    "climb_progress" if made_progress else interrupted or "climb_blocked"
+                    "climb_progress" if made_progress and interrupted in {None, "hurt"} else interrupted or "climb_blocked"
                 ),
                 "climb": climb,
                 "message": (
-                    "沿记录路线回撤时受伤，已停止本轮。请先确认附近威胁和站位。" if interrupted
+                    "爬升已中断。请先确认当前站位和附近威胁。" if interrupted
                     else self._climb_arrival_message(climb) if ok_climb
                     else (self._climb_progress_message(climb)
                           if made_progress else "所有爬升方向均无法推进，请先处理障碍或换位置，避免原地重复 climb_out。")
@@ -921,11 +920,12 @@ class _RunnerMixin:
                         "requires_replan": True,
                         "action": act,
                         "strategy": self.strategy,
-                        "stop_reason": "needs_surface_climb",
+                        "stop_reason": climb.get("interrupted_by", "needs_surface_climb"),
                         "climb": climb,
                         "message": (
-                            f"已尝试自动爬升，y {climb['start_y']}→{climb['end_y']}"
-                            f"（目标 y={climb['target_y']}）。" + self._surface_climb_hint()
+                            "爬升已中断。请先确认当前站位和附近威胁。" if climb.get("interrupted_by")
+                            else f"已尝试自动爬升，y {climb['start_y']}→{climb['end_y']}"
+                                 f"（目标 y={climb['target_y']}）。" + self._surface_climb_hint()
                         ),
                         "tree": self.snapshot(),
                     }

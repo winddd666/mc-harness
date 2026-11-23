@@ -480,6 +480,93 @@ def test_deep_collar_relocation_stays_on_the_current_layer(monkeypatch, start_y,
         assert not world.dig_log
 
 
+@pytest.mark.parametrize(
+    "primitive, receipt, expected",
+    [
+        ("up", {"stop_reason": "hurt"}, "hurt"),
+        ("up", {"stop_reason": "died"}, "life_changed"),
+        ("up", {"stop_reason": "interrupted"}, "interrupted"),
+        ("pillar", {"stop_reason": "dig_failed", "last_error": {"code": "hurt"}}, "hurt"),
+        ("tunnel", {"stop_reason": "api_error", "last_error": {"code": "interrupted"}}, "interrupted"),
+    ],
+)
+def test_climb_out_hands_off_after_a_construction_interruption(monkeypatch, primitive, receipt, expected) -> None:
+    world = _MockMineWorld(start_pos=(0.5, 24.0, 0.5), surface_y=64)
+    dispatches = []
+
+    def escape(kind):
+        dispatches.append(kind)
+        return receipt if kind == primitive else {"stop_reason": "missing_step_support"}
+
+    with BotSession("tok", bot_username="ClimbInterrupted", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine.collar_ceiling_y = 46
+        monkeypatch.setattr(engine.skills, "dig_staircase", lambda **kw: escape(kw["vertical"]))
+        monkeypatch.setattr(engine.skills, "dig_level_tunnel", lambda **kw: escape("tunnel"))
+        result = engine.run(action="climb_out", max_duration_s=20)
+
+    expected_dispatches = {
+        "up": ["up"],
+        "pillar": ["up"] * 4 + ["pillar"],
+        "tunnel": ["up"] * 4 + ["pillar", "tunnel"],
+    }
+    assert dispatches == expected_dispatches[primitive]
+    assert result["stop_reason"] == result["climb"]["interrupted_by"] == expected
+    assert result["ok"] is False
+    assert result["requires_replan"] is True
+    assert "next_action" not in result
+
+
+def test_climb_out_stops_after_a_stair_dig_reports_hurt(monkeypatch) -> None:
+    world = _MockMineWorld(start_pos=(0.5, 24.0, 0.5), surface_y=64)
+    writes = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint in {"control", "dig", "move_to", "place"}:
+            writes.append(endpoint)
+        if writes == ["dig"] and endpoint == "dig":
+            return httpx.Response(200, json={"ok": False, "error": {"code": "hurt", "message": "hurt during dig"}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="ClimbDigHurt", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine.collar_ceiling_y = 46
+        result = engine.run(action="climb_out", max_duration_s=20)
+
+    assert writes == ["dig"]
+    assert result["stop_reason"] == "hurt"
+    assert result["ok"] is False
+    assert result["requires_replan"] is True
+    assert "next_action" not in result
+
+
+def test_climb_out_reports_position_when_hurt_at_the_target_height(monkeypatch) -> None:
+    world = _MockMineWorld(start_pos=(0.5, 24.0, 0.5), surface_y=64)
+    calls = []
+
+    def climb_then_hurt(**kwargs):
+        calls.append(kwargs["vertical"])
+        world.pos = [0.5, 25.0, -0.5]
+        return {"stop_reason": "hurt", "steps_done": 1}
+
+    with BotSession("tok", bot_username="ClimbThenHurt", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine.collar_ceiling_y = 43
+        monkeypatch.setattr(engine.skills, "dig_staircase", climb_then_hurt)
+        result = engine.run(action="climb_out", max_duration_s=20)
+
+    assert calls == ["up"]
+    assert result["pos_after"] == [0.5, 25.0, -0.5]
+    assert result["climb"]["climbed"] == 1
+    assert result["climb"]["reached"] is False
+    assert result["climb"]["interrupted_by"] == "hurt"
+    assert result["stop_reason"] == "climb_progress"
+    assert result["ok"] is False and result["requires_replan"] is True
+    assert "next_action" not in result
+
+
 def test_climb_remembers_all_blocked_primitives_at_the_same_cell(monkeypatch) -> None:
     world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=70)
     attempts: list[tuple[str, str]] = []
