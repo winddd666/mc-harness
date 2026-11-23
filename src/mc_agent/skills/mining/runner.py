@@ -1530,9 +1530,7 @@ class _RunnerMixin:
             catch_placed += int(edge_res["catch_placed"])
             deferred_added += int(edge_res["deferred_added"])
             mined_ores.extend(edge_res["mined_ores"])
-            if is_level and any(pt[1] != node.anchor[1] for pt in edge_res["waypoints"]):
-                # A sidestep or level corridor cannot connect nodes on different floors.
-                next_branch.status = "pending"
+            if is_level and self._preserve_displaced_level_edge(node, next_branch, edge_res):
                 stop_reason = er if er in {"hurt", "not_ready", "pickaxe_low"} else "movement_not_confirmed"
                 break
             if er == "dig_cell_avoided":

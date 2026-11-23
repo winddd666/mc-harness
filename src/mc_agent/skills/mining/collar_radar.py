@@ -643,6 +643,8 @@ class _CollarRadarMixin:
                     raise
                 turned_after_timeout = True
                 continue
+            if drift["end_anchor"] != drift["waypoints"][-1]:
+                return cur_pos
             if int(drift["steps_done"]) >= 4:
                 self.relocations_count += 1
                 return tuple(drift["end_anchor"])

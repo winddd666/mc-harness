@@ -596,3 +596,58 @@ def test_excavated_level_step_checks_past_its_supported_landing(monkeypatch, run
     assert edge["stop_reason"] == ("movement_not_confirmed" if runout_drop else "completed")
     assert edge["waypoints"] == ([start] if runout_drop else [start, landing])
 
+
+@pytest.mark.parametrize("confirmed_steps", [0, 4])
+def test_failed_level_step_keeps_only_the_walked_route_for_return(monkeypatch, confirmed_steps) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    start = (0, 11, 0)
+    drop = (confirmed_steps + 2, 9, 0)
+    world = _MockMineWorld(start_pos=(0.5, 11.0, 0.5), surface_y=20)
+    world.blocks[start] = world.blocks[(0, 12, 0)] = "air"
+    for y in range(9, 13):
+        world.blocks[(drop[0], y, 0)] = "air"
+    dropped = False
+
+    def handler(request):
+        nonlocal dropped
+        target = json.loads(request.content) if request.url.path.endswith("/move_to") else {}
+        if (target.get("x"), target.get("y"), target.get("z")) == (confirmed_steps + 1.5, 11.0, 0.5):
+            assert not dropped
+            dropped = True
+            world.pos[:] = [drop[0] + 0.5, 9.0, 0.5]
+            return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="KeepWalkedLevelEdge", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        branch = BranchSpec("spine_forward", "east", 8)
+        collar = engine._create_node(kind="collar", anchor=start, parent_id=None, edge_from_parent=None, branches=[branch])
+        engine.collar_node_id = collar.node_id
+        engine.collar_ceiling_y = 11
+        engine.target_y = 11
+        result = engine.run(target="iron", target_y=11, goal_count=1)
+
+        assert dropped and result["stop_reason"] == "movement_not_confirmed"
+        assert result["pos_after"] == [drop[0] + 0.5, 9.0, 0.5]
+        assert drop not in engine.known_corridor_positions
+        tip = engine.nodes[engine.active_node_id]
+        if not confirmed_steps:
+            assert tip is collar and branch.status == "pending"
+            return
+
+        assert tip.anchor == (confirmed_steps, 11, 0)
+        assert tip.edge_from_parent.waypoints == [(x, 11, 0) for x in range(confirmed_steps + 1)]
+        assert tip.branches[0].steps == 8 - confirmed_steps
+        assert engine.ledger.saved_shafts[0]["active_node_id"] == tip.node_id
+
+        # A safe return onto the previously walked corridor makes that route usable again.
+        world.pos[:] = [confirmed_steps + 0.5, 11.0, 0.5]
+        before_return = list(world.dig_log)
+        returned = engine.run(action="return_collar")
+
+    assert returned["stop_reason"] == "returned_to_collar"
+    assert world.pos == [0.5, 11.0, 0.5]
+    assert world.dig_log == before_return
+
