@@ -715,7 +715,7 @@ def test_escape_primitive_passes_shared_deadline_to_new_skill_contract(monkeypat
     assert received == [1234.0]
 
 
-@pytest.mark.parametrize("target_y", [60, 16])
+@pytest.mark.parametrize("target_y", [60, 26, 16])
 def test_explore_only_climbs_toward_a_higher_target(monkeypatch, target_y) -> None:
     world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=64)
     with BotSession("tok", bot_username="AutoClimb", transport=httpx.MockTransport(world.handler)) as bot:

@@ -897,11 +897,10 @@ class _RunnerMixin:
                 and self.collar_ceiling_y is not None
                 and cur_pos[1] <= int(self.collar_ceiling_y) - 20
             ):
-                # Live s01/s03: after a deep reset this path opened a "collar" at y=-54,
-                # so every later reset looked legitimate and the run churned underground.
-                # An explore at or above the target layer must not spend its
-                # slice digging away from it when no shaft can be restored.
-                if cur_pos[1] >= self.target_y - SCAN_BAND or time.monotonic() + 6.0 >= deadline:
+                # Automatic ascent heads toward the collar. Retired shafts need an explicit retreat.
+                climb_floor = self.collar_ceiling_y - 16 - CLIMB_HEIGHT_TOLERANCE
+                if (self.fluid_abandoned_deep or self.target_y < climb_floor or cur_pos[1] >= self.target_y - SCAN_BAND
+                        or time.monotonic() + 6.0 >= deadline):
                     return {
                         "ok": False,
                         "requires_replan": True,
@@ -909,6 +908,7 @@ class _RunnerMixin:
                         "strategy": self.strategy,
                         "stop_reason": "needs_surface_climb",
                         "next_action": "climb_out",
+                        "pos_before": st0.get("raw_pos", st0.get("pos")),
                         "pos_after": st0.get("raw_pos", st0.get("pos")),
                         "message": self._surface_climb_hint(),
                         "tree": self.snapshot(),

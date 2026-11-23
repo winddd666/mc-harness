@@ -2,6 +2,55 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("target_y", [-54, -26])
+def test_explore_after_fluid_abandonment_leaves_ascent_to_explicit_climb(monkeypatch, target_y) -> None:
+    route = [(x, -26 - x, 0) for x in range(35)]
+    collar_pos, tip = route[0], route[-1]
+    origin = [tip[0] + 0.5, float(tip[1]), 0.5]
+    world = _MockMineWorld(
+        start_pos=tuple(origin), surface_y=64,
+        inventory_items=[{"name": "iron_pickaxe", "count": 1, "slot": 9, "durability": [190, 250]}],
+    )
+    for x, y, z in route:
+        for height in range(y, y + 3):
+            world.blocks[x, height, z] = "air"
+    writes = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint in {"move_to", "control", "dig", "place", "equip"}:
+            writes.append(endpoint)
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="DryBelowRetiredShaft", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine.target_y = target_y
+        engine.collar_ceiling_y = collar_pos[1]
+        collar = engine._create_node(kind="collar", anchor=collar_pos, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        engine._create_node(
+            kind="switchback", anchor=tip, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", route), branches=[],
+        )
+        engine._force_relocate_on_fluid(geofence=None, deadline=math.inf, min_hp_ref=[20.0], auto_relocations=0)
+        assert engine.fluid_abandoned_deep and engine.collar_node_id is None
+
+        result = engine.run(action="explore", target="diamond", target_y=target_y, max_duration_s=20)
+        assert result["stop_reason"] == "needs_surface_climb"
+        assert result["next_action"] == "climb_out"
+        assert result["pos_before"] == result["pos_after"] == origin
+        assert world.pos == origin and not writes and not engine.nodes
+        assert engine.ledger.saved_shafts[0]["retired"] is True
+
+        retreat = engine.run(action="climb_out", max_duration_s=20)
+
+    assert retreat["stop_reason"] == "surface_reached"
+    assert retreat["climb"]["method"] == "walk" and retreat["climb"]["attempts"] == 0
+    assert retreat["pos_after"][1] == collar_pos[1]
+    assert not world.dig_log and not world.place_log
+
+
 @pytest.mark.parametrize("approach", ["dry", "no_descent", "wet_landing", "rejected"])
 def test_blocked_collar_takes_one_verified_dry_side_step(monkeypatch, approach) -> None:
     start, side, ore = (0, 12, 0), (1, 12, 0), (2, 11, 0)
