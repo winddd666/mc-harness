@@ -1,6 +1,70 @@
 from tests.guardian._common import *  # noqa: F401,F403
 
 
+@pytest.mark.parametrize("scene", ["cliff", "level", "missing_position", "known_zombie"])
+def test_w28_armed_retreat_from_skeleton_verifies_the_terrain(scene):
+    from mc_agent.skills.combat_env import yaw_to_unit_xz
+
+    origin = [587816.8, 86.0, 660646.0]
+    shooter = {"id": 3038402, "name": "skeleton", "dist": 2.2, "pos": [587814.6, 86, 660646.0], "blocked_by_wall": False}
+    zombie = {**shooter, "id": 3038403, "name": "zombie"}
+    attacker = zombie if scene == "known_zombie" else shooter
+    nearest = {key: value for key, value in shooter.items() if key != "pos" or scene != "missing_position"}
+    status = {
+        "pos": origin, "health": 13.4, "food": 20, "dimension": "overworld", "yaw": 0.0,
+        "on_ground": True, "ready": True, "alive": True, "is_day": True, "nearest_hostile": nearest,
+    }
+    commands = []
+
+    class RidgeBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                record = {"seq": 1, "type": "hurt", "source": "mob_attack", "source_entity": attacker if scene != "missing_position" else nearest}
+                return {"events": [] if kwargs["params"]["since"] else [record]}
+            if action == "inventory":
+                return {"items": [{"name": "stone_sword", "count": 1}], "offhand": None}
+            if action == "get_entities":
+                return {"entities": [attacker]}
+            if action == "get_block":
+                x, y, z = body["pos"]
+                start_floor = x in (587816, 587817) and z in (660645, 660646)
+                return {"name": "stone" if y == 85 and (scene != "cliff" or start_floor) else "air"}
+            if action == "look" and "yaw" in body:
+                status["yaw"] = body["yaw"]
+            if action == "control" and body.get("forward"):
+                commands.append((action, body))
+                if body.get("ms") == 1200:
+                    status.update(pos=[587823.1, 82.7, 660643.5], on_ground=False, nearest_hostile={**shooter, "dist": 9})
+                else:
+                    dx, dz = yaw_to_unit_xz(status["yaw"])
+                    status["pos"] = [origin[0] + 2.5 * dx, 86.0, origin[2] + 2.5 * dz]
+            if action == "move_to":
+                commands.append((action, body))
+                status["pos"] = [body["x"], body.get("y", 86.0), body["z"]]
+            if action == "attack":
+                commands.append((action, body))
+                status["nearest_hostile"] = None
+                return {"killed": True, "hits": 1}
+            return {"ok": True}
+
+    guard = GenerationGuard(RidgeBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    incident = guard.poll()
+    result = next(action["result"] for action in incident["actions"] if action["action"] == "combat_or_flee")
+
+    if scene == "cliff":
+        assert commands == []
+        assert not result["ok"] and result["reason"] == "no_safe_retreat"
+    elif scene == "known_zombie":
+        assert [path for path, _ in commands] == ["attack"]
+        assert commands[0][1]["entity_id"] == zombie["id"]
+        assert result["mode"] == "counter_attack" and result["killed"]
+    else:
+        assert commands[0][0] == "control" and commands[0][1]["ms"] <= 450 and not commands[0][1]["jump"]
+        assert result["ok"] and result["pos_after"][0] > origin[0] and result["pos_after"][1] == origin[1]
+
+
 @pytest.mark.parametrize("scene", ["overlap", "centered", "unsupported", "still_overlapping", "respawned", "respawned_after_place"])
 def test_w28_shaft_seal_verifies_own_hitbox_against_a_skeleton(monkeypatch, scene):
     from mc_agent.skills.combat_env import CombatControllerSlot, CombatEnv, yaw_to_unit_xz

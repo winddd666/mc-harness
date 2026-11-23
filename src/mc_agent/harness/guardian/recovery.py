@@ -748,7 +748,7 @@ class _RecoveryMixin:
         skills = self._skills()
         health = status.get("health")
         dimension = str(status.get("dimension") or "").lower().removeprefix("minecraft:")
-        # The legacy macro cannot counter below 11 HP and falls through to an unchecked sprint-jump.
+        nh_name, nh_distance, nh_id, nh_pos = self._extract_hostile_info(status)
         low_health = isinstance(health, (int, float)) and health < 11.0
         retreat_pos = status.get("pos")
         if (
@@ -765,12 +765,12 @@ class _RecoveryMixin:
                 result = recovery.get("result") or {}
                 if not result.get("already_dry") or result.get("respawned"):
                     return {**result, "ok": bool(recovery.get("ok")), "mode": "lava_escape"}
-        retreat_only = ranged or low_health or (
+        ranged_target = (self._extract_hostile_info({"nearest_hostile": attacker})[0] or nh_name) in RANGED_MOBS
+        retreat_only = ranged or low_health or ranged_target or (
             dimension == "overworld" and isinstance(skills, MacroSkills)
             and best_melee_weapon_in_inv(counts) is None and not self._inside_own_shaft()
         )
         if cover_only or require_safe_footing or "nether" in dimension or (retreat_only and isinstance(skills, MacroSkills)):
-            nh_name, nh_distance, nh_id, nh_pos = self._extract_hostile_info(status)
             now = time.monotonic()
             deadline = now + self.COMBAT_RECOVERY_BUDGET_S
             recent_melee = now - self._last_melee_hurt_at < 4.0
@@ -801,14 +801,14 @@ class _RecoveryMixin:
             surface_unarmed_retreat = (
                 dimension == "overworld" and unshielded and best_melee_weapon_in_inv(counts) is None
             )
-            melee_id = attacker_id if isinstance(attacker_id, int) else None
+            melee_id = primary_id if ranged_target or isinstance(attacker_id, int) else None
             if (
                 melee_id is None and surface_unarmed_retreat and nh_name in PRE_HURT_MELEE_MOBS
                 and (low_health or nh_distance <= 3.5)
             ):
                 melee_id = nh_id
             resolve_melee = (
-                (surface_unarmed_retreat or ("nether" in dimension and low_health))
+                (surface_unarmed_retreat or ranged_target or ("nether" in dimension and low_health))
                 and recent_melee and not ranged and not mixed_hurt and melee_id is not None
             )
             pos = attacker.get("pos") if isinstance(attacker, dict) else None
