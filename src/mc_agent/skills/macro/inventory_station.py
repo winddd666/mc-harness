@@ -114,6 +114,7 @@ from mc_agent.skills.macro._base import (
 )
 
 
+from .retention import _retention_departure
 from .workbench import _POCKET_TERRAIN, _WorkbenchMixin
 
 
@@ -477,7 +478,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
             yaw = status.get("yaw")
             origin = status.get("pos")
             if (
-                not origin or status.get("alive") is False or status.get("ready") is False or status.get("on_ground") is False
+                not origin or status.get("alive") is False or status.get("ready") is False or status.get("on_ground") is not True
                 or status.get("in_water") or status.get("in_lava")
                 or not isinstance(yaw, (int, float)) or not math.isfinite(yaw)
             ):
@@ -485,22 +486,26 @@ class _InventoryStationMixin(_WorkbenchMixin):
             life = normalize_dimension(status.get("dimension")), status.get("last_death")
             previous = getattr(self, "_last_retention_drop", None)
             if previous:
-                last_life, last_origin, retry_after, pre_drop = previous
+                last_life, last_origin, retry_after, attempted_items = previous
                 if (
                     life == last_life and time.monotonic() < retry_after and math.dist(origin[:3], last_origin) < 2.0
-                    and any(counts.get(item, 0) >= count for item, count in pre_drop.items())
+                    and any(counts.get(item, 0) > _MINING_RETENTION_CAPS[item] for item in attempted_items)
                 ):
                     return [], {
                         **detail, "error": "cleanup_rebound_risk", "drop_origin": list(last_origin),
                         "message": "上次丢弃的物品可能已回到背包，请换站位或找安全容器后再清理。",
                     }
-            cleaned, receipt = scoped._drop_excess_mining_clutter(inv, counts, status, detail)
-            pre_drop = {
-                row["item"]: counts[row["item"]] for row in cleaned + receipt.get("rebounded", [])
+            goal = _retention_departure(session, origin, self.geofence)
+            if goal is None:
+                return [], {**detail, "error": "cleanup_no_safe_departure",
+                            "message": "附近未确认有干燥且可离开拾取范围的路线，请换位或使用安全容器后清理。"}
+            cleaned, receipt = scoped._drop_excess_mining_clutter(inv, counts, status, detail, goal)
+            attempted_items = {
+                row["item"] for row in receipt.get("drop_attempts", [])
                 if row["item"] in _MINING_RETENTION_CAPS
             }
-            if pre_drop:
-                self._last_retention_drop = (life, tuple(origin[:3]), time.monotonic() + 10.0, pre_drop)
+            if attempted_items:
+                self._last_retention_drop = (life, tuple(origin[:3]), time.monotonic() + 10.0, attempted_items)
             return cleaned, receipt
         except (_SkillDeadline, httpx.TimeoutException):
             session.stop_pending()
@@ -511,19 +516,35 @@ class _InventoryStationMixin(_WorkbenchMixin):
 
     def _drop_excess_mining_clutter(
         self, inv: dict[str, Any], before: dict[str, int], status: dict[str, Any], detail: dict[str, Any],
+        goal: list[float],
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        origin = list(status["pos"][:3])
+        if self._workbench_stance(self.bot.status()) != self._workbench_stance(status):
+            return [], {**detail, "error": "cleanup_stance_changed"}
         yaw, pitch = float(status["yaw"]), status.get("pitch")
         pitch = float(pitch) if isinstance(pitch, (int, float)) and math.isfinite(pitch) else 0.0
-        self.bot.call("look", {"yaw": yaw + math.pi, "pitch": 0.0})
+        away = _yaw_toward(origin[0], origin[2], goal[0], goal[2])
+        self.bot.call("look", {"yaw": away + math.pi, "pitch": 0.0})
+        motion = {}
         try:
             after_drop, dropped = self._ensure_free_slots(min_free=3, inv_snapshot=inv)
+            immediate = _positive_inv_delta(_inventory_counts_from_raw(after_drop), before)
+            if (any(immediate.get(row["item"], 0) for row in dropped)
+                    and self._workbench_stance(self.bot.status()) == self._workbench_stance(status)):
+                try:
+                    motion = self.bot.call("move_to", {
+                        "x": goal[0], "y": goal[1], "z": goal[2], "range": 0.25, "timeout": 1700,
+                        "stop_on": ["hurt", "death"],
+                    }, timeout_s=2.0)
+                except ApiError as error:
+                    motion = {"interrupted_by": error.code}
         finally:
             if not self.bot.timed_out:
                 try:
                     self.bot.call("look", {"yaw": yaw, "pitch": pitch})
                 except (_SkillDeadline, ApiError, httpx.HTTPError):
                     self.bot.stop_pending()
-        receipt = {**detail, "method": "drop_fallback", "drop_origin": status["pos"]}
+        receipt = {**detail, "method": "drop_fallback", "drop_origin": origin, "drop_attempts": dropped}
         after = self.bot.inventory()
         live = self.bot.status()
         if (
@@ -533,9 +554,12 @@ class _InventoryStationMixin(_WorkbenchMixin):
             return [], {**receipt, "error": "cleanup_life_changed"}
         if not isinstance(after.get("items"), list):
             return [], {**receipt, "error": "cleanup_unconfirmed"}
-        immediate = (
-            _positive_inv_delta(_inventory_counts_from_raw(after_drop), before)
-            if isinstance(after_drop.get("items"), list) else {}
+        position = live.get("pos")
+        if position:
+            receipt["pos_after"] = position
+        departed = (
+            not motion.get("interrupted_by") and position and live.get("on_ground") is True
+            and not live.get("in_water") and not live.get("in_lava") and math.dist(position[:3], goal) <= 0.65
         )
         removed = _positive_inv_delta(_inventory_counts_from_raw(after), before)
         requested: dict[str, int] = {}
@@ -552,6 +576,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
         receipt["empty_slots"] = _compute_empty_slots(after)
         if rebounded:
             receipt["rebounded"] = rebounded
+        if verified and not departed:
+            return [], {**receipt, "error": "cleanup_departure_unconfirmed"}
         if verified:
             receipt.pop("message", None)
         else:

@@ -933,6 +933,8 @@ class _SkillsBridgeMixin:
                         res["inventory_cleaned"] = cleaned
                     if cleanup is not None:
                         res["inventory_cleanup"] = cleanup
+                        if cleanup.get("pos_after") is not None:
+                            res["pos_after"] = cleanup["pos_after"]
             return res
 
         return self._run_skill(_invoke)
