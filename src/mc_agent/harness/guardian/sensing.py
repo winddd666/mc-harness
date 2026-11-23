@@ -176,6 +176,33 @@ class _SensingMixin:
         return name, dist, eid, pos
 
 
+    def _urgent_water_melee(
+        self, status: dict[str, Any], hits: Sequence[dict[str, Any]] = (), *, interrupted_source: str | None = None,
+    ) -> bool:
+        if not status.get("in_water"):
+            return False
+        melee_hits = [hit for hit in hits if str(hit.get("source") or "").strip().lower() in MELEE_HURT_SOURCES]
+        if len(melee_hits) >= 2:
+            return True
+        if not melee_hits and str(interrupted_source or "").strip().lower() not in MELEE_HURT_SOURCES:
+            return False
+        # Another mob can be nearest even when the hit identifies the pursuer we need to avoid.
+        attacker = hits[-1].get("source_entity") if melee_hits and hits[-1] is melee_hits[-1] else None
+        if isinstance(attacker, dict):
+            name, _, attacker_id, attacker_pos = self._extract_hostile_info({"nearest_hostile": attacker})
+            if (
+                attacker_id is not None and (name in PRE_HURT_MELEE_MOBS or name in RANGED_MOBS)
+                and attacker.get("alive") is not False and not attacker.get("blocked_by_wall")
+                and self._same_observed_melee_position(status.get("pos"), attacker_pos, max_distance=4.5)
+            ):
+                return True
+        # Ground contact in shallow water still leaves us exposed to the nearby attacker.
+        if status.get("on_ground") is True and self._has_close_melee_in_water(status, include_wading=True):
+            return True
+        health_samples = [status.get("health"), *(hit.get("health") for hit in melee_hits)]
+        return any(isinstance(health, (int, float)) and 0 < health <= 10.0 for health in health_samples)
+
+
     def _can_reprobe_melee_retreat(
         self, before: dict[str, Any], current: dict[str, Any], target_id: int,
     ) -> bool:

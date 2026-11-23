@@ -685,23 +685,6 @@ class _RecoveryMixin:
         )
 
 
-    def _urgent_water_melee(
-        self, status: dict[str, Any], hits: Sequence[dict[str, Any]] = (), *, interrupted_source: str | None = None,
-    ) -> bool:
-        if not status.get("in_water"):
-            return False
-        melee_hits = [hit for hit in hits if str(hit.get("source") or "").strip().lower() in MELEE_HURT_SOURCES]
-        if len(melee_hits) >= 2:
-            return True
-        if not melee_hits and str(interrupted_source or "").strip().lower() not in MELEE_HURT_SOURCES:
-            return False
-        # Ground contact in shallow water still leaves us exposed to the nearby attacker.
-        if status.get("on_ground") is True and self._has_close_melee_in_water(status, include_wading=True):
-            return True
-        health_samples = [status.get("health"), *(hit.get("health") for hit in melee_hits)]
-        return any(isinstance(health, (int, float)) and 0 < health <= 10.0 for health in health_samples)
-
-
     @staticmethod
     def _unattributed_fall_only(hurts: list[dict[str, Any]]) -> bool:
         return bool(hurts) and all(

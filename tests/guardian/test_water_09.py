@@ -249,3 +249,60 @@ def test_w28_mining_shore_retry_excludes_only_a_bank_confirmed_at_handoff(monkey
     assert ("已脱离水域" in first["message"]) is (contact == "grounded")
     assert ("尚未确认安全登岸" in first["message"]) is (contact == "airborne")
     assert "海岸重复进水" in second["message"]
+
+
+@pytest.mark.parametrize("entry", ["poll", "boundary"])
+@pytest.mark.parametrize("source", ["nearby", "far", "occluded", "missing_position", "likely_only"])
+def test_water_melee_uses_the_confirmed_attacker_when_a_different_mob_is_nearest(monkeypatch, entry, source):
+    pos = [359189.5, 62.7, 421636.2]
+    attacker_pos = [pos[0], pos[1], pos[2] + (7.0 if source == "far" else 3.1)]
+    attacker = {
+        "id": 3128624, "name": "zombie", "pos": None if source == "missing_position" else attacker_pos,
+        "blocked_by_wall": source == "occluded",
+    }
+    hits = [{
+        "seq": 1, "type": "hurt", "source": "mob_attack", "health": 14.3,
+        "likely_attacker" if source == "likely_only" else "source_entity": attacker,
+    }]
+    wet = {
+        "pos": pos, "dimension": "overworld", "last_death": {"t": 1}, "health": 14.3, "food": 20,
+        "ready": True, "alive": True, "in_water": True, "on_ground": False, "submerged": False, "oxygen": 20,
+        "nearest_hostile": {"id": 3128623, "name": "skeleton", "pos": [pos[0] - 2, pos[1], pos[2]], "dist": 2},
+    }
+    status = dict(wet)
+    actions = []
+
+    class RiverBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                return {"events": hits if kwargs["params"]["since"] == 0 else []}
+            if action == "inventory":
+                return {"items": [], "offhand": None}
+            pytest.fail(f"unexpected action {action}")
+
+    def observe_dry_bank():
+        status.update(pos=[pos[0] + 2, 63, pos[2]], in_water=False, on_ground=True)
+        return {"ok": True, "in_water": False, "pos_after": status["pos"]}
+
+    def generic_escape(_status, **_options):
+        actions.append("generic")
+        return observe_dry_bank()
+
+    def directed_escape(threat_pos, **options):
+        actions.append("shore")
+        assert threat_pos == attacker_pos and options["shield_target_id"] == attacker["id"]
+        assert options["under_attack"] and options["avoid_close_threat"]
+        return observe_dry_bank()
+
+    guard = GenerationGuard(RiverBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard, "_escape_water", generic_escape)
+    monkeypatch.setattr(guard.combat_env, "escape_deep_water_to_shore", directed_escape)
+
+    if entry == "poll":
+        guard.poll()
+    else:
+        guard.stabilize_after_tools()
+
+    assert actions == (["shore"] if source == "nearby" else ["generic"])
