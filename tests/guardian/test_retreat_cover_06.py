@@ -250,6 +250,48 @@ def test_short_melee_retreat_reprobes_after_a_small_same_life_slide(monkeypatch,
     assert moves == (["look", "control"] if reached else [])
 
 
+@pytest.mark.parametrize("failure", ["status", "look", "control", "control_and_stop"])
+def test_short_melee_retreat_releases_controls_only_after_a_movement_transport_failure(monkeypatch, failure):
+    from mc_agent.skills.combat_env import CombatEnv
+
+    monkeypatch.setattr("mc_agent.skills.combat_env.time.monotonic", lambda: 1000.0)
+    status = {
+        "pos": [0.5, 64, 0.5], "dimension": "overworld", "last_death": {"t": 1},
+        "health": 3.1, "ready": True, "alive": True, "on_ground": True,
+    }
+    actions = []
+
+    class RetreatBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                if failure == "status":
+                    raise httpx.ReadTimeout("footing read timed out")
+                return dict(status)
+            actions.append((action, body))
+            if action == "look" and failure == "look":
+                raise httpx.ReadTimeout("turn response timed out")
+            if action == "control" and body.get("forward"):
+                raise httpx.ReadTimeout("short retreat may have started")
+            if action == "stop" and failure == "control_and_stop":
+                raise httpx.ReadTimeout("stop reply also timed out")
+            return {"ok": True}
+
+    env = CombatEnv(RetreatBot())
+    monkeypatch.setattr(env, "probe_retreat", lambda *_args, **_kwargs: (64, False))
+
+    result = env.step_away_from_melee(status, [2.1, 64, 0.5], target_id=73, deadline=1001.5)
+
+    assert result["ok"] is False and result["entity_id"] == 73
+    if failure.startswith("control"):
+        assert [action for action, _ in actions] == ["look", "control", "stop", "control"]
+        assert actions[-1] == ("control", {"wait": False})
+        assert result["reason"] == "retreat_control_unconfirmed"
+    elif failure == "look":
+        assert [action for action, _ in actions] == ["look"]
+    else:
+        assert actions == []
+
+
 @pytest.mark.parametrize("moved, remaining, same_target, hazard, expected", [
     (1.97, 1.6, True, None, True),
     (1.97, 2.0, True, None, False),
