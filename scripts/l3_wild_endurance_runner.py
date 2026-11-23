@@ -83,7 +83,8 @@ SHINY_GEAR = "minecraft:story/shiny_gear"
 DISTRACT_PIGLIN = "minecraft:nether/distract_piglin"
 OBTAIN_BLAZE_ROD = "minecraft:nether/obtain_blaze_rod"
 OBTAIN_ANCIENT_DEBRIS = "minecraft:nether/obtain_ancient_debris"
-BARE_RESPAWN_SUPPORT = "bedrock"
+RESPAWN_SUPPORT_BLOCK = "bedrock"
+SUPPORTED_SPAWN_STAGES = frozenset({"bare", *COMBAT_DRILL_STAGES}) - {"combat_tunnel"}
 BARE_LANDING_BLOCKS = frozenset({
     "andesite", "bedrock", "calcite", "coarse_dirt", "cobblestone", "deepslate", "diorite", "dirt",
     "granite", "grass_block", "moss_block", "mycelium", "podzol", "rooted_dirt", "snow_block", "stone",
@@ -315,9 +316,9 @@ def _bare_landing_blocks(bot: Any, x: int, y: int, z: int) -> tuple[str, str, st
         return None
 
 
-def _bare_spawn_prefix(x: int, y: int, z: int) -> str:
+def _supported_spawn_prefix(x: int, y: int, z: int) -> str:
     return (
-        f"execute in minecraft:overworld if block {x} {y - 1} {z} minecraft:{BARE_RESPAWN_SUPPORT} "
+        f"execute in minecraft:overworld if block {x} {y - 1} {z} minecraft:{RESPAWN_SUPPORT_BLOCK} "
         f"if block {x} {y} {z} minecraft:air if block {x} {y + 1} {z} minecraft:air run"
     )
 
@@ -992,10 +993,10 @@ def prepare_scene_ground(
     """
     ix, iy, iz = math.floor(sx), int(round(sy)), math.floor(sz)
     cmds: list[str] = []
-    if stage == "bare" and dim == "overworld":
-        # Protect only the verified stand cell against harvesting while the
-        # vanilla spawnpoint continues using this fixed Y for later lives.
-        return [f"execute in minecraft:overworld run setblock {ix} {iy - 1} {iz} minecraft:{BARE_RESPAWN_SUPPORT}"]
+    if stage in SUPPORTED_SPAWN_STAGES and dim == "overworld":
+        cmds.append(f"execute in minecraft:overworld run setblock {ix} {iy - 1} {iz} minecraft:{RESPAWN_SUPPORT_BLOCK}")
+        if stage == "bare":
+            return cmds
     if dim == "the_nether":
         # Lava-proof ledge with a lit shelter and a charged anchor for in-Nether respawns.
         # Every command MUST be prefixed with `execute in minecraft:the_nether run` — bare RCON
@@ -1709,9 +1710,9 @@ def build_reset_cmds(
             ]
         )
     else:
-        prefix = "execute in minecraft:overworld run " if stage in {STRONGHOLD_STAGE, *PROBE_STAGES} else ""
-        if stage == "bare":
-            prefix = _bare_spawn_prefix(ix, iy, iz) + " "
+        prefix = "execute in minecraft:overworld run " if stage in {STRONGHOLD_STAGE, *COMBAT_DRILL_STAGES, *PROBE_STAGES} else ""
+        if stage in SUPPORTED_SPAWN_STAGES:
+            prefix = _supported_spawn_prefix(ix, iy, iz) + " "
         cmds.extend(
             [
                 f"{prefix}tp {bot_name} {sx:.1f} {sy:.1f} {sz:.1f}",
@@ -1793,10 +1794,10 @@ def restock_scene(
         )
     else:
         prefix = "execute in minecraft:overworld run"
-        if scene.stage == "bare":
+        if scene.stage in SUPPORTED_SPAWN_STAGES:
             cmds.extend(ground)
             ground = []
-            prefix = _bare_spawn_prefix(ix, iy, iz)
+            prefix = _supported_spawn_prefix(ix, iy, iz)
         cmds.extend(
             [
                 f"{prefix} tp {bot_name} {scene.x:.1f} {scene.y:.1f} {scene.z:.1f}",
@@ -2277,17 +2278,16 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
     from mc_agent.kb import normalize_dimension
 
     local_fixture = scene.stage in LOCAL_FIXTURE_STAGES
-    bare_start = scene.stage == "bare"
+    supported_spawn = scene.stage in SUPPORTED_SPAWN_STAGES
     drill_start = scene.stage in COMBAT_DRILL_STAGES
-    radius = 2.0 if local_fixture or bare_start else 64.0
+    radius = 2.0 if local_fixture or supported_spawn else 64.0
     stronghold_start = scene.stage == STRONGHOLD_STAGE
     probe_start = scene.stage in PROBE_STAGES
-    sample_limit = 5 if stronghold_start or bare_start or drill_start else 2
+    sample_limit = 5 if stronghold_start or supported_spawn or drill_start else 2
     station = {"brewing_alchemy": "brewing_stand", "enchant_anvil": "enchanting_table"}.get(scene.stage)
     station_pos = [math.floor(scene.x) + 2, round(scene.y), math.floor(scene.z)]
-    if bare_start:
-        station = BARE_RESPAWN_SUPPORT
-        station_pos = [math.floor(scene.x), round(scene.y), math.floor(scene.z)]
+    if supported_spawn:
+        station, station_pos = RESPAWN_SUPPORT_BLOCK, [math.floor(scene.x), round(scene.y), math.floor(scene.z)]
     for i in range(attempts):
         consecutive = 0
         for sample in range(sample_limit):
@@ -2316,7 +2316,7 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
                     and not (st.get("in_water") or st.get("in_lava"))
                 )
             wait_for_ground = False
-            if bare_start or drill_start:
+            if supported_spawn or drill_start:
                 near_xz = math.hypot(dx, dz) <= radius
                 near_anchor = near_xz and abs(dy) <= 1.0
                 inside = near_anchor and st.get("ready") is True and st.get("alive") is not False and _dry_overworld_position(st) is not None
@@ -2336,9 +2336,9 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
                 time.sleep(1.2)
         if consecutive == 2:
             try:
-                if bare_start:
+                if supported_spawn:
                     blocks = _bare_landing_blocks(bot, *station_pos)
-                    actual = BARE_RESPAWN_SUPPORT if blocks == (BARE_RESPAWN_SUPPORT, "air", "air") else str(blocks)
+                    actual = RESPAWN_SUPPORT_BLOCK if blocks == (RESPAWN_SUPPORT_BLOCK, "air", "air") else str(blocks)
                 else:
                     block = bot.call("get_block", {"pos": station_pos}, timeout_s=5.0) if station else {}
                     actual = str((block or {}).get("name") or "").removeprefix("minecraft:")
@@ -2354,7 +2354,7 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
             print(f"[Scene] expected {station} at {station_pos}, got {actual or '?'}", flush=True)
         footing = (
             f" on_ground={st.get('on_ground')} in_water={st.get('in_water')} in_lava={st.get('in_lava')}"
-            if stronghold_start or probe_start or bare_start or drill_start else ""
+            if stronghold_start or probe_start or supported_spawn or drill_start else ""
         )
         print(
             f"[Scene] entry verify failed (attempt {i + 1}/{attempts}) bot={bot_name} "
@@ -3967,9 +3967,9 @@ def _run_live(args: argparse.Namespace) -> int:
             "guardian_totals": guardian_totals,
             "curriculum_summary": summary,
         }
-        if scene.stage == "bare":
+        if scene.stage in SUPPORTED_SPAWN_STAGES:
             payload["scene"]["respawn_support"] = {
-                "block": f"minecraft:{BARE_RESPAWN_SUPPORT}",
+                "block": f"minecraft:{RESPAWN_SUPPORT_BLOCK}",
                 "pos": [math.floor(sx), round(sy) - 1, math.floor(sz)],
             }
             if entry_used_reserve:
