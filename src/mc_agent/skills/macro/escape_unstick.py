@@ -762,7 +762,7 @@ class _EscapeUnstickMixin:
                     return name
             return None
 
-        counts = _inventory_counts(self.bot) if urgent else None
+        inventory, counts = _inventory_snapshot_and_counts(self.bot) if urgent else ({}, None)
         if counts is not None and _pick_roof_item(counts) is None:
             return {"ok": False, "reason": "no_roof_block"}
 
@@ -858,11 +858,22 @@ class _EscapeUnstickMixin:
         else:
             return {"ok": False, "requires_replan": True, "reason": "centering_not_confirmed", "pos_after": self.bot.status().get("pos")}
 
-        if urgent and any(name in BLOCK_MIN_PICKAXE_TIER for _, name in shaft_blocks):
-            best, tier = _best_pickaxe_in_inv(counts)
-            if best is None or any(BLOCK_MIN_PICKAXE_TIER.get(name, 0) > tier for _, name in shaft_blocks):
-                return {"ok": False, "reason": "missing_shaft_tool"}
-            self.bot.call("equip", {"item": best, "slot": "hand"})
+        required_tier = max(BLOCK_MIN_PICKAXE_TIER.get(name, 0) for _, name in shaft_blocks)
+        if urgent and required_tier:
+            # The equip endpoint searches the main inventory. Ownership counts include offhand.
+            main_items = [
+                row for row in inventory.get("items") or []
+                if isinstance(row, dict) and row.get("slot") != 45
+            ]
+            best, tier = _best_pickaxe_in_inv(_inventory_counts_from_raw({"items": main_items}))
+            held = _clean_block((actual.get("held") or {}).get("name"))
+            if tier < required_tier and PICKAXE_TIERS.get(held, 0) < required_tier:
+                return {
+                    "ok": False, "requires_replan": True, "reason": "missing_shaft_tool",
+                    "required_pickaxe_tier": required_tier,
+                }
+            if tier >= required_tier and best != held:
+                self.bot.call("equip", {"item": best, "slot": "hand"})
 
         dug: list[dict[str, Any]] = []
         for s_pos, b_name in shaft_blocks:

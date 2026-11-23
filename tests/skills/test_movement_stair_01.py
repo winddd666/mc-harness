@@ -210,7 +210,7 @@ def test_staircase_up_falls_back_to_pillar_when_step_has_no_face(monkeypatch) ->
         elif path == "inventory":
             result = {"items": [{"name": "cobblestone", "count": 8}]}
         elif path == "get_block":
-            result = {"name": "air"}
+            result = {"name": "stone" if body["pos"] == [0, int(pos[1]) - 1, 0] else "air"}
         elif path == "posture":
             jumping[0] = bool(body.get("jump"))
             if jumping[0]:
@@ -239,6 +239,7 @@ def test_staircase_up_falls_back_to_pillar_when_step_has_no_face(monkeypatch) ->
     assert result["fallback"] == "pillar"
     assert result["steps_done"] == 1
     assert result["placed_count"] == 1
+    assert result["placed_materials"] == {"cobblestone": 1}
     assert result["requires_replan"] is False
     assert repeated["ok"] is True and repeated["requires_replan"] is True
     assert blocked["stop_reason"] == "pillar_fallback_cooldown"

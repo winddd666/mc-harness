@@ -122,10 +122,8 @@ class _StaircaseMixin:
         fluids = {"water", "lava", "flowing_water", "flowing_lava"}
         fluid_or_bedrock = fluids | {"bedrock"}
         falling_set = {"gravel", "sand", "red_sand", "suspicious_gravel", "suspicious_sand"}
-        hazard_set = fluids | falling_set
         ore_types = ["iron_ore", "deepslate_iron_ore", "coal_ore", "deepslate_coal_ore", "copper_ore"]
         iron_names = {"iron_ore", "deepslate_iron_ore"}
-        filler_candidates = STAIR_FILLER_BLOCKS
 
         def _bname(pos_xyz: list[int]) -> str:
             res = self.bot.call("get_block", {"pos": pos_xyz})
@@ -133,6 +131,10 @@ class _StaircaseMixin:
 
         def _pick_filler() -> str | None:
             counts = _inventory_counts(self.bot)
+            filler_candidates = STAIR_FILLER_BLOCKS
+            if _best_pickaxe_in_inv(counts)[1] < PICKAXE_TIERS["stone_pickaxe"]:
+                stone_inputs = {"cobblestone", "cobbled_deepslate", "blackstone"}
+                filler_candidates = tuple(sorted(filler_candidates, key=lambda name: name in stone_inputs))
             for cand in filler_candidates:
                 if counts.get(cand, 0) >= 1:
                     return cand
@@ -163,30 +165,38 @@ class _StaircaseMixin:
         steps_done = 0
         dug_count = 0
         placed_count = 0
+        placed_materials: dict[str, int] = {}
         stop_reason = "completed"
         blocker_info: dict[str, Any] | None = None
         last_error: dict[str, Any] | None = None
         ores_nearby: list[dict[str, Any]] = []
         surface_evidence: dict[str, Any] | None = None
 
+        def interruption(status: dict[str, Any]) -> str | None:
+            if status.get("alive") is False or (status.get("last_death") or {}).get("t") != last_death:
+                return "died"
+            if status.get("ready") is False or (st0.get("dimension") and status.get("dimension") != st0["dimension"]):
+                return "not_ready"
+            if status.get("in_water") or status.get("in_lava"):
+                return "entered_fluid"
+            hp = status.get("health")
+            if isinstance(min_hp, (int, float)) and isinstance(hp, (int, float)) and hp < min_hp:
+                return "hurt"
+            return None
+
+        def centered(pos: Any) -> bool:
+            return bool(pos) and max(abs(pos[0] - bx - 0.5), abs(pos[2] - bz - 0.5)) <= 0.28
+
         try:
             for step_idx in range(steps):
                 if isinstance(self.bot, _StairSession):
                     self.bot.step_deadline = min(self.bot.deadline, time.monotonic() + self.bot.per_step_timeout)
                 st = self.bot.status()
-                if st.get("alive") is False or (st.get("last_death") or {}).get("t") != last_death:
-                    stop_reason = "died"
-                    break
-                if st.get("ready") is False:
-                    stop_reason = "not_ready"
-                    break
-                if st.get("in_water") or st.get("in_lava"):
-                    stop_reason = "entered_fluid"
+                issue = interruption(st)
+                if issue or st.get("on_ground") is not True:
+                    stop_reason = issue or "unsafe_pillar_footing"
                     break
                 hp_now = st.get("health")
-                if isinstance(min_hp, (int, float)) and isinstance(hp_now, (int, float)) and hp_now < min_hp:
-                    stop_reason = "hurt"
-                    break
                 if isinstance(hp_now, (int, float)):
                     min_hp = hp_now
 
@@ -273,11 +283,21 @@ class _StaircaseMixin:
                     stop_reason = "missing_step_support"
                     break
 
-                if max(abs(px - (bx + 0.5)), abs(pz - (bz + 0.5))) > 0.28:
+                if _bname([bx, by - 1, bz]) in (PASSABLE_WALK_BLOCKS | fluids | {"unknown"}):
+                    stop_reason = "unsafe_pillar_footing"
+                    break
+                if not centered(pos):
                     try:
                         self.bot.call("move_to", {"x": bx + 0.5, "y": by, "z": bz + 0.5, "range": 0.2, "timeout": 1500})
                     except ApiError:
                         pass
+
+                launch = self.bot.status()
+                launch_pos = launch.get("pos")
+                issue = interruption(launch)
+                if issue or launch.get("on_ground") is not True or not centered(launch_pos) or abs(launch_pos[1] - by) > 0.2:
+                    stop_reason = issue or "unsafe_pillar_footing"
+                    break
 
                 placed_ok = False
                 place_failures = 0
@@ -287,18 +307,22 @@ class _StaircaseMixin:
                     for attempt in range(48):
                         time.sleep(0.05)
                         st_j = self.bot.status()
-                        if st_j.get("alive") is False or st_j.get("ready") is False:
-                            stop_reason = "not_ready" if st_j.get("ready") is False else "died"
+                        jpos = st_j.get("pos")
+                        issue = interruption(st_j)
+                        if issue or not centered(jpos) or jpos[1] < by - 0.2:
+                            stop_reason = issue or "pillar_column_changed"
                             break
                         if time.monotonic() < retry_after:
                             continue
-                        jpos = st_j.get("pos") or [bx + 0.5, by, bz + 0.5]
                         if float(jpos[1]) < by + 1.0 and attempt < 2:
                             continue
                         try:
                             self.bot.call("place", {"item": filler, "pos": [bx, by, bz]})
                             placed_ok = True
                             placed_count += 1
+                            placed_materials[filler] = placed_materials.get(filler, 0) + 1
+                            if isinstance(self.bot, _StairSession):
+                                self.bot.progress.update(placed_count=placed_count, placed_materials=placed_materials)
                             break
                         except ApiError as perr:
                             if perr.code == "blocked_by_self":
@@ -325,22 +349,26 @@ class _StaircaseMixin:
                     break
 
                 settled_up = False
-                cur_pos = [bx + 0.5, float(by), bz + 0.5]
                 for _ in range(8):
                     time.sleep(0.05)
                     st_after_step = self.bot.status()
-                    raw_p = st_after_step.get("pos") or cur_pos
+                    raw_p = st_after_step.get("pos")
+                    issue = interruption(st_after_step)
+                    if issue or not centered(raw_p) or raw_p[1] < by - 0.2:
+                        stop_reason = issue or "pillar_column_changed"
+                        break
                     cur_pos = [float(raw_p[0]), float(raw_p[1]), float(raw_p[2])]
-                    if math.floor(cur_pos[1]) >= by + 1:
+                    if st_after_step.get("on_ground") is True and abs(cur_pos[1] - by - 1) <= 0.2:
                         settled_up = True
                         break
                 if not settled_up:
-                    stop_reason = "movement_not_confirmed"
+                    if stop_reason == "completed":
+                        stop_reason = "movement_not_confirmed"
                     break
 
                 steps_done += 1
                 if isinstance(self.bot, _StairSession):
-                    self.bot.progress.update(steps_done=steps_done, dug_count=dug_count, placed_count=placed_count)
+                    self.bot.progress.update(steps_done=steps_done, dug_count=dug_count)
                 if steps_done >= 2:
                     surface_evidence = _confirm_pillar_surface(cur_pos)
                     if surface_evidence:
@@ -374,6 +402,7 @@ class _StaircaseMixin:
             "steps_done": steps_done,
             "dug_count": dug_count,
             "placed_count": placed_count,
+            "placed_materials": placed_materials,
             "stop_reason": stop_reason,
             "pos_before": pos_before,
             "pos_after": end_pos,
@@ -383,7 +412,9 @@ class _StaircaseMixin:
         if last_error is not None:
             out_pillar["last_error"] = last_error
 
-        if not ok:
+        if stop_reason in {"unsafe_pillar_footing", "pillar_column_changed", "entered_fluid", "hurt", "died", "not_ready"}:
+            out_pillar["hint"] = "请根据最新位置和状态重新规划。确认干燥、有支撑且已站稳后再垫脚。"
+        elif not ok:
             # A failed jump-place is read back while the bot is still airborne
             # (r12: pos_after y=97.2 for a grounded start at y=96). With no
             # confirmed step the bot falls back to the start cell, so remember
@@ -1233,6 +1264,7 @@ class _StaircaseMixin:
             out_stair["last_error"] = last_error
         if stop_reason == "pillar_fallback":
             out_stair["fallback"] = "pillar"
+            out_stair["placed_materials"] = recovery["placed_materials"]
             if fallback_count >= 2:
                 out_stair["requires_replan"] = True
                 out_stair["hint"] = "同一站位已两次自动垫高。请用 mc_move_to 或 mc_skill_unstick 换到有支撑的站位，再规划阶梯。"
