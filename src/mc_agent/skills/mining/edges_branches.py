@@ -1288,10 +1288,10 @@ class _EdgesBranchesMixin:
                     status.get("in_water") or status.get("in_lava")
                     or status.get("alive") is False or status.get("ready") is False
                 ):
-                    # A pickup or a jump can briefly take the bot off its new stair.
-                    # Only skip those observations if every step to the final stance is known.
+                    # A pickup can finish beside the stair. Preserve every connected,
+                    # observed step of the stair without treating the pickup stance as a waypoint.
                     connected = self._confirmed_straight_descent(node.anchor, branch.direction, route[1:])
-                    if connected[-1] == route[-1] and connected[-1][1] < verified_route[-1][1]:
+                    if connected[-1][1] < verified_route[-1][1]:
                         verified_route = connected
                 route = verified_route
             steps_taken = node.anchor[1] - route[-1][1]

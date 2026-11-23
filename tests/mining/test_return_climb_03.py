@@ -2,6 +2,66 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("off_stair", [False, True])
+def test_vein_timeout_keeps_the_walked_stair_for_return(monkeypatch, off_stair) -> None:
+    import mc_agent.skills.mining_dfs as mining
+
+    clock = _MiningClock()
+    monkeypatch.setattr(mining.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mining.time, "sleep", clock.sleep)
+    route = [(x, 39 - x, 0) for x in range(13)]
+    start, tip = route[0], route[-1]
+    final = (12, 26, 1) if off_stair else tip
+    ore = (final[0], final[1], final[2] - 1)
+    stalled = (final[0] + 1, final[1], final[2])
+    world = _MockMineWorld(start_pos=(0.5, 39.0, 0.5), surface_y=64)
+    open_cells = [start, (2, 37, 1)]
+    if off_stair:
+        open_cells.append(final)
+    for x, y, z in open_cells:
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+
+    def handler(request):
+        if request.url.path.endswith("/dig") and tuple(json.loads(request.content)["pos"]) == stalled:
+            clock.now = engine._deadline
+            raise httpx.ReadTimeout("ore dig exceeded the slice budget", request=request)
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="ReturnAfterVeinTimeout", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._init_collar(start, target_y=16, geofence=None, viable_dirs=["east"])
+        scan_vein = engine._run_vein_hook
+
+        def scan_with_movement(anchor, **kwargs):
+            if anchor == route[2]:
+                world.pos[:] = [2.5, 37.0, 1.5]
+                engine.bot.status()
+                world.pos[:] = [2.5, 37.0, 0.5]
+            if anchor == tip:
+                world.pos[:] = [final[0] + 0.5, float(final[1]), final[2] + 0.5]
+                engine.bot.status()
+                world.blocks[ore] = "iron_ore"
+                engine._dig_cell_safely(ore, collect_rock=False, parent_node_id=collar.node_id, cache={})
+                engine.bot.call("dig", {"pos": list(stalled), "collect": True})
+            return scan_vein(anchor, **kwargs)
+
+        monkeypatch.setattr(engine, "_run_vein_hook", scan_with_movement)
+        mined = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20, strategy="fishbone")
+
+        assert mined["stop_reason"] == "quota_reached" and mined["timeout_path"] == "dig"
+        assert mined["target_gained"] == world._count("raw_iron") == 1
+        assert tuple(math.floor(value) for value in mined["pos_after"]) == final
+        recorded = engine.nodes[engine.active_node_id]
+        assert recorded.edge_from_parent.waypoints == route
+        assert recorded.anchor == tip
+        before_return = list(world.dig_log)
+        returned = engine.run(action="return_collar", max_duration_s=20)
+
+    assert returned["stop_reason"] == "returned_to_collar"
+    assert returned["pos_after"][1] == start[1]
+    assert world.dig_log == before_return
+
+
 @pytest.mark.parametrize("stance", ["grounded", "airborne", "water", "displaced"])
 def test_descent_checks_the_landing_again_after_a_vein_scan(monkeypatch, stance) -> None:
     from mc_agent.skills.mining_dfs import BranchSpec
