@@ -1886,12 +1886,7 @@ class OverworldProgressGuard:
 
 
 class SceneWatchdog(threading.Thread):
-    """Background death-return + drift-return guard for a single-bot scene slice.
-
-    The LLM episode hook only fires at `curriculum.episode.started`, so a death mid-episode would
-    otherwise leave the bot at the world spawn with an empty inventory until the episode ends.
-    This watchdog polls status every `interval_s` and returns/restocks within one cycle.
-    """
+    """Poll a single scene bot for death and drift, including during an episode."""
 
     def __init__(
         self,
@@ -3176,13 +3171,10 @@ def _scene_supervisor_class(base: type, stage: str, focus_episodes: int) -> type
     return SceneFocusSupervisor
 
 
-def install_scene_focus(stage: str, episodes: int = 2, *, scene: SceneAnchor | None = None) -> bool:
-    """Force the first `episodes` curriculum picks to a stage-specific target (SCENE-001).
-
-    `CurriculumSupervisor.run()` resolves `select_next_target` from the module namespace at call
-    time, so wrapping that module function is enough — no core `harness/` edits. After the focus
-    budget is exhausted the original selector takes over again.
-    """
+def install_scene_focus(
+    stage: str, episodes: int = 2, *, scene: SceneAnchor | None = None, reset_drill: Callable[[], None] | None = None,
+) -> bool:
+    """Use the stage's focused targets, preparing a fresh encounter before a drill pick."""
     spec = SCENE_FOCUS.get(stage)
     if episodes <= 0 or (not spec and stage not in {DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE}):
         return False
@@ -3238,21 +3230,28 @@ def install_scene_focus(stage: str, episodes: int = 2, *, scene: SceneAnchor | N
         remaining = int(spec.get("episodes", episodes))
     original = cur.select_next_target
     portal_playbook = cur.CURRICULUM_PLAYBOOKS[ENTER_NETHER] if stage == "probe_obsidian_portal" else None
+    drill_needs_reset = reset_drill is not None
 
     def _wrapped(bot: Any, **kwargs: Any):
-        nonlocal remaining
+        nonlocal remaining, drill_needs_reset
         if remaining is None or remaining > 0:
+            if drill_needs_reset and reset_drill is not None:
+                reset_drill()
+                drill_needs_reset = False
             frontier = cur.compute_advancement_frontier(bot, limit=50)
             completed = frontier.get("completed_ids") or []
             for target in targets:
                 if target.advancement_id not in completed:
                     if remaining is not None:
                         remaining -= 1
+                    drill_needs_reset = reset_drill is not None
                     if portal_playbook is not None:
                         # Keep the standard key for material-progress accounting while the
                         # supervisor uses the scene playbook for this focused episode.
                         cur.CURRICULUM_PLAYBOOKS[ENTER_NETHER] = target
                     return target, frontier
+            if reset_drill is not None:
+                raise RuntimeError("Combat drill advancement reset has not been observed")
             remaining = 0
         if portal_playbook is not None:
             cur.CURRICULUM_PLAYBOOKS[ENTER_NETHER] = portal_playbook
@@ -3774,7 +3773,17 @@ def _run_live(args: argparse.Namespace) -> int:
             _install_nether_barter_guidance()
             _install_dfs_course_guard(toolset, OBTAIN_ANCIENT_DEBRIS, "ancient_debris", 15, max_tunnel_steps=3)
         _install_enchant_guidance()
-        install_scene_focus(args.stage, args.focus_episodes, scene=scene)
+
+        def _reset_combat_drill() -> None:
+            restock_scene(
+                bot_name, scene, reason="combat_drill_episode_reset", clear_inventory=True,
+                revoke_advancement=SCENE_FOCUS[scene.stage]["advancement_id"],
+            )
+            if not verify_scene_entry(bot, bot_name, scene, attempts=1):
+                raise RuntimeError("Combat drill entry could not be verified after reset")
+
+        reset_drill = _reset_combat_drill if scene.stage in COMBAT_DRILL_STAGES else None
+        install_scene_focus(args.stage, args.focus_episodes, scene=scene, reset_drill=reset_drill)
         if portal_guard is not None:
             from mc_agent.harness import curriculum as cur
 
@@ -3817,12 +3826,6 @@ def _run_live(args: argparse.Namespace) -> int:
                     _recover_overworld()
                 except Exception as exc:
                     print(f"[{portal_guard.label}] {bot_name} dimension check at {kind} pending: {exc}", flush=True)
-            if kind == "curriculum.episode.finished" and scene.stage in COMBAT_DRILL_STAGES:
-                try:
-                    restock_scene(bot_name, scene, reason="combat_drill_episode_reset", clear_inventory=True, revoke_advancement="minecraft:adventure/kill_a_mob")
-                except Exception as exc:
-                    print(f"[Combat Drill Reset] {bot_name} failed: {exc}", flush=True)
-                return
             if kind != "curriculum.episode.started":
                 return
             try:
