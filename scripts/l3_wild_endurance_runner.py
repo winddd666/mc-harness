@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 import dataclasses
 import fcntl
 import hashlib
@@ -3603,7 +3604,7 @@ def _run_live(args: argparse.Namespace) -> int:
         bot_username=rec.bot_username,
         base_url=settings.mc_api_base_url,
         reauth_callback=build_token_refresher(bot_name, token_file, settings),
-    ) as bot:
+    ) as bot, ExitStack() as scene_cleanup:
         village_xz = None
         stronghold_xz = None
         try:
@@ -3625,6 +3626,19 @@ def _run_live(args: argparse.Namespace) -> int:
                     bot, bot_name, start_idx=args.site_index, day1=args.day1,
                     stable_bare_floor=args.stage == "bare", diagonal_fallback=True,
                 )
+            if args.stage in COMBAT_DRILL_STAGES & SUPPORTED_SPAWN_STAGES:
+                anchor_xz = f"{math.floor(starting_site[0])} {math.floor(starting_site[2])}"
+                force_load = "execute in minecraft:overworld run forceload"
+                receipts = rcon_batch([f"{force_load} add {anchor_xz}"], timeout=10)
+                reply = str(receipts[0].get("reply") or "") if receipts else ""
+                if reply.startswith("Marked chunk "):
+                    def release_anchor_chunk() -> None:
+                        try:
+                            rcon_batch([f"{force_load} remove {anchor_xz}"], timeout=10)
+                        except Exception as exc:
+                            print(f"[Scene] {bot_name} anchor chunk release failed: {type(exc).__name__}", flush=True)
+                    scene_cleanup.callback(release_anchor_chunk)
+                print(f"[Scene] {bot_name} force-load anchor {anchor_xz}: {reply[:160]}", flush=True)
         except Exception as exc:
             msg = str(exc) or exc.__class__.__name__
             print(f"[Startup] {bot_name} not ready: {msg}", flush=True)
