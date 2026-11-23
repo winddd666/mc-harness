@@ -745,6 +745,34 @@ def test_pathfinder_expiry_leaves_time_for_local_movement(monkeypatch) -> None:
     assert clock.now < 1020.0
 
 
+@pytest.mark.parametrize("arrival_attempt", [1, 2, 3], ids=["pathfinder", "local_control", "retry_pathfinder"])
+@pytest.mark.parametrize("landing_x", [0.99, 1.01], ids=["adjacent_cell", "requested_cell"])
+def test_exact_move_records_only_the_reached_cell(monkeypatch, arrival_attempt, landing_x) -> None:
+    world = _MockMineWorld(start_pos=(0.5, 21.0, 0.5), surface_y=20)
+    target = (1, 20, 0)
+    moves = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint in {"move_to", "control"}:
+            moves.append(endpoint)
+            if len(moves) == arrival_attempt:
+                world.pos[:] = [landing_x, 20.0, 0.5]
+            return httpx.Response(200, json={"ok": True, "result": {}})
+        if endpoint == "look":
+            return httpx.Response(200, json={"ok": True, "result": {}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="ExactMiningLanding", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        arrived = landing_x >= 1.0
+        assert engine._move_exact(target) is arrived
+        assert (target in engine.known_corridor_positions) is arrived
+
+    assert moves == ["move_to", "control", "move_to"][:arrival_attempt if arrived else 3]
+
+
 @pytest.mark.parametrize(("landing_y", "on_ground"), [(20.0, True), (21.0, False)])
 def test_step_requires_settled_arrival_on_requested_layer(landing_y, on_ground, monkeypatch) -> None:
     world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=20)

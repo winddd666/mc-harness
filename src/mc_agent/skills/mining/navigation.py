@@ -745,7 +745,7 @@ class _NavigationMixin:
         cur, on_ground = self._settled_position()
         if not on_ground:
             return False
-        if math.floor(cur[1]) == pt[1] and math.dist((cur[0], cur[2]), (fx, fz)) <= 0.78:
+        if _floor_pos(cur) == pt:
             self._record_corridor(pt)
             return True
 
@@ -770,7 +770,7 @@ class _NavigationMixin:
             cur, on_ground = self._settled_position(cur)
             if not on_ground:
                 return False
-            if math.floor(cur[1]) == pt[1] and math.dist((cur[0], cur[2]), (fx, fz)) <= 0.85:
+            if _floor_pos(cur) == pt:
                 self._record_corridor(pt)
                 return True
 
@@ -780,7 +780,7 @@ class _NavigationMixin:
             except ApiError:
                 pass
             cur, on_ground = self._settled_position(cur)
-            if math.floor(cur[1]) == pt[1] and math.dist((cur[0], cur[2]), (fx, fz)) <= 0.85 and on_ground:
+            if on_ground and _floor_pos(cur) == pt:
                 self._record_corridor(pt)
                 return True
         return False
