@@ -1244,15 +1244,19 @@ class _PollLoopMixin:
                                     )
                                 ):
                                     landing_cover = try_cover(landing_block).get("result") or {}
+                                    pocket_landing = self._unsealed_arrow_pocket_landing(
+                                        landing, landing_cover,
+                                    ) if hurt_src == "arrow" else None
                                     if (
-                                        hurt_src == "arrow" and landing_cover.get("reason") in NO_DIG_COVER_REASONS
+                                        hurt_src == "arrow" and (pocket_landing or landing_cover.get("reason") in NO_DIG_COVER_REASONS)
                                         and not landing_cover.get("respawned")
                                     ):
+                                        landing = pocket_landing or landing
                                         natural_cover = self._action(
                                             "natural_cover",
                                             lambda: self._defend_or_flee(
-                                                landing, attacker, counts, ranged=True, prefer_cover=True,
-                                                allow_stationary_cover=False, cover_only=True, verify_live_shooters=True,
+                                                landing, attacker, counts, ranged=True, prefer_cover=True, cover_only=True, verify_live_shooters=True,
+                                                allow_stationary_cover=pocket_landing is not None, require_same_life=pocket_landing is not None,
                                             ),
                                         )
                                     elif (

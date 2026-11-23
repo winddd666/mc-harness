@@ -726,6 +726,7 @@ class _RecoveryMixin:
         *, ranged: bool = False, prefer_cover: bool = False, allow_stationary_cover: bool = True, cover_only: bool = False,
         trident_attacker_id: int | None = None, verify_live_shooters: bool = False, require_safe_footing: bool = False,
         confirmed_blaze_cover: bool = False, confirm_trident_cover: bool = False,
+        require_same_life: bool = False,
     ) -> dict[str, Any]:
         skills = self._skills()
         health = status.get("health")
@@ -893,7 +894,7 @@ class _RecoveryMixin:
                         pos, other_shooters=other_shooters, allow_stationary=allow_stationary,
                         **({"verify_live_shooters": True} if verify_live_shooters else {}),
                         **({"expected_life": (status.get("dimension"), status.get("last_death"))}
-                           if confirmed_blaze_cover or confirm_trident_cover else {}),
+                           if confirmed_blaze_cover or confirm_trident_cover or require_same_life else {}),
                         **({"trident_attacker_id": trident_attacker_id} if confirm_trident_cover else {}),
                     )
                 except _RecoveryBudgetExceeded:
@@ -939,6 +940,22 @@ class _RecoveryMixin:
             recovery = self._action("escape_lava", self.combat_env.escape_lava)
             return {**result, "lava_recovery": recovery}
         return result
+
+    def _unsealed_arrow_pocket_landing(self, before: dict[str, Any], pocket: dict[str, Any]) -> dict[str, Any] | None:
+        pos = pocket.get("pos_after")
+        sealed = pocket.get("sealed")
+        if (
+            pocket.get("ok") or pocket.get("respawned") or pocket.get("mode") != "cover_pocket"
+            or not isinstance(sealed, list) or len(sealed) != 2 or not any(cell is False for cell in sealed)
+            or not self._same_observed_melee_position(before.get("pos"), pos, max_distance=2.0)
+            or math.dist(before["pos"][:3], pos[:3]) <= 0.35
+        ):
+            return None
+        landing = self.combat_env._safe_status(timeout_s=0.35)
+        hp = landing.get("health")
+        if not isinstance(hp, (int, float)) or not hp > 0 or landing.get("submerged"):
+            return None
+        return landing if self.combat_env._on_same_footing({**before, "pos": pos}, landing) else None
 
     def _recover_water_landing_after_retreat(
         self, before: dict[str, Any], landing: dict[str, Any], *,

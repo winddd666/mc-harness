@@ -161,3 +161,77 @@ def test_overlapping_shaft_seal_uses_clearance_inside_the_current_cell(side, ter
     assert commands == (["step", *seal_cells] if supported else ["step"] if terrain == "overshot" else [])
     if not supported:
         assert result["reason"] == "seal_hitbox_overlap"
+
+
+@pytest.mark.parametrize("handoff", ["reached", "drifted", "same_position", "respawned", "dead_health", "water", "already_closed"])
+def test_arrow_pocket_without_a_seal_rechecks_cover_from_the_actual_landing(monkeypatch, handoff):
+    start = [424754.7, 91, 365202.3]
+    pocket = [424754.5, 91, 365203.4]
+    shooter = {"id": 3154042, "name": "skeleton", "dist": 8, "pos": [424754.7, 91, 365194.3]}
+    status = {
+        "pos": start, "health": 6.16, "food": 20, "dimension": "overworld", "last_death": {"t": 1},
+        "ready": True, "alive": True, "on_ground": False, "in_water": False, "nearest_hostile": shooter,
+    }
+    searched_from = []
+
+    class HillsideBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                hit = {"seq": 1, "type": "hurt", "source": "arrow", "source_entity": shooter}
+                return {"events": [] if kwargs["params"]["since"] else [hit]}
+            if action == "inventory":
+                return {"items": [{"name": "dirt", "count": 3}], "offhand": None}
+            pytest.fail(f"unexpected action {action}")
+
+    def retreat_or_cover(landing, attacker, _counts, *, cover_only=False, **options):
+        if cover_only:
+            searched_from.append(landing["pos"])
+            assert options["allow_stationary_cover"] and options["verify_live_shooters"] and options["require_same_life"]
+            assert landing["health"] == 2.16 and attacker["id"] == shooter["id"]
+            return {"ok": True, "mode": "natural_cover", "pos_after": landing["pos"]}
+        status["on_ground"] = True
+        return {"ok": False, "mode": "flee", "reason": "no_safe_retreat", "pos_after": start, "moved_dist": 0.0}
+
+    def dig(_skills):
+        claimed = start if handoff == "same_position" else pocket
+        status.update(pos=claimed, health=0 if handoff == "dead_health" else 2.16, in_water=handoff == "water")
+        if handoff == "drifted":
+            status["pos"] = [pocket[0] + 0.8, pocket[1], pocket[2]]
+        if handoff == "respawned":
+            status["last_death"] = {"t": 2}
+        closed = handoff == "already_closed"
+        return {"ok": closed, "mode": "cover_pocket", "sealed": [closed, closed], "pos_after": claimed}
+
+    guard = GenerationGuard(HillsideBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard, "_defend_or_flee", retreat_or_cover)
+    monkeypatch.setattr(guard.combat_env, "dig_cover_pocket", dig)
+    result = guard.poll()
+
+    assert [item["action"] for item in result["actions"]][:2] == ["combat_or_flee", "dig_cover"]
+    assert searched_from == ([pocket] if handoff == "reached" else [])
+
+
+def test_cover_search_stops_if_the_pocket_landing_life_ends_during_the_shooter_scan():
+    shooter = {"id": 42, "name": "skeleton", "pos": [0.5, 91, 8.5], "dist": 8}
+    landing = {
+        "pos": [0.5, 91, 0.5], "dimension": "overworld", "last_death": {"t": 1},
+        "health": 2.16, "ready": True, "alive": True, "on_ground": True,
+    }
+
+    class RespawnedBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "get_entities":
+                return {"entities": [shooter]}
+            if action == "status":
+                return {**landing, "last_death": {"t": 2}}
+            pytest.fail(f"unexpected action on the new life: {action}")
+
+    guard = GenerationGuard(RespawnedBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    result = guard._defend_or_flee(
+        landing, shooter, {}, ranged=True, prefer_cover=True, cover_only=True,
+        verify_live_shooters=True, require_same_life=True,
+    )
+
+    assert result == {"ok": False, "mode": "natural_cover", "reason": "life_changed", "respawned": True}
