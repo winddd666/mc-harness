@@ -215,9 +215,7 @@ class _CombatPortalMixin:
             and len(threat["unoccluded"]) == 0
             and threat_pos is None
         ):
-            return {
-                "ok": True,
-                "mode": "hold_in_shaft",
+            hold = {
                 "structure": enclosure["structure"],
                 "moved_dist": 0.0,
                 "occluded_hostiles": [
@@ -231,6 +229,28 @@ class _CombatPortalMixin:
                 ],
                 "pos_before": [round(px, 1), round(py, 1), round(pz, 1)],
                 "pos_after": [round(px, 1), round(py, 1), round(pz, 1)],
+            }
+            close_creepers = [
+                {"id": mob["id"], "dist": mob["dist"], "blocker": mob["blocker"]}
+                for mob in threat["occluded"]
+                if mob["name"] == "creeper" and math.dist((px, py, pz), mob["pos"]) <= 5.5
+            ]
+            if close_creepers:
+                return {
+                    **hold,
+                    "ok": False,
+                    "mode": "hold_unverified",
+                    "requires_replan": True,
+                    "close_creepers": close_creepers,
+                    "error": {
+                        "code": "close_creeper_cover_unconfirmed",
+                        "message": "近处有苦力怕。岩块只挡住了探测视线，掩护尚未确认。先复查苦力怕和掩护，暂停采掘。",
+                    },
+                }
+            return {
+                **hold,
+                "ok": True,
+                "mode": "hold_in_shaft",
                 "requires_replan": False,
                 "note": "当前位于封闭掩体/探矿穴内且周边怪物均被岩层阻隔（无视线接触），原地保留探矿穴，切勿弃坑逃跑。",
             }

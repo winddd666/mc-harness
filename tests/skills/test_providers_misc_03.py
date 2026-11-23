@@ -254,6 +254,59 @@ def test_flee_budget_reaches_shaft_waypoints_and_seals(monkeypatch, episode_budg
         assert "stop" not in actions
 
 
+@pytest.mark.parametrize("creeper_distances,needs_replan", [
+    ((4.1, 5.4), True),
+    ((5.5,), True),
+    ((5.54,), False),
+    ((), False),
+])
+def test_flee_shaft_hold_requires_replan_for_close_occluded_creepers(creeper_distances, needs_replan) -> None:
+    from mc_agent.harness.mc_tools import McToolset
+
+    pos = [0.5, 64.0, 0.5]
+    north_blocker = (0, 65, -2)
+    blocks = {
+        (0, 66, 0): "stone",
+        (-1, 64, 0): "stone", (-1, 65, 0): "stone",
+        (1, 64, 0): "stone", (1, 65, 0): "copper_ore",
+        north_blocker: "copper_ore",
+    }
+    entities = [
+        {"id": entity_id, "name": "creeper", "pos": [pos[0], pos[1], pos[2] - dist]}
+        for entity_id, dist in enumerate(creeper_distances, start=1)
+    ]
+    entities.append({"id": 10, "name": "skeleton", "pos": [11.7, 64.0, 0.5]})
+
+    def handler(request):
+        route = request.url.path.rsplit("/", 1)[-1]
+        if route == "status":
+            result = {"pos": pos, "alive": True, "ready": True, "health": 20}
+        elif route == "get_block":
+            result = {"name": blocks.get(tuple(json.loads(request.content)["pos"]), "air")}
+        elif route == "get_entities":
+            result = {"entities": entities}
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        result = json.loads(McToolset(bot).mc_skill_flee(distance=12))
+
+    assert result["structure"] == "carved_shaft"
+    assert result["moved_dist"] == 0 and result["pos_before"] == result["pos_after"] == pos
+    assert result["ok"] is not needs_replan and result["requires_replan"] is needs_replan
+    assert result["occluded_hostiles"][-1]["name"] == "skeleton"
+    if needs_replan:
+        assert result["mode"] == "hold_unverified"
+        assert result["error"]["code"] == "close_creeper_cover_unconfirmed"
+        assert result["close_creepers"] == [
+            {"id": entity_id, "dist": dist, "blocker": {"name": "copper_ore", "pos": list(north_blocker)}}
+            for entity_id, dist in enumerate(creeper_distances, start=1)
+        ]
+    else:
+        assert result["mode"] == "hold_in_shaft" and "error" not in result
+
+
 @pytest.mark.parametrize(
     "block_read,air_name",
     [
