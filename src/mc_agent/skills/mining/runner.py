@@ -187,8 +187,16 @@ class _RunnerMixin:
         except _MiningDeadline as exc:
             resupply_interrupted = isinstance(exc, _CollarResupplyDeadline)
             moved = len(scoped.positions) >= 2 and scoped.positions[-1] != scoped.positions[0]
-            if scoped.timeout_dig_pos is not None and scoped.timeout_dig_read_s >= 1.0:
-                last_pos = scoped.last_status.get("pos")
+            stalled_dig = scoped.timeout_dig_pos is not None and scoped.timeout_dig_read_s >= 1.0
+            last_pos = scoped.last_status.get("pos")
+            # Crossing an integer X/Z boundary can be a sub-block nudge into the obstruction.
+            nudged = (
+                act == "explore" and stalled_dig and moved
+                and scoped.positions[0][1] == scoped.positions[-1][1]
+                and scoped.first_pos is not None and last_pos is not None
+                and math.dist(scoped.first_pos, last_pos) < 1.0
+            )
+            if stalled_dig:
                 stalled_at_feet = bool(last_pos and _floor_pos(last_pos) == scoped.timeout_dig_pos)
                 # A stall at the current feet can repeat after productive excavation.
                 if not scoped.dug_count or stalled_at_feet:
@@ -241,13 +249,12 @@ class _RunnerMixin:
                         message="镐耐久不足，回井口补给途中达到时间上限。请继续 action='return_collar'，补好镐后再 explore。",
                     )
                 else:
-                    made_progress = bool(moved or scoped.dug_count or gained or recrafted)
+                    advanced = moved and not nudged
+                    made_progress = bool(advanced or scoped.dug_count or gained or recrafted)
                     if (
-                        scoped.timeout_dig_pos is not None and scoped.timeout_dig_read_s >= 1.0
-                        and not (scoped.dug_count or gained or recrafted)
+                        stalled_dig and not made_progress
                         and len(self.nodes) == 1 and self.collar_node_id in self.nodes
-                        and scoped.first_pos and result["pos_after"]
-                        and _floor_pos(scoped.first_pos) == _floor_pos(result["pos_after"])
+                        and scoped.first_pos and last_pos
                     ):
                         # A timed-out first dig bypasses the normal end-of-slice idle check.
                         self.idle_calls += 1
@@ -320,7 +327,9 @@ class _RunnerMixin:
                     "if_blocked": "处理前方障碍，或换到安全站位后重新规划。",
                 }
                 result["message"] = "本轮因时间限制中止。请先检查站位及障碍，避免原地用相同参数重试。"
-                if budget < 90:
+                if nudged:
+                    result["message"] = "本轮挖掘超时，已暂缓同一格。请先检查安全支路，或沿已记录的矿道回撤。"
+                elif budget < 90:
                     next_steps["retry_with"] = {"max_duration_s": max(20, min(90, math.ceil(budget + 15)))}
                     result["message"] += "若路线畅通，可按 retry_with 调大预算并保留其余参数。"
                 result["suggested_next"] = next_steps

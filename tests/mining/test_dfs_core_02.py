@@ -57,17 +57,22 @@ def test_rejoin_respects_the_cooldown_after_a_route_dig_times_out(monkeypatch, o
     clock = _MiningClock()
     monkeypatch.setattr(mining.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(mining.time, "sleep", clock.sleep)
-    route = [(0, 51, 0), (0, 50, 1), (0, 49, 2)]
-    world = _MockMineWorld(start_pos=(0.5, 50.0, 1.5), surface_y=75)
-    for x, y, z in route:
+    route = [(0, 53, -2), (0, 51, 0), (0, 49, 2)]
+    start_pos = (0.5, 51.0, 0.6)
+    world = _MockMineWorld(start_pos=start_pos, surface_y=75)
+    for x, y, z in [*route, (0, 50, 1)]:
         world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
     stalled = (0, 50, 2)
     world.blocks[stalled] = obstruction
     attempts = []
 
     def handler(request):
+        if request.url.path.endswith("/move_to"):
+            return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found", "message": "blocked"}})
         if request.url.path.endswith("/dig") and tuple(json.loads(request.content)["pos"]) == stalled:
             attempts.append(clock.now)
+            world.pos = [0.5, 51.0, 1.2]
+            engine.bot.status()
             clock.now += request.extensions["timeout"]["read"]
             raise httpx.ReadTimeout("recorded corridor repair stalled", request=request)
         return world.handler(request)
@@ -87,15 +92,25 @@ def test_rejoin_respects_the_cooldown_after_a_route_dig_times_out(monkeypatch, o
         args = dict(target="iron", target_y=16, goal_count=8, max_duration_s=60)
         first = engine.run(**args)
         assert first["dig_target"] == list(stalled)
+        assert first["dug_count"] == first["target_gained"] == 0
+        assert first["pos_before"] == list(start_pos)
+        assert first["pos_after"] == [0.5, 51.0, 1.2]
+        assert first["stop_reason"] == "time_slice"
+        assert first["ok"] is False
+        assert first["requires_replan"] is True
+        assert "retry_with" not in first["suggested_next"]
         assert engine.skills._is_block_avoided(stalled)
+        world.pos = list(start_pos)
         second = engine.run(**args)
         assert engine.active_node_id == tip.node_id
+        assert tip.edge_from_parent.waypoints == route
         assert len(attempts) == 1
         clock.sleep(mining.DIG_TIMEOUT_COOLDOWN_S + 1)
         third = engine.run(**args)
 
     assert second["stop_reason"] == "needs_surface_climb"
     assert third["dig_target"] == list(stalled)
+    assert third["stop_reason"] == "time_slice"
     assert len(attempts) == 2
     assert world.block_at(stalled) == obstruction
 
