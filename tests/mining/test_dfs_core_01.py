@@ -352,7 +352,8 @@ def test_partial_target_pickup_checks_remaining_drops(monkeypatch, remaining_dro
         assert engine.drop_receipts[91]["trigger_ore_pos"] == [0, -54, 3]
 
 
-def test_verified_target_drop_rejects_cobble_trash_and_opens_1x1_pocket_base() -> None:
+@pytest.mark.parametrize("pickup_pause", [0.0, 2.5], ids=["verified_receipt", "receipt_budget_expired"])
+def test_verified_target_drop_rejects_cobble_trash_and_opens_1x1_pocket_base(monkeypatch, pickup_pause) -> None:
     """Regression for realA4 2252.5s: cobble pickup is NOT counted as ore; stuck upper 1x1 wall drop opens base block."""
     world = _MockMineWorld(
         start_pos=(0.5, 74.0, 0.5),
@@ -370,6 +371,18 @@ def test_verified_target_drop_rejects_cobble_trash_and_opens_1x1_pocket_base() -
     world.blocks[(1, 75, -1)] = "iron_ore"
     world.blocks[(1, 74, -1)] = "stone"
     world.stuck_pocket_ores.add((1, 75, -1))
+    clock = _MiningClock()
+    pause_remaining = pickup_pause
+
+    def sleep(seconds):
+        nonlocal pause_remaining
+        clock.sleep(seconds)
+        if pause_remaining and world._count("raw_iron"):
+            clock.sleep(pause_remaining)
+            pause_remaining = 0.0
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.monotonic", clock.monotonic)
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", sleep)
 
     with BotSession("tok", bot_username="DropVerifyBot", transport=httpx.MockTransport(world.handler)) as bot:
         skills = MacroSkills(bot)
@@ -380,7 +393,11 @@ def test_verified_target_drop_rejects_cobble_trash_and_opens_1x1_pocket_base() -
     assert res["target_gained"] >= 1
     assert world._count("raw_iron") >= 1
     assert res["ore_breaks"] == [{"pos": [1, 75, -1], "block": "iron_ore"}]
-    assert any(row["item"] == "raw_iron" and row["reason"] == "picked_up" for row in res["target_drop_receipts"])
+    picked_up = any(
+        row["item"] == "raw_iron" and row["reason"] == "picked_up" for row in res["target_drop_receipts"]
+    )
+    assert picked_up is (pickup_pause == 0.0)
+    assert pause_remaining == 0.0
     # Confirm lower pocket block (1, 74, -1) was opened so the bot could actually collect the trapped raw_iron!
     assert any(pt == (1, 74, -1) for pt, _, _ in world.dig_log)
 

@@ -277,7 +277,8 @@ class _InventoryStationMixin:
             for k in (1, -1):
                 sx, sz = k * dz, k * dx
                 flank = [block(sx, dy, sz) for dy in (0, 1)]
-                if all(name in solid for name in flank):
+                # Either level of solid wall prevents a same-level walkable exit.
+                if any(name in solid for name in flank):
                     closed_flanks += 1
                     continue
                 if any(name not in air for name in flank):
@@ -529,13 +530,33 @@ class _InventoryStationMixin:
             if not over_cap or stored or detail.get("method") != "no_safe_storage" or detail.get("error"):
                 return stored, detail
             yaw = status.get("yaw")
+            origin = status.get("pos")
             if (
-                not status.get("pos") or status.get("alive") is False or status.get("on_ground") is False
+                not origin or status.get("alive") is False or status.get("ready") is False or status.get("on_ground") is False
                 or status.get("in_water") or status.get("in_lava")
                 or not isinstance(yaw, (int, float)) or not math.isfinite(yaw)
             ):
                 return [], detail
-            return scoped._drop_excess_mining_clutter(inv, counts, status, detail)
+            life = normalize_dimension(status.get("dimension")), status.get("last_death")
+            previous = getattr(self, "_last_retention_drop", None)
+            if previous:
+                last_life, last_origin, retry_after, pre_drop = previous
+                if (
+                    life == last_life and time.monotonic() < retry_after and math.dist(origin[:3], last_origin) < 2.0
+                    and any(counts.get(item, 0) >= count for item, count in pre_drop.items())
+                ):
+                    return [], {
+                        **detail, "error": "cleanup_rebound_risk", "drop_origin": list(last_origin),
+                        "message": "上次丢弃的物品可能已回到背包，请换站位或找安全容器后再清理。",
+                    }
+            cleaned, receipt = scoped._drop_excess_mining_clutter(inv, counts, status, detail)
+            pre_drop = {
+                row["item"]: counts[row["item"]] for row in cleaned + receipt.get("rebounded", [])
+                if row["item"] in _MINING_RETENTION_CAPS
+            }
+            if pre_drop:
+                self._last_retention_drop = (life, tuple(origin[:3]), time.monotonic() + 10.0, pre_drop)
+            return cleaned, receipt
         except (_SkillDeadline, httpx.TimeoutException):
             session.stop_pending()
             return [], {"method": "cleanup_time_budget"}
@@ -550,32 +571,46 @@ class _InventoryStationMixin:
         pitch = float(pitch) if isinstance(pitch, (int, float)) and math.isfinite(pitch) else 0.0
         self.bot.call("look", {"yaw": yaw + math.pi, "pitch": 0.0})
         try:
-            after, dropped = self._ensure_free_slots(min_free=3, inv_snapshot=inv)
+            after_drop, dropped = self._ensure_free_slots(min_free=3, inv_snapshot=inv)
         finally:
             if not self.bot.timed_out:
                 try:
                     self.bot.call("look", {"yaw": yaw, "pitch": pitch})
                 except (_SkillDeadline, ApiError, httpx.HTTPError):
                     self.bot.stop_pending()
-        receipt = {**detail, "method": "drop_fallback"}
+        receipt = {**detail, "method": "drop_fallback", "drop_origin": status["pos"]}
+        after = self.bot.inventory()
         live = self.bot.status()
         if (
-            live.get("alive") is False or live.get("last_death") != status.get("last_death")
+            live.get("alive") is False or live.get("ready") is False or live.get("last_death") != status.get("last_death")
             or normalize_dimension(live.get("dimension")) != normalize_dimension(status.get("dimension"))
         ):
             return [], {**receipt, "error": "cleanup_life_changed"}
         if not isinstance(after.get("items"), list):
             return [], {**receipt, "error": "cleanup_unconfirmed"}
+        immediate = (
+            _positive_inv_delta(_inventory_counts_from_raw(after_drop), before)
+            if isinstance(after_drop.get("items"), list) else {}
+        )
         removed = _positive_inv_delta(_inventory_counts_from_raw(after), before)
         requested: dict[str, int] = {}
         for row in dropped:
             requested[row["item"]] = requested.get(row["item"], 0) + row["count"]
-        verified = [{"item": name, "count": min(count, removed[name])} for name, count in requested.items() if name in removed]
+        verified, rebounded = [], []
+        for item, count in requested.items():
+            kept_out = min(count, removed.get(item, 0))
+            returned = min(count, immediate.get(item, 0)) - kept_out
+            if kept_out:
+                verified.append({"item": item, "count": kept_out})
+            if returned > 0:
+                rebounded.append({"item": item, "count": returned})
         receipt["empty_slots"] = _compute_empty_slots(after)
+        if rebounded:
+            receipt["rebounded"] = rebounded
         if verified:
             receipt.pop("message", None)
         else:
-            receipt["error"] = "cleanup_unconfirmed"
+            receipt["error"] = "cleanup_rebounded" if rebounded else "cleanup_unconfirmed"
         return verified, receipt
 
 

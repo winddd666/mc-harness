@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from mc_agent.skills.mining._budget import (
+    _BudgetSession,
+    _CollarResupplyDeadline,
+    _MiningDeadline,
+)
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
@@ -73,10 +78,6 @@ from mc_agent.skills.mining._base import (
     FLUID_ABORT_REASONS,
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
-    _MiningDeadline,
-    _CollarResupplyDeadline,
-    _MiningLifeChanged,
-    _BudgetSession,
     normalize_dfs_strategy,
     BranchSpec,
     ShaftEdge,
@@ -522,7 +523,9 @@ class _EdgesBranchesMixin:
         cache: dict[tuple[int, int, int], str] = {}
         st0 = self.bot.status()
         start_anchor = _floor_pos(st0["pos"])
-        self._record_corridor(start_anchor)
+        confirmed = start_anchor
+        if st0.get("on_ground", True) and not (st0.get("in_water") or st0.get("in_lava")):
+            self._record_corridor(start_anchor)
         waypoints: list[tuple[int, int, int]] = [start_anchor]
         steps_done = 0
         stop_reason = "completed"
@@ -547,6 +550,9 @@ class _EdgesBranchesMixin:
                 min_hp_ref[0] = float(hp_now)
 
             cur = _floor_pos(st["pos"])
+            if cur != confirmed or not st.get("on_ground", True) or st.get("in_water") or st.get("in_lava"):
+                stop_reason = "movement_not_confirmed"
+                break
             bx, by, bz = cur
             inv_raw, counts_now = _inventory_snapshot_and_counts(self.bot)
             if _compute_empty_slots(inv_raw) < 3:
@@ -675,6 +681,7 @@ class _EdgesBranchesMixin:
             if move_failure is not None:
                 stop_reason = move_failure
                 break
+            confirmed = step_pt
             steps_done += 1
             if steps_done % 3 == 0:
                 waypoints.append(step_pt)
@@ -704,9 +711,8 @@ class _EdgesBranchesMixin:
 
         st_end = self.bot.status()
         end_anchor = _floor_pos(st_end["pos"])
-        self._record_corridor(end_anchor)
-        if waypoints[-1] != end_anchor:
-            waypoints.append(end_anchor)
+        if waypoints[-1] != confirmed:
+            waypoints.append(confirmed)
         return {
             "steps_done": steps_done,
             "stop_reason": stop_reason,
@@ -1307,6 +1313,24 @@ class _EdgesBranchesMixin:
                 return True
             steps_taken = node.anchor[1] - route[-1][1]
         self._record_partial_branch(node, branch, route, steps_taken)
+        return True
+
+
+    def _preserve_displaced_level_edge(self, node: ShaftNode, branch: BranchSpec, edge: dict[str, Any]) -> bool:
+        waypoints = edge["waypoints"]
+        x, y, z = node.anchor
+        if edge["end_anchor"] == waypoints[-1] and all(wp[1] == y for wp in waypoints):
+            return False
+        branch.status = "pending"
+        steps = int(edge["steps_done"])
+        if steps and waypoints[0] == node.anchor:
+            direction = branch.direction
+            if branch.kind == "offset_retry":
+                direction = branch.sidestep_dir or LEFT_RIGHT_DIRS[direction][0]
+            dx, dz = DIRECTIONS[direction]
+            route = [(x + i * dx, y, z + i * dz) for i in range(steps + 1)]
+            if waypoints[-1] == route[-1] and all(pt in self.known_corridor_positions for pt in route):
+                self._record_partial_branch(node, branch, route, steps)
         return True
 
 

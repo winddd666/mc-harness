@@ -366,6 +366,10 @@ class _CraftingMixin:
                     "inventory": initial,
                     "message": f"背包中已有 {item}×{int(initial.get(item, 0))}，无需重复合成；请直接继续下一步。",
                 }
+            if item == "crafting_table":
+                shortage = _wood_budget_shortage(item, initial, plan["required_materials"]["any_planks"])
+                if shortage is not None:
+                    return {**plan, **shortage}
             # Logs/planks and sticks can be prepared automatically, but
             # absent stone/ingots/wool cannot be repaired by rebuilding a table.
             non_wood_missing = {k: v for k, v in plan["missing_materials"].items() if k not in {"stick", "any_planks"}}

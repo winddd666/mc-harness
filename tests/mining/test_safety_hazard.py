@@ -558,6 +558,46 @@ def test_dry_relocation_after_water_preemption_does_not_reenter_the_old_shaft(mo
         assert not moves
 
 
+@pytest.mark.parametrize("dry_relocation", [False, True])
+def test_reset_honors_the_water_reentry_guard(dry_relocation) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    collar_pos, refuge, wet_cell = (0, 63, 0), (2, 58, 0), (5, 58, 0)
+    world = _MockMineWorld(start_pos=(2.5, 58.0, 0.5), surface_y=64, dimension="overworld")
+    world.blocks[refuge] = world.blocks[(2, 59, 0)] = "air"
+    world.blocks[wet_cell] = "water"
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        assert endpoint not in {"move_to", "control", "dig", "place"}, f"reset dispatched {endpoint}"
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="ResetAfterWater", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=collar_pos, parent_id=None, edge_from_parent=None,
+                                     branches=[BranchSpec("stair_down", "east", 47)])
+        engine.collar_node_id = collar.node_id
+        engine.collar_ceiling_y = collar_pos[1]
+        assert engine._remember_water_interruption({
+            "source": "tool_water_threat", "observed_life": ("overworld", None),
+            "water_observation": {"pos": list(wet_cell), "in_water": True},
+        }, bot.status())
+        assert engine.run(target="iron", target_y=16)["stop_reason"] == "water_reentry_avoided"
+        if dry_relocation:
+            world.pos[:] = [-11.5, 64.0, 0.5]
+        reset = engine.run(action="reset")
+
+    if dry_relocation:
+        assert reset["ok"] is True
+        assert engine.collar_node_id is None
+        assert world.pos == [-11.5, 64.0, 0.5]
+    else:
+        assert reset["ok"] is False and reset["stop_reason"] == "water_reentry_avoided"
+        assert reset["pos_before"] == reset["pos_after"] == [2.5, 58.0, 0.5]
+        assert engine.nodes[engine.collar_node_id] is collar
+        assert collar_pos not in engine.exhausted_collars
+
+
 @pytest.mark.parametrize("safe_exit", [True, False])
 def test_water_preemption_can_reanchor_after_a_short_dry_move_at_mining_depth(monkeypatch, safe_exit) -> None:
     from mc_agent.skills.mining_dfs import BranchSpec

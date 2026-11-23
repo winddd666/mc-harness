@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from mc_agent.skills.mining._budget import (
+    _MiningDeadline,
+    _CollarResupplyDeadline,
+    _MiningLifeChanged,
+    _BudgetSession,
+)
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
@@ -73,10 +79,6 @@ from mc_agent.skills.mining._base import (
     FLUID_ABORT_REASONS,
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
-    _MiningDeadline,
-    _CollarResupplyDeadline,
-    _MiningLifeChanged,
-    _BudgetSession,
     normalize_dfs_strategy,
     BranchSpec,
     ShaftEdge,
@@ -177,6 +179,7 @@ class MiningDFSEngine(
         self._active_geofence: Any = None
         self._deadline: float | None = None
         self._budget_session: _BudgetSession | None = None
+        self._explore_backtrack_stop: tuple[ShaftNode, int, list[float], int] | None = None
         self._water_interrupted_shaft: _WaterInterruptedShaft | None = None
         # Remember failed escape primitives at each cell across time slices. Otherwise
         # a slow blocked north stair consumes every call and south is never attempted.
@@ -207,6 +210,7 @@ class MiningDFSEngine(
         self.next_node_id = 1
         self.collar_node_id = None
         self.active_node_id = None
+        self._explore_backtrack_stop = None
         self.sealed_positions.clear()
         self._last_radar_anchor = None
 
@@ -297,4 +301,26 @@ class MiningDFSEngine(
             active.anchor[1] <= ceiling - 20
             and any(branch.status == "pending" for branch in active.branches)
         )
+
+    def _resume_pending_ancestor_after_retreat(self, pos: tuple[int, int, int]) -> None:
+        stop = self._explore_backtrack_stop
+        active = self.nodes.get(self.active_node_id)
+        if stop is None or active is None or active.kind != "switchback":
+            return
+        collar, target_y, landing, _ = stop
+        if (
+            collar is not self.nodes.get(self.collar_node_id) or target_y != self.target_y
+            or active.anchor != _floor_pos(landing)
+            or pos[1] <= landing[1] + DEPTH_RESET_THRESHOLD
+            or any(branch.status == "pending" for branch in active.branches)
+        ):
+            return
+        # The retreat passed the spent descent. Resume unfinished work along its approach.
+        ancestor = self.nodes.get(active.parent_id)
+        while ancestor is not None:
+            if ancestor.anchor[1] <= pos[1] and any(branch.status == "pending" for branch in ancestor.branches):
+                self.active_node_id = ancestor.node_id
+                self._explore_backtrack_stop = None
+                return
+            ancestor = self.nodes.get(ancestor.parent_id)
 

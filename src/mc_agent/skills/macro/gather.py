@@ -146,7 +146,7 @@ class _GatherMixin:
     ) -> dict[str, Any]:
         """Record bounded approach attempts and confirm targeted pickup with inventory reads."""
         if target_items and (verify_targets is True or (verify_targets is None and target_items & _HIGH_VALUE_DROPS)):
-            return self._collect_target_drops(target_items, radius, max_pickups)
+            return self._collect_target_drops(target_items.difference(exclude_items or ()), radius, max_pickups)
         attempts: list[dict[str, Any]] = []
         skipped: list[dict[str, Any]] = []
         try:
@@ -344,7 +344,7 @@ class _GatherMixin:
                 step_down = dig_pickup and dy < -0.65
                 key = (
                     normalize_dimension(status.get("dimension")), entity_id,
-                    tuple(math.floor(v) for v in origin[:3]),
+                    tuple(math.floor(v * 4) for v in origin[:3]),
                     tuple(math.floor(v * 2) for v in pos),
                 )
                 reason = None
@@ -363,9 +363,8 @@ class _GatherMixin:
                     if route is None or abs(route[0] - pos[1]) > 0.95:
                         reason = "unsafe_route"
                 if reason:
+                    # Recheck geometry next time so newly supported routes can become eligible.
                     skipped.append({**row, "reason": reason})
-                    if reason != "retry_cooldown":
-                        self._drop_retry_after[key] = time.monotonic() + 20.0
                     continue
 
                 attempts.append(row)
@@ -537,7 +536,7 @@ class _GatherMixin:
                 "message": "本轮采集已到时间预算。请按 gained 核对入包产物，再换近处可达目标或减少数量。",
             }
         if cleanup_inventory and result.get("stop_reason") not in {
-            "time_budget", "pickup_interrupted", "approach_interrupted",
+            "time_budget", "pickup_interrupted", "approach_interrupted", "in_water",
         }:
             try:
                 _, cleaned = scoped._ensure_free_slots(min_free=3)
@@ -886,7 +885,7 @@ class _GatherMixin:
                         radius=12,
                         target_items=expected_drops,
                         exclude_items=auto_dropped_names,
-                        verify_targets=False,
+                        verify_targets=not harvesting_logs and normalize_dimension(st.get("dimension")) == "the_nether",
                     )
                     if inv_before is not None:
                         _merge_confirmed_inventory_gain()
@@ -920,6 +919,8 @@ class _GatherMixin:
                             if log_pos != pos and log_pos[::2] == column:
                                 self._avoid_temporarily(log_pos, err.code, seconds=avoid_secs)
                     self._avoid_temporarily(pos, err.code, seconds=avoid_secs)
+                    if avoid_water and (live := self.bot.status()).get("in_water"):
+                        return self._wet_mining_replan(live, dug_count, gained, water_skipped)
                     consecutive_failures += 1
                     if harvesting_logs and consecutive_failures >= 4:
                         unreachable_targets = True
@@ -983,7 +984,7 @@ class _GatherMixin:
                     radius=12,
                     target_items=expected_drops,
                     exclude_items=auto_dropped_names,
-                    verify_targets=False,
+                    verify_targets=not harvesting_logs and normalize_dimension(st.get("dimension")) == "the_nether",
                 )
             _merge_confirmed_inventory_gain()
         if (
@@ -1012,8 +1013,7 @@ class _GatherMixin:
                 else "请换到干燥且有支撑的位置，寻找同层或露出的同类方块，再调用 mc_skill_mine_blocks。"
             )
             return {
-                "ok": False,
-                "error": "underwater_targets_skipped",
+                "ok": False, "error": "underwater_targets_skipped", "requires_replan": True,
                 "message": f"已跳过 {water_skipped} 处水下目标，暂避 30 秒。{recovery}",
                 "dug_count": 0,
                 "gained": gained,

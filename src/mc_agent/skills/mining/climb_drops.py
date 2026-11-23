@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from mc_agent.skills.mining._budget import (
+    _BudgetSession,
+    _MiningDeadline,
+)
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
@@ -73,10 +77,6 @@ from mc_agent.skills.mining._base import (
     FLUID_ABORT_REASONS,
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
-    _MiningDeadline,
-    _CollarResupplyDeadline,
-    _MiningLifeChanged,
-    _BudgetSession,
     normalize_dfs_strategy,
     BranchSpec,
     ShaftEdge,
@@ -410,7 +410,7 @@ class _ClimbDropsMixin:
             end_y > climb["start_y"] or climb.get("recorded_route_progress") or self._climb_fence_progress(climb)
         ):
             # The harness must retain partial progress without allowing the next queued action.
-            result.update(ok=True, pos_before=before, pos_after=status.get("raw_pos", after))
+            result.update(ok=climb.get("interrupted_by") != "hurt", pos_before=before, pos_after=status.get("raw_pos", after))
 
 
     def _climb_out(self, *, deadline: float, max_attempts: int = 40) -> dict[str, Any]:
@@ -448,6 +448,8 @@ class _ClimbDropsMixin:
                 partial_status = self.bot.status()
                 y_part = _floor_pos(partial_status.get("pos") or [0, start_y, 0])[1]
                 reached = self._climb_target_reached(partial_status, minimum_y)
+                health = partial_status.get("health")
+                hurt = walk_error == "hurt" or (isinstance(health, (int, float)) and health < hp_ref[0])
                 eligible_to_retry = (
                     walk_error not in {"walk_time_slice", "hurt", "not_ready", "not_grounded"}
                     and deadline - time.monotonic() >= 10.0
@@ -455,10 +457,10 @@ class _ClimbDropsMixin:
                     and partial_status.get("alive") is not False and partial_status.get("ready") is not False
                     and not (partial_status.get("in_water") or partial_status.get("in_lava"))
                 )
-                if reached or (y_part > start_y and not eligible_to_retry):
-                    if reached:
+                if reached or hurt or (y_part > start_y and not eligible_to_retry):
+                    if reached and not hurt:
                         self._detach_retired_shaft()
-                    return {
+                    result = {
                         "start_y": start_y,
                         "end_y": y_part,
                         "climbed": y_part - start_y,
@@ -468,6 +470,9 @@ class _ClimbDropsMixin:
                         "attempts": 0,
                         "method": "walk",
                     }
+                    if hurt:
+                        result["interrupted_by"] = "hurt"
+                    return result
                 # A recorded walk can stop at an obstruction after making progress.
                 # Rejoin once from the new height before trying an alternate escape.
                 if not eligible_to_retry or y_part <= previous_y:
