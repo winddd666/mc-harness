@@ -1223,7 +1223,7 @@ class _EdgesBranchesMixin:
 
 
     def _preserve_interrupted_branch(
-        self, scoped: _BudgetSession, *, deadline_failure: _MiningDeadline | None,
+        self, scoped: _BudgetSession, *, deadline_failure: _MiningDeadline | None, retain_confirmed_prefix: bool = False,
     ) -> bool:
         node = self.nodes.get(self.active_node_id)
         if node is None:
@@ -1300,10 +1300,12 @@ class _EdgesBranchesMixin:
             # External interruption can occur during movement or resupply.
             # Only promote the contiguous, confirmed part of a descending branch.
             status = scoped.last_status
+            unsafe_end = status.get("in_water") or status.get("in_lava") or status.get("submerged") or (
+                status.get("alive") is False or status.get("ready") is False
+            )
             if (
                 branch.kind != "stair_down" or route[-1][1] >= node.anchor[1]
-                or status.get("in_water") or status.get("in_lava")
-                or status.get("alive") is False or status.get("ready") is False
+                or (unsafe_end and not retain_confirmed_prefix)
                 or any(pt not in self.known_corridor_positions for pt in route[1:])
                 or any(math.dist(a, b) > math.sqrt(2) or b[1] > a[1] for a, b in zip(route, route[1:]))
             ):

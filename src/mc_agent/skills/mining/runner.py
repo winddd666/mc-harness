@@ -173,9 +173,12 @@ class _RunnerMixin:
             return result
         except (_MiningLifeChanged, _MiningMovementInterrupted) as exc:
             self._explore_backtrack_stop = None
-            if act == "explore" and self._preserve_interrupted_branch(scoped, deadline_failure=None):
-                self._archive_current_shaft_to_ledger(mark_exhausted=False)
             movement = exc if isinstance(exc, _MiningMovementInterrupted) else None
+            if act == "explore" and self._preserve_interrupted_branch(
+                scoped, deadline_failure=None,
+                retain_confirmed_prefix=bool(movement and movement.stop_reason in {"unsafe_stance", "not_ready"}),
+            ):
+                self._archive_current_shaft_to_ledger(mark_exhausted=False)
             result = {
                 "ok": False,
                 "requires_replan": True,

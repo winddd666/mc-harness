@@ -3,28 +3,15 @@
 from __future__ import annotations
 
 from mc_agent.skills.mining._budget import _MiningDeadline
+from mc_agent.skills.mining._budget import _MiningMovementInterrupted
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
-    copy,
-    dataclasses,
-    inspect,
-    json,
     math,
-    os,
-    pathlib,
-    re,
     time,
     Any,
-    httpx,
     ApiError,
-    assess_world_target,
-    normalize_dimension,
     BLOCK_MIN_PICKAXE_TIER,
-    EXPECTED_BLOCK_DROPS,
-    PICKAXE_TIERS,
-    SHAFT_SEAL_BLOCKS,
-    _best_pickaxe_in_inv,
     _compute_empty_slots,
     _expected_drops_for_blocks,
     _inventory_counts,
@@ -652,6 +639,7 @@ class _VeinExtractMixin:
         deadline: float,
         min_hp: float,
     ) -> str | None:
+        self._require_excavated_step_stance(min_hp)
         floor = (step_pt[0], step_pt[1] - 1, step_pt[2])
         # Excavation or a failed bridge placement can invalidate the earlier support check.
         try:
@@ -703,9 +691,20 @@ class _VeinExtractMixin:
         except ApiError:
             return blocked
 
+        if any(name in FALLING_BLOCKS for name in names):
+            self._require_excavated_step_stance(min_hp)
         if time.monotonic() + 2.5 < deadline and self._move_exact(step_pt, timeout_ms=1500, verify_runout=verify_runout):
             return None
         return blocked
+
+    def _require_excavated_step_stance(self, min_hp: float) -> None:
+        try:
+            stance = self.bot.status()
+        except ApiError as error:
+            raise _MiningMovementInterrupted("not_ready", None) from error
+        issue = self._recorded_walk_interruption(stance, min_hp)
+        if issue or stance.get("on_ground") is not True or stance.get("submerged"):
+            raise _MiningMovementInterrupted(issue or "not_grounded", stance.get("raw_pos", stance.get("pos")))
 
 
     def _rejoin_overshot_step(

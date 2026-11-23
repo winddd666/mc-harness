@@ -31,7 +31,10 @@ class _MiningMovementInterrupted(Exception):
 
     def __init__(self, cause: str, pos: Any) -> None:
         super().__init__(cause)
-        self.stop_reason = {"hurt": "hurt", "dead": "life_changed", "death": "life_changed"}.get(cause, "interrupted")
+        self.stop_reason = {
+            "hurt": "hurt", "dead": "life_changed", "death": "life_changed",
+            "not_ready": "not_ready", "not_grounded": "unsafe_stance",
+        }.get(cause, "interrupted")
         self.position = None
         if isinstance(pos, (list, tuple)) and len(pos) == 3 and all(
             type(coord) in (int, float) and math.isfinite(coord) for coord in pos
@@ -135,7 +138,8 @@ class _BudgetSession:
         if self.normalize_stance:
             status = self.last_status = self._align_soul_sand(status)
             pos = status.get("pos")
-        if pos and status.get("on_ground", True):
+        if (pos and status.get("on_ground", True) and status.get("ready") is not False and status.get("alive") is not False
+                and not (status.get("in_water") or status.get("in_lava") or status.get("submerged"))):
             cell = _floor_pos(pos)
             if not self.positions or cell != self.positions[-1]:
                 self.positions.append(cell)
