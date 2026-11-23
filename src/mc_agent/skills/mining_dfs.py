@@ -326,6 +326,16 @@ class MiningDFSEngine(
             return route
         return [*connection[:-1], *route]
 
+    def _recorded_walk_interruption(self, status: dict[str, Any], min_hp: float | None = None) -> str | None:
+        if not status.get("pos") or status.get("alive") is False or status.get("ready") is False:
+            return "not_ready"
+        health = status.get("health")
+        if min_hp is not None and isinstance(health, (int, float)) and health < min_hp:
+            return "hurt"
+        if not status.get("on_ground", True) or status.get("in_water") or status.get("in_lava"):
+            return "not_grounded"
+        return None
+
     def _pickup_step_is_clear(self, start: tuple[int, int, int], lower: tuple[int, int, int]) -> bool:
         dx, dy, dz = (end - begin for begin, end in zip(start, lower))
         if dy != -1 or dx * dz or not 1 <= abs(dx) + abs(dz) <= 4:

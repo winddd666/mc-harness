@@ -804,8 +804,11 @@ class _NavigationMixin:
             from_cell is not None and cell[1] == from_cell[1] + 1
             and abs(cell[0] - from_cell[0]) + abs(cell[2] - from_cell[2]) == 1
         )
-        if jump_first and self._hop_up_to(cell, repair_support=repair_support):
-            return True
+        if jump_first:
+            if self._hop_up_to(cell, repair_support=repair_support):
+                return True
+            if self._recorded_walk_interruption(self.bot.status()):
+                return False
         verify_runout = from_cell is not None and cell[1] <= from_cell[1]
         if self._move_exact(cell, verify_runout=verify_runout):
             return True
@@ -1129,13 +1132,10 @@ class _NavigationMixin:
                 # unattended. Abort on the slice boundary and report it instead.
                 return False, "walk_time_slice"
             st = self.bot.status()
-            if st.get("alive") is False or st.get("ready") is False:
-                return False, "not_ready"
-            hp_now = st.get("health")
-            if isinstance(hp_now, (int, float)) and hp_now < min_hp_ref[0]:
-                return False, "hurt"
+            if issue := self._recorded_walk_interruption(st, min_hp_ref[0]):
+                return False, issue
             cur = _floor_pos(st["pos"])
-            if abs(cur[0] - wp[0]) == 0 and abs(cur[1] - wp[1]) == 0 and abs(cur[2] - wp[2]) == 0:
+            if cur == wp:
                 continue
             # Walk saved segments one cell at a time.
             recorded_segment = index > 0 and cur == ordered[index - 1]
@@ -1153,6 +1153,8 @@ class _NavigationMixin:
                         if self._pillar_to_recorded_step(hop, deadline=deadline, min_hp=min_hp_ref[0]):
                             continue
                     if not self._step_to(hop, from_cell=previous, repair_support=(hop == wp or recorded_stair)):
+                        if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                            return False, issue
                         if (recorded_segment and (hop == wp or recorded_stair)
                                 and self._repair_recorded_descent_floor(previous, hop)
                                 and self._move_exact(hop, verify_runout=True)):
@@ -1165,11 +1167,15 @@ class _NavigationMixin:
                         break
                 if stepped_all:
                     continue
+                if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                    return False, issue
             if deadline is not None and time.monotonic() >= deadline:
                 return False, "walk_time_slice"
             verify_runout = wp[1] <= cur[1]
             if self._move_exact(wp, verify_runout=verify_runout):
                 continue
+            if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                return False, issue
             dx_w = wp[0] - cur[0]
             dy_w = wp[1] - cur[1]
             dz_w = wp[2] - cur[2]
@@ -1189,13 +1195,18 @@ class _NavigationMixin:
                 mid_wp = (cur[0] + dx_w // 2, cur[1] + (dy_w // 2), cur[2] + dz_w // 2)
                 if self._move_exact(mid_wp, verify_runout=verify_runout) and self._move_exact(wp, verify_runout=verify_runout):
                     continue
+                if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                    return False, issue
             # A failed approach can still land directly below the recorded step.
             if dy_w > 0 and self._pillar_to_recorded_step(wp, deadline=deadline, min_hp=min_hp_ref[0]):
                 continue
             cleared = self._clear_incidental_obstruction_only(wp)
             self.dug_during_return += cleared
-            if cleared > 0 and self._move_exact(wp, verify_runout=verify_runout):
-                continue
+            if cleared > 0:
+                if self._move_exact(wp, verify_runout=verify_runout):
+                    continue
+                if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                    return False, issue
             # A recorded corridor cell that got filled in (collapse / inflow debris) used to end
             # the walk here ("backtrack_blocked") and force a full staircase re-dig (live s12/s15).
             repaired = self._clear_route_obstruction(wp)

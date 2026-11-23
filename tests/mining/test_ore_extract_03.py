@@ -2,6 +2,53 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("upward", [False, True])
+@pytest.mark.parametrize("landing_state", ["dry", "wet", "airborne"])
+def test_dfs_return_stops_after_losing_a_dry_landing(monkeypatch, upward, landing_state) -> None:
+    start, target = (0, 24, 0), (1, 24 + (1 if upward else -1), 0)
+    world = _MockMineWorld(start_pos=(0.5, 24.0, 0.5), surface_y=64)
+    for x, y, z in (start, target):
+        world.blocks[x, y, z] = world.blocks[x, y + 1, z] = "air"
+    moves = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint in {"control", "move_to"}:
+            moves.append(endpoint)
+            if landing_state != "dry":
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+            world.pos[:] = [target[0] + 0.5, float(target[1]), target[2] + 0.5]
+            return httpx.Response(200, json={"ok": True, "result": {"pos": list(world.pos)}})
+        response = world.handler(request)
+        if endpoint == "status" and moves and landing_state != "dry":
+            data = response.json()
+            data["result"]["in_water"] = landing_state == "wet"
+            data["result"]["on_ground"] = landing_state != "airborne"
+            return httpx.Response(200, json=data)
+        return response
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="InterruptedRecordedReturn", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=target, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        engine._create_node(
+            kind="switchback", anchor=start, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down" if upward else "stair_up", "west", [target, start]),
+            branches=[],
+        )
+        result = engine.run(action="return_collar", max_duration_s=20)
+
+    assert moves == ["control" if upward else "move_to"]
+    assert not world.dig_log and not world.place_log
+    if landing_state == "dry":
+        assert result["stop_reason"] == "returned_to_collar"
+    else:
+        assert result["stop_reason"] == "not_grounded"
+        assert result["pos_after"] == [0.5, 24.0, 0.5]
+        assert result["requires_replan"] is True
+
+
 @pytest.mark.parametrize("route", ["dry", "water", "gap", "low_ceiling", "wrong_landing", "wrong_landing_error"])
 def test_dfs_pickup_resumes_from_a_verified_one_block_lower_ledge(monkeypatch, route) -> None:
     origin, ore, landing = (0, -35, 0), (1, -35, 0), (0, -36, 3)

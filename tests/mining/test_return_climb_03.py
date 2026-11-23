@@ -368,7 +368,11 @@ def test_walk_resumes_a_recorded_descent_from_above_its_intermediate_step(monkey
         assert [pos for pos, _, _ in world.dig_log] == [step]
         assert world.pos == [2.5, 31.0, 0.5]
     else:
-        assert not walked and reason.startswith("backtrack_blocked@")
+        assert not walked
+        if floor == "wet_stance":
+            assert reason == "not_grounded" and movements == [step]
+        else:
+            assert reason.startswith("backtrack_blocked@")
         assert not world.dig_log and world.pos == [1.5, 33.0, 0.5]
 
 
