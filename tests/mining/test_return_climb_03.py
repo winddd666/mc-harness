@@ -2,6 +2,54 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("gap", ["air", "water", "deep", "unconfirmed"])
+def test_return_repairs_a_single_missing_floor_on_a_recorded_descent(monkeypatch, gap) -> None:
+    spine, missing, tip = (0, 15, 0), (2, 17, 0), (6, 21, 0)
+    support = (2, 16, 0)
+    old_stair = [(0, y, 15 - y) for y in range(23, 14, -1)]
+    spur = [(x, 15 + x, 0) for x in range(7)]
+    world = _MockMineWorld(start_pos=(6.5, 21.0, 0.5), surface_y=64)
+    for x, y, z in [*old_stair, *spur]:
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    world.blocks[support] = "water" if gap == "water" else "air"
+    if gap == "deep":
+        world.blocks[(2, 15, 0)] = "air"
+    placements = []
+
+    def handler(request):
+        if request.url.path.endswith("/place"):
+            placements.append(tuple(json.loads(request.content)["pos"]))
+            if gap == "unconfirmed":
+                return httpx.Response(200, json={"ok": True, "result": {"placed": "cobblestone"}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="RepairRecordedDescent", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=old_stair[0], parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, collar.anchor[1]
+        junction = engine._create_node(
+            kind="spine", anchor=spine, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "south", old_stair), branches=[],
+        )
+        engine._create_node(
+            kind="switchback", anchor=tip, parent_id=junction.node_id,
+            edge_from_parent=ShaftEdge("stair_up", "east", spur[::2]), branches=[],
+        )
+        returned = engine.run(action="return_collar", max_duration_s=20)
+
+    assert not world.dig_log and returned["dug_during_return"] == 0
+    assert placements == ([support] if gap in {"air", "unconfirmed"} else [])
+    assert returned["tree"]["bridge_blocks_placed"] == int(gap == "air")
+    if gap == "air":
+        assert world.place_log == [(support, "cobblestone")]
+        assert returned["stop_reason"] == "returned_to_collar" and returned["collar_reached"]
+        assert missing in world.visited_blocks
+    else:
+        assert returned["stop_reason"].startswith("backtrack_blocked@2,17,0")
+        assert not world.place_log and missing not in world.visited_blocks
+
+
 @pytest.mark.parametrize("entry_floor", ["stone", "water", "air", "unobserved"])
 def test_failed_descent_from_an_adjacent_entrance_keeps_only_the_connected_stair(monkeypatch, entry_floor) -> None:
     from mc_agent.skills.mining_dfs import BranchSpec

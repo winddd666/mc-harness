@@ -651,7 +651,7 @@ class _NavigationMixin:
     def _place_bridge_block(
         self,
         support_pt: tuple[int, int, int],
-        cache: dict[tuple[int, int, int], str],
+        cache: dict[tuple[int, int, int], str], *, verify_support: bool = False,
     ) -> bool:
         """Place a solid floor/parapet block across self-dug cavities, gaps, or window sills."""
         counts = _inventory_counts(self.bot)
@@ -676,7 +676,12 @@ class _NavigationMixin:
             return False
         try:
             self.bot.call("place", {"item": filler, "pos": [support_pt[0], support_pt[1], support_pt[2]]})
-            cache[support_pt] = filler
+            if verify_support:
+                cache.pop(support_pt, None)
+                if not self._is_solid_floor(support_pt, cache):
+                    return False
+            else:
+                cache[support_pt] = filler
             self.bridge_blocks_placed.append([support_pt[0], support_pt[1], support_pt[2]])
             return True
         except ApiError:
@@ -792,11 +797,7 @@ class _NavigationMixin:
         from_cell: tuple[int, int, int] | None = None,
         repair_support: bool = False,
     ) -> bool:
-        """One-cell traversal that also handles step-ups, gaps and 1-block drops.
-
-        Live n0112: repeated `backtrack_blocked@...,(feet=air,head=air)` — nothing obstructed,
-        move_exact simply cannot jump a gap or a 1-block ledge, so the whole route was abandoned.
-        """
+        """Traverse one cell, including a one-block height change."""
         # On a recorded ascending stair, try the local jump before asking the
         # pathfinder to solve the entire adjacent step.
         jump_first = (
@@ -846,11 +847,7 @@ class _NavigationMixin:
 
 
     def _hop_up_to(self, cell: tuple[int, int, int], *, ms: int = 700, repair_support: bool = False) -> bool:
-        """Jump-step onto an air cell one block higher (move_exact cannot jump).
-
-        Live s19: the route block was reported as feet=air,head=air — nothing was obstructing,
-        the bot simply refused a 1-block step-up, which aborted the whole walk home.
-        """
+        """Jump to a clear cell one block higher, repairing recorded support if needed."""
         try:
             st = self.bot.status()
             if (
@@ -1140,9 +1137,7 @@ class _NavigationMixin:
             cur = _floor_pos(st["pos"])
             if abs(cur[0] - wp[0]) == 0 and abs(cur[1] - wp[1]) == 0 and abs(cur[2] - wp[2]) == 0:
                 continue
-            # Waypoints can be far apart (node anchors). Walk the straight line cell by cell:
-            # a single move_exact over a 30-block climb always fails, which used to end the
-            # route walk ("backtrack_blocked") and force a full staircase re-dig (live s18).
+            # Walk saved segments one cell at a time.
             recorded_segment = index > 0 and cur == ordered[index - 1]
             mixed_stair = self._recorded_mixed_stair(cur, wp) if recorded_segment else None
             hops = mixed_stair or _interpolate_cells(cur, wp)
@@ -1158,6 +1153,10 @@ class _NavigationMixin:
                         if self._pillar_to_recorded_step(hop, deadline=deadline, min_hp=min_hp_ref[0]):
                             continue
                     if not self._step_to(hop, from_cell=previous, repair_support=(hop == wp or recorded_stair)):
+                        if (recorded_segment and (hop == wp or recorded_stair)
+                                and self._repair_recorded_descent_floor(previous, hop)
+                                and self._move_exact(hop, verify_runout=True)):
+                            continue
                         if recorded_stair and hop != wp and hop[1] < previous[1] and self._drop_to_recorded_step(
                             hop, min_hp=min_hp_ref[0],
                         ):

@@ -310,6 +310,31 @@ class MiningDFSEngine(
                 pass
         return route
 
+    def _repair_recorded_descent_floor(self, start: tuple[int, int, int], step: tuple[int, int, int]) -> bool:
+        x, y, z = step
+        if start[1] != y + 1 or abs(start[0] - x) + abs(start[2] - z) != 1:
+            return False
+        support, head = (x, y - 1, z), (x, y + 1, z)
+        cache: dict[tuple[int, int, int], str] = {}
+        try:
+            stance = self.bot.status()
+            if (
+                stance.get("alive") is False or stance.get("ready") is False
+                or stance.get("on_ground") is not True or stance.get("in_water") or stance.get("in_lava")
+                or not stance.get("pos") or _floor_pos(stance["pos"]) != start
+                or self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_rejoin") is not None
+                or self.skills._is_block_avoided(support)
+                or self._get_block_name(support, cache) not in AIR_BLOCKS
+                or any(self._get_block_name(cell, cache) not in PASSABLE_BLOCKS for cell in (step, head))
+                or not self._is_solid_floor((start[0], start[1] - 1, start[2]), cache)
+                or not self._is_solid_floor((x, y - 2, z), cache)
+                or self._adjacent_fluid_or_falling([head, step, support], cache) is not None
+            ):
+                return False
+            return self._place_bridge_block(support, cache, verify_support=True)
+        except ApiError:
+            return False
+
     def _active_deep_branch_pending(self) -> bool:
         active = self.nodes.get(self.active_node_id)
         return (
