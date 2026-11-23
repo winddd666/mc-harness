@@ -3828,6 +3828,9 @@ def _run_live(args: argparse.Namespace) -> int:
                 return
             try:
                 st_cur = bot.status()
+                shared_anchors = portal_fence_anchors if portal_crossing and portal_guard is None else None
+                if shared_anchors is not None and (st_cur.get("ready") is not True or st_cur.get("alive") is not True):
+                    return
                 dim_cur = str(st_cur.get("dimension") or "overworld").lower()
                 p_cur = st_cur.get("pos")
                 if not isinstance(p_cur, (list, tuple)) or len(p_cur) < 3:
@@ -3836,7 +3839,7 @@ def _run_live(args: argparse.Namespace) -> int:
                 dist = math.hypot(float(p_cur[0]) - sx, float(p_cur[2]) - sz)
                 _reassert_scene_geofence(
                     toolset, scene, dimension=st_cur.get("dimension"), pos=p_cur, supervisor=sup,
-                    alternate_anchors=portal_fence_anchors if portal_crossing and portal_guard is None else None,
+                    alternate_anchors=shared_anchors,
                 )
                 if wrong_dim or (scene.dim in dim_cur and dist > scene.drift_limit):
                     restock_scene(bot_name, scene, reason="episode_anchor_pullback")
