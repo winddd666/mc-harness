@@ -1820,7 +1820,10 @@ def restock_scene(
         cmds.append(f"advancement revoke {bot_name} only {revoke_advancement}")
     replies = rcon_batch(cmds, timeout=60)
     return_diagnostics = ""
-    if scene.dim == "overworld" and scene.stage in SUPPORTED_SPAWN_STAGES and scene.stage != "bare":
+    if (
+        scene.dim == "overworld" and scene.stage in SUPPORTED_SPAWN_STAGES
+        and (scene.stage != "bare" or reason == "scene_entry_verify")
+    ):
         return_replies = {}
         for row in replies or []:
             action = row.get("cmd", "").rsplit(" run ", 1)[-1].partition(" ")[0]
@@ -2366,6 +2369,11 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
             f" on_ground={st.get('on_ground')} in_water={st.get('in_water')} in_lava={st.get('in_lava')}"
             if stronghold_start or probe_start or supported_spawn or drill_start else ""
         )
+        if supported_spawn or drill_start:
+            footing += (
+                f" samples={sample + 1} ready={st.get('ready')}"
+                f" jumping={st.get('jumping')} velocity={st.get('velocity')}"
+            )
         print(
             f"[Scene] entry verify failed (attempt {i + 1}/{attempts}) bot={bot_name} "
             f"dim={dim} pos={pos}{footing} expected {scene.dim}@({scene.x:.1f},{scene.y:.1f},{scene.z:.1f})",
