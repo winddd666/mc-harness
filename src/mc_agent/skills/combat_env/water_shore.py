@@ -63,6 +63,17 @@ from mc_agent.skills.combat_env._base import (
 
 
 class _WaterShoreMixin:
+    @staticmethod
+    def _crosses_near_water_threat(pos: Sequence[float], x: float, z: float, threat: Sequence[float]) -> bool:
+        dx, dz = x - pos[0], z - pos[2]
+        length_sq = dx * dx + dz * dz
+        if length_sq == 0:
+            return False
+        tx, ty, tz = threat[0] - pos[0], threat[1] - pos[1], threat[2] - pos[2]
+        fraction = max(0.0, min(1.0, (tx * dx + tz * dz) / length_sq))
+        closest = math.hypot(tx - fraction * dx, ty, tz - fraction * dz)
+        return closest < min(4.5, math.hypot(tx, ty, tz)) - 1e-6
+
     def _find_walkable_shore_target(
         self,
         pos0: Sequence[float],

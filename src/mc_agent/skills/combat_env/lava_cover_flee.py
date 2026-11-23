@@ -1500,10 +1500,14 @@ class _LavaCoverFleeMixin:
             else:
                 return outcome
             self.bot.call("look", {"yaw": yaw, "pitch": 0.0}, timeout_s=0.15, allow_reauth=False)
-            result = self.bot.call(
-                "control", {"forward": True, "ms": 220, "stop_on": ["death"]},
-                timeout_s=0.3, allow_reauth=False,
-            )
+            try:
+                result = self.bot.call(
+                    "control", {"forward": True, "ms": 220, "stop_on": ["death"]},
+                    timeout_s=0.3, allow_reauth=False,
+                )
+            except httpx.HTTPError:
+                self._best_effort_stop(timeout_s=0.2)
+                return {**outcome, "reason": "retreat_control_unconfirmed"}
             remaining = deadline - time.monotonic()
             if not result.get("ok", True) or remaining <= 0:
                 return outcome
@@ -1545,16 +1549,4 @@ class _LavaCoverFleeMixin:
         if self.geofence is None or not hasattr(self.geofence, "check_point"):
             return True
         return self.geofence.check_point(float(x), float(z), action=action) is None
-
-
-    @staticmethod
-    def _crosses_near_water_threat(pos: Sequence[float], x: float, z: float, threat: Sequence[float]) -> bool:
-        dx, dz = x - pos[0], z - pos[2]
-        length_sq = dx * dx + dz * dz
-        if length_sq == 0:
-            return False
-        tx, ty, tz = threat[0] - pos[0], threat[1] - pos[1], threat[2] - pos[2]
-        fraction = max(0.0, min(1.0, (tx * dx + tz * dz) / length_sq))
-        closest = math.hypot(tx - fraction * dx, ty, tz - fraction * dz)
-        return closest < min(4.5, math.hypot(tx, ty, tz)) - 1e-6
 
