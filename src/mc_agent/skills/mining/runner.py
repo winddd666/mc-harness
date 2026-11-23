@@ -1413,6 +1413,13 @@ class _RunnerMixin:
                     next_branch.status = "pruned"
                     next_branch.prune_reason = "stair_support"
                     continue
+                x, y, z = node.anchor
+                dx, dz = DIRECTIONS[lat_dir]
+                end = (x + dx * OFFSET_RETRY_STEPS, y, z + dz * OFFSET_RETRY_STEPS)
+                if self._offset_continuation_at(end, next_branch) is not None:
+                    next_branch.status = "pruned"
+                    next_branch.prune_reason = "offset_already_explored"
+                    continue
             if is_level or branch_kind == "stair_down":
                 stance = _floor_pos(self.bot.status()["pos"])
                 if is_level:
