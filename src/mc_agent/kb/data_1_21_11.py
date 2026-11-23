@@ -866,6 +866,53 @@ MOBS_AND_MECHANICS: dict[str, dict[str, Any]] = {
     },
 }
 
+# First iron pickaxe lesson for the bare endurance scene.
+BARE_IRON_BOOTSTRAP_TASK = (
+    "先用 mc_inventory 盘点实包。已有 3 铁锭、2 木棍和可用工作台时，"
+    "在安全位直接调用 mc_skill_craft_gear(item='iron_pickaxe', equip_slot='hand')，核对铁镐在主手。"
+    "铁锭已够就只补实际缺的木棍或工作台，跳过找炉、采铁和熔炼。"
+    "在安全地表遇到旧工作台不可达时，优先就近补足 4 块木板做台，不反复走同一路线。"
+    "第 1 晚留在 Y=16 铁层安全发育，夜里无甲时先留在井下。"
+    "准备开新井时，等造炉等备料操作结束后再用 mc_inventory 核对随身有两把石镐、留给铁镐的两根木棍、"
+    "工作台和熔炉，以及足以烧三份粗铁的燃料。已摆在地表的台炉不能算随身；"
+    "没有便携工作台时，扣除将作燃料的木板后还要留至少 4 块木板做台。"
+    "从安全地表开长井或预计井下要续造石镐时，离开木源前再留两根备用木棍。"
+    "四根木棍里两根给首把铁镐，两根给一次石镐续造。也可把备用两根留作两块可制棍的木板，另备台料和燃料。"
+    "已有足够铁料时就地处理并优先制首镐，跳过井下续镐备料。"
+    "确实缺木棍、炉台或燃料才在可达处补最小缺口，已有木板可直接用。"
+    "石器课若只做了第一把石镐，先在已露出的石层补第二把，需要炉子时留 8 圆石。"
+    "有 HUD 或记忆证实的近处储物箱，才去取备用铁镐、铁锭。"
+    "先核对实包的 iron_ingot、raw_iron、iron_block 和燃料。首把铁镐只需 3 铁锭、2 木棍和工作台。"
+    "铁锭仍不足且备料刚熔炼过但未给炉坐标时，用 mc_find_blocks(types=['furnace'], radius=8) 查一次近处可安全接近的炉。"
+    "有实际坐标的近处可用熔炉时，用 mc_window_view(x=..., y=..., z=...) 读产物和进度。"
+    "铁锭就绪后对同一炉调用 mc_window_act(x=..., y=..., z=..., ops=[{'op':'take','from':'output'}])，"
+    "核对实包，炉里同批原料若仍在烧，优先在安全处等它烧完，不另开井。"
+    "需要补锭且包里有铁块时，先调用 mc_craft(item='iron_ingot', count=9) 拆一块并核对入包。"
+    "仅铁锭加粗铁仍不足 3 时才继续采铁。就近优先采暴露铁矿，铁器课开新井要用 DFS，"
+    "返程需要向上撤离时走已确认安全的通道。需要下井或找矿时调用 "
+    "mc_skill_mine_dfs(action='explore', target='iron', target_y=16, max_duration_s=90)，"
+    "goal_count 只填 3 减去当前铁锭和粗铁后的正数缺口。每片结束重查实包，"
+    "即使 ok=false 或 movement_not_confirmed 也核对 gained.raw_iron。"
+    "续造石镐前先看剩余木棍和镐耐久。若续造会耗尽首把铁镐的两根木棍，先用留存木板合成一批木棍；"
+    "确实缺料且仍需续镐时，从已确认安全的通道回可达木源补缺。"
+    "采铁若报 no_drops_collected，而 nearby_drops 确认 6 格内有沿已有安全通道可达的粗铁，"
+    "用 mc_skill_collect_drops(radius=6, item_types=['raw_iron']) 拾取并核对实包。未入包就换作业面。"
+    "铁原料齐后为取货和制镐留足本集时间。铁锭还不足时，先找安全站位并核对燃料。"
+    "背包已满时，在安全处先查空槽。有已知安全箱就存明确多余的物品；否则可用 mc_drop 处理无需留用的普通杂料。"
+    "保留镐、炉台、铁料、木料和燃料，核实已腾出整槽再继续熔炼与合成。"
+    "DFS 后点炉前重读实包，留足制铁镐的 2 根木棍。木料兼作燃料时，先补缺的木棍并留足做台的木板，再用余料烧铁。"
+    "缺燃料先补燃料，再调用 mc_skill_smelt，input_item 填 raw_iron，count 填所缺铁锭数。"
+    "剩余时间和铁料充足时，就地用余铁做盾与铁甲。站位不安全或剩余时间不足时保留已有材料，下集优先制镐。"
+)
+
+
+BARE_IRON_STICK_RESERVE_HINT = (
+    "可用石级镐仍在包，首把铁镐的铁料已齐。保留两根木棍，够三锭就合铁镐。"
+    "还缺铁锭时先查原炉取货、拆铁块或按缺口熔炼。"
+    "需要备镐时先用木板补木棍，或沿安全通道补木。"
+)
+
+
 # Exact, minimum-cost execution playbooks keyed by canonical advancement ID.
 ADVANCEMENT_PLAYBOOKS: dict[str, dict[str, Any]] = {
     "minecraft:story/root": {
