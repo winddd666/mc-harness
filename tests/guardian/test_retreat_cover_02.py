@@ -637,11 +637,12 @@ def test_cornered_unshielded_bot_strikes_once_only_against_a_close_lone_melee_mo
         assert attacks == []
 
 
+@pytest.mark.parametrize("enclosure", ["open_cave", "surface"])
 @pytest.mark.parametrize("terrain", [
     "verified", "no_support", "incomplete", "second_hostile", "enemy_moved", "knockback", "retreat_ok",
     "missing_wall_flag_clear", "missing_wall_flag_blocked", "missing_wall_flag_unloaded", "reported_wall",
 ])
-def test_unarmed_bot_builds_supported_cover_when_a_close_zombie_blocks_retreat(monkeypatch, terrain):
+def test_unarmed_bot_builds_supported_cover_when_a_close_zombie_blocks_retreat(monkeypatch, terrain, enclosure):
     from mc_agent.skills.combat_env import CombatControllerSlot, CombatEnv
 
     origin = [309346.5, 19, 301950.5]
@@ -700,7 +701,7 @@ def test_unarmed_bot_builds_supported_cover_when_a_close_zombie_blocks_retreat(m
             return {"ok": True}
 
     env = CombatEnv(CaveBot())
-    monkeypatch.setattr(env, "arena_snapshot", lambda _pos: {"enclosure": "open_cave"})
+    monkeypatch.setattr(env, "arena_snapshot", lambda _pos: {"enclosure": enclosure})
     monkeypatch.setattr(env, "flee", lambda *_args, **_kwargs: (
         {"ok": True, "mode": "flee", "moved_dist": 4.0} if terrain == "retreat_ok"
         else {"ok": False, "reason": "no_safe_retreat", "moved_dist": 0.0}

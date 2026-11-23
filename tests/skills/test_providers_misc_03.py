@@ -155,10 +155,13 @@ def test_free_slots_enforces_retention_cap_even_with_empty_slots(item, initial, 
 
 
 @pytest.mark.parametrize(
-    "episode_budget,cap,slow_action",
-    [(None, 35.0, "move_to"), (13.0, 9.0, "place"), (17.0, 13.0, None)],
+    "episode_budget,cap,slow_action,life_change",
+    [
+        (None, 35.0, "move_to", None), (13.0, 9.0, "place", None), (17.0, 13.0, None, None),
+        (17.0, 13.0, None, "death"), (17.0, 13.0, None, "respawn"), (17.0, 13.0, None, "dimension"),
+    ],
 )
-def test_flee_budget_reaches_shaft_waypoints_and_seals(monkeypatch, episode_budget, cap, slow_action) -> None:
+def test_flee_budget_reaches_shaft_waypoints_and_seals(monkeypatch, episode_budget, cap, slow_action, life_change) -> None:
     from mc_agent.harness.events import EventSink
     from mc_agent.harness.geofence import VoidGeofence
     from mc_agent.harness.guardian import GenerationGuard
@@ -188,7 +191,13 @@ def test_flee_budget_reaches_shaft_waypoints_and_seals(monkeypatch, episode_budg
         assert 0.0 < timeout <= start + cap - clock[0]
         body = json.loads(request.content) if request.content else {}
         if path == "status":
-            result = {"pos": pos[:], "health": 20, "alive": True, "ready": True}
+            result = {"pos": pos[:], "health": 20, "alive": True, "ready": True, "dimension": "overworld"}
+            if moves and life_change == "death":
+                result.update(health=0, alive=False, ready=False)
+            elif moves and life_change == "respawn":
+                result.update(pos=[200.5, 64, 20.5], last_death={"t": 101})
+            elif moves and life_change == "dimension":
+                result.update(pos=[20.5, 70, 20.5], dimension="the_nether")
         elif path == "get_block":
             result = {"name": "stone" if body["pos"][1] < 30 else "air"}
         elif path == "get_entities":
@@ -233,14 +242,22 @@ def test_flee_budget_reaches_shaft_waypoints_and_seals(monkeypatch, episode_budg
         original_call = bot.call
         guard = GenerationGuard(bot, EventSink(on_event=lambda event: None), checkpoint=lambda: None)
         result = json.loads(guard.run_tool_with_reflex("mc_skill_flee", toolset.mc_skill_flee))
-        assert engine.active_node_id == (2 if slow_action else 1)
+        assert engine.active_node_id == (3 if life_change else 2 if slow_action else 1)
         assert engine.sealed_positions == set(placed)
         assert toolset.skills.mining_dfs is engine
         assert engine.bot is bot and bot.call == original_call
 
     assert clock[0] - start <= cap
     assert moves[0] == [0.5, 30, 1.5]
-    if slow_action:
+    if life_change:
+        assert result["ok"] is False and result["requires_replan"] is True
+        assert result["stop_reason"] == result["error"]["code"] == "life_changed"
+        assert result["pos_before"] == [0.5, 30, 2.5]
+        assert result["pos_after"] == {
+            "death": [0.5, 30, 1.5], "respawn": [200.5, 64, 20.5], "dimension": [20.5, 70, 20.5],
+        }[life_change]
+        assert actions == ["move_to"] and not placed
+    elif slow_action:
         assert result["ok"] is False
         assert result["stop_reason"] == "time_budget"
         assert result["timeout_path"] == slow_action
@@ -252,6 +269,59 @@ def test_flee_budget_reaches_shaft_waypoints_and_seals(monkeypatch, episode_budg
         assert result["hops"] == 2
         assert result["sealed"] == 6
         assert "stop" not in actions
+
+
+@pytest.mark.parametrize("creeper_distances,needs_replan", [
+    ((4.1, 5.4), True),
+    ((5.5,), True),
+    ((5.54,), False),
+    ((), False),
+])
+def test_flee_shaft_hold_requires_replan_for_close_occluded_creepers(creeper_distances, needs_replan) -> None:
+    from mc_agent.harness.mc_tools import McToolset
+
+    pos = [0.5, 64.0, 0.5]
+    north_blocker = (0, 65, -2)
+    blocks = {
+        (0, 66, 0): "stone",
+        (-1, 64, 0): "stone", (-1, 65, 0): "stone",
+        (1, 64, 0): "stone", (1, 65, 0): "copper_ore",
+        north_blocker: "copper_ore",
+    }
+    entities = [
+        {"id": entity_id, "name": "creeper", "pos": [pos[0], pos[1], pos[2] - dist]}
+        for entity_id, dist in enumerate(creeper_distances, start=1)
+    ]
+    entities.append({"id": 10, "name": "skeleton", "pos": [11.7, 64.0, 0.5]})
+
+    def handler(request):
+        route = request.url.path.rsplit("/", 1)[-1]
+        if route == "status":
+            result = {"pos": pos, "alive": True, "ready": True, "health": 20}
+        elif route == "get_block":
+            result = {"name": blocks.get(tuple(json.loads(request.content)["pos"]), "air")}
+        elif route == "get_entities":
+            result = {"entities": entities}
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        result = json.loads(McToolset(bot).mc_skill_flee(distance=12))
+
+    assert result["structure"] == "carved_shaft"
+    assert result["moved_dist"] == 0 and result["pos_before"] == result["pos_after"] == pos
+    assert result["ok"] is not needs_replan and result["requires_replan"] is needs_replan
+    assert result["occluded_hostiles"][-1]["name"] == "skeleton"
+    if needs_replan:
+        assert result["mode"] == "hold_unverified"
+        assert result["error"]["code"] == "close_creeper_cover_unconfirmed"
+        assert result["close_creepers"] == [
+            {"id": entity_id, "dist": dist, "blocker": {"name": "copper_ore", "pos": list(north_blocker)}}
+            for entity_id, dist in enumerate(creeper_distances, start=1)
+        ]
+    else:
+        assert result["mode"] == "hold_in_shaft" and "error" not in result
 
 
 @pytest.mark.parametrize(

@@ -165,6 +165,30 @@ class _TerrainTacticsMixin:
         return {"clear": True, "blocker": None, "dist": round(total_dist, 2)}
 
 
+    def close_visible_melee(
+        self, origin: Sequence[float], hostiles: Sequence[dict[str, Any]], *, exclude_id: int,
+    ) -> int | None:
+        """Confirm a melee pursuer within reach when the entity scan lacks wall data."""
+        deadline = time.monotonic() + 0.35
+        for entity in hostiles:
+            entity_id, point = entity.get("id"), entity.get("pos")
+            blocked = entity.get("blocked_by_wall")
+            if (
+                not isinstance(entity_id, int) or entity_id == exclude_id or blocked is True
+                or entity.get("alive") is False or _clean_block_name(entity.get("name")) not in PRE_HURT_MELEE_MOBS
+                or not isinstance(point, (list, tuple)) or len(point) < 3
+                or not all(isinstance(coord, (int, float)) and math.isfinite(coord) for coord in point[:3])
+                or math.dist(origin[:3], point[:3]) > 3.5
+            ):
+                continue
+            try:
+                if blocked is False or self.has_los(origin, point, deadline=deadline)["clear"]:
+                    return entity_id
+            except _TerrainProbeExpired:
+                break
+        return None
+
+
     def probe_ray(
         self,
         origin: Sequence[float],
@@ -834,7 +858,7 @@ class _TerrainTacticsMixin:
         direction: str | None = None,
         height: int = 2,
         threat_pos: Sequence[float] | None = None,
-        creeper_seal_life: tuple[Any, Any] | None = None,
+        seal_life: tuple[Any, Any] | None = None,
     ) -> dict[str, Any]:
         """Execute tactical block micro-fortifications (`pillar`, `half_seal`, `full_seal`, `cover_pocket`, `place_water_feet`)."""
         norm_mode = str(mode or "").strip().lower()
@@ -844,9 +868,9 @@ class _TerrainTacticsMixin:
             norm_mode = "full_seal"
 
         st = self.bot.status()
-        if creeper_seal_life is not None and (
+        if seal_life is not None and (
             st.get("ready") is False or st.get("alive") is False or not st.get("pos")
-            or (st.get("dimension"), st.get("last_death")) != creeper_seal_life
+            or (st.get("dimension"), st.get("last_death")) != seal_life
         ):
             raise _CombatFortificationInterrupted(st, life_unavailable=True)
         pos0 = st.get("pos") or [0.0, 64.0, 0.0]
@@ -941,7 +965,7 @@ class _TerrainTacticsMixin:
             tx, tz = bx + dx, bz + dz
             cells = [[tx, by + 1, tz]] if norm_mode == "half_seal" else [[tx, by, tz], [tx, by + 1, tz]]
             repositioned = False
-            if creeper_seal_life is not None and (tx, tz) in _hitbox_columns(pos0[0], pos0[2]):
+            if seal_life is not None and (tx, tz) in _hitbox_columns(pos0[0], pos0[2]):
                 shifted = self._clear_shaft_seal_overlap(st, (dx, dz), (tx, tz))
                 if shifted is None:
                     return {
@@ -959,7 +983,7 @@ class _TerrainTacticsMixin:
                             current = self._safe_status(timeout_s=0.25)
                             if not current or current.get("ready") is False or current.get("alive") is False or (
                                 current.get("dimension"), current.get("last_death"),
-                            ) != creeper_seal_life:
+                            ) != seal_life:
                                 raise _CombatFortificationInterrupted(current, life_unavailable=True)
                             if not self._on_same_footing(st, current) or (tx, tz) in _hitbox_columns(
                                 current["pos"][0], current["pos"][2],

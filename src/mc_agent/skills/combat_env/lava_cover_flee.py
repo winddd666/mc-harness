@@ -738,7 +738,7 @@ class _LavaCoverFleeMixin:
         return all(self._blocks_shot(sample, threat_pos, **probe_kwargs) for sample in samples)
 
 
-    def _creeper_cover_blocks_exposure(
+    def _cover_column_blocks_hitbox(
         self, pos: Sequence[float], threat: Sequence[float], column: Collection[tuple[int, int, int]], *,
         deadline: float | None, planned_cover: Collection[tuple[int, int, int]] = (),
     ) -> bool:
@@ -785,6 +785,7 @@ class _LavaCoverFleeMixin:
     def _place_stationary_cover(
         self, before: dict[str, Any], threat: Sequence[float], counts: dict[str, int], *,
         melee: bool = False, creeper_id: int | None = None, deadline: float | None = None,
+        other_creepers: Sequence[Sequence[float]] = (),
     ) -> dict[str, Any]:
         """Build close cover on a supported column without leaving the current footing."""
         origin = before["pos"]
@@ -792,9 +793,11 @@ class _LavaCoverFleeMixin:
         failed = {"ok": False, "mode": "placed_cover", "placed": 0, "placement_attempts": 0}
         distance = math.hypot(threat[0] - origin[0], threat[2] - origin[2])
         blast = creeper_id is not None
+        blast_threats = (threat, *other_creepers) if blast else ()
         in_range = distance > 3.5
         if melee or blast:
-            in_range = (1.6 if blast else 1.8) <= distance <= 3.5 and abs(threat[1] - origin[1]) < 0.8
+            minimum, maximum = (1.6, 4.5) if blast else (1.8, 3.5)
+            in_range = minimum <= distance <= maximum and abs(threat[1] - origin[1]) < 0.8
         if filler is None or not in_range:
             return failed
 
@@ -805,7 +808,8 @@ class _LavaCoverFleeMixin:
         self.invalidate_block_cache()
         probe_kwargs = {"deadline": deadline} if deadline is not None else {}
         if melee or blast:
-            occupied.extend(_hitbox_columns(threat[0], threat[2]))
+            for mob in blast_threats or (threat,):
+                occupied.extend(_hitbox_columns(mob[0], mob[2]))
             try:
                 if not self.has_safe_footing(origin, require_observation=True, **probe_kwargs):
                     return failed
@@ -834,8 +838,9 @@ class _LavaCoverFleeMixin:
             to_place = [cell for cell, block in zip(cells, blocks) if block in AIR_LIKE_BLOCKS]
             if not to_place or len(to_place) > counts[filler]:
                 continue
-            if blast and not self._creeper_cover_blocks_exposure(
-                origin, threat, cells, deadline=deadline, planned_cover=to_place,
+            if (melee or blast) and not all(
+                self._cover_column_blocks_hitbox(origin, mob, cells, deadline=deadline, planned_cover=to_place)
+                for mob in blast_threats or (threat,)
             ):
                 continue
             break
@@ -879,8 +884,10 @@ class _LavaCoverFleeMixin:
         if confirmed:
             try:
                 confirmed = (
-                    self._creeper_cover_blocks_exposure(after["pos"], threat, cells, deadline=deadline) if blast
-                    else self._blocks_shot(after["pos"], threat)
+                    all(
+                        self._cover_column_blocks_hitbox(after["pos"], mob, cells, deadline=deadline)
+                        for mob in blast_threats
+                    ) if blast else self._blocks_shot(after["pos"], threat)
                 )
             except _TerrainProbeExpired:
                 confirmed = False
@@ -1413,6 +1420,39 @@ class _LavaCoverFleeMixin:
         return retreat_result(st_final)
 
 
+    def guard_zombified_piglin_pursuit(
+        self, landing: dict[str, Any], trigger: ThreatTrigger, retreats: Sequence[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        if (
+            trigger.get("hurt_source") != "mob_attack" or _clean_block_name(trigger.get("primary_type")) != "zombified_piglin"
+            or str(landing.get("dimension") or "").removeprefix("minecraft:") != "the_nether"
+            or not any(step.get("ok") for step in retreats)
+        ):
+            return None
+        hp, nearest, offhand = landing.get("health"), landing.get("nearest_hostile"), landing.get("offhand")
+        if (
+            landing.get("on_ground") is not True or landing.get("ready") is not True or landing.get("alive") is not True
+            or any(landing.get(key) for key in ("in_lava", "in_water", "submerged", "busy"))
+            or not isinstance(hp, (int, float)) or not 0 < hp <= 6.0
+            or not isinstance(offhand, dict) or _clean_block_name(offhand.get("name")) != "shield"
+            or not isinstance(nearest, dict) or _clean_block_name(nearest.get("name")) != "zombified_piglin"
+            or not isinstance(nearest.get("id"), int) or nearest.get("blocked_by_wall") is True
+            or not isinstance(nearest.get("dist"), (int, float)) or not 0 < nearest["dist"] <= 5.5
+        ):
+            return None
+        entity_id = nearest["id"]
+        result = {"action": "guard_zombified_piglin_pursuit", "entity_id": entity_id, "ok": False}
+        try:
+            facing = self.bot.call("look", {"entity_id": entity_id}, timeout_s=0.35, allow_reauth=False)
+            if facing.get("ok") is not False:
+                posture = self.bot.call(
+                    "posture", {"shield": True, "sneak": False, "jump": False}, timeout_s=0.35, allow_reauth=False,
+                )
+                result["ok"] = posture.get("blocking") is True
+        except (ApiError, httpx.HTTPError):
+            pass
+        return result
+
     def step_away_from_melee(
         self, status: dict[str, Any], threat_pos: Sequence[float], *, deadline: float, target_id: int | None = None,
     ) -> dict[str, Any]:
@@ -1448,7 +1488,7 @@ class _LavaCoverFleeMixin:
                     return outcome
                 if math.dist(pos[:3], planned_from[:3]) <= 0.2:
                     if yaw is None:
-                        return outcome
+                        return {**outcome, "reason": "no_safe_retreat", "pos_after": pos, "moved_dist": 0.0}
                     break
                 # The first retreat can still carry the bot a short distance. Recheck the new footing once.
                 planned_from = pos

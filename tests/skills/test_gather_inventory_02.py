@@ -96,6 +96,56 @@ def test_mine_dfs_checks_observed_target_drops_before_digging(monkeypatch, picku
             assert skips[7] == "unsafe_route"
 
 
+@pytest.mark.parametrize("item_types", [None, ["cobblestone"]])
+@pytest.mark.parametrize("outcome", ["no_move", "moved", "respawn", "passive_gain"])
+def test_collect_drops_reports_only_observed_same_life_displacement(monkeypatch, item_types, outcome):
+    from mc_agent.harness.mc_tools import McToolset
+
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    origin = [109036.5, 70.0, 109205.5]
+    drop = [109039.1, 70.0, 109205.5]
+    stepped = [109038.6, 70.0, 109205.5]
+    spawn = [109008.5, 66.0, 109211.5]
+    moved = False
+
+    def handler(request):
+        nonlocal moved
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        gained = moved and outcome in {"moved", "passive_gain"}
+        if route == "status":
+            pos = (spawn if outcome == "respawn" else stepped if outcome == "moved" else origin) if moved else origin
+            result = {"pos": pos, "dimension": "overworld", "alive": True}
+            if moved and outcome == "respawn":
+                result["last_death"] = {"t": 1}
+        elif route == "inventory":
+            result = {"items": [{"name": "cobblestone", "count": 1}] if gained else []}
+        elif route == "get_entities":
+            result = {"entities": [] if gained else [{"id": 10, "item": "cobblestonex1", "pos": drop}]}
+        elif route == "get_block":
+            result = {"name": "stone" if body["pos"][1] < 70 else "air"}
+        elif route == "move_to":
+            moved = True
+            result = {"pos": drop}  # The movement response alone cannot establish displacement.
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot)
+        result = json.loads(tools.mc_skill_collect_drops(max_pickups=1, item_types=item_types))
+
+    assert result["attempted_pickups"] == 1
+    assert result["ok"] is (outcome in {"moved", "passive_gain"})
+    assert result["gained"] == ({"cobblestone": 1} if result["ok"] else {})
+    if outcome == "moved":
+        arrived, = result["moved_to"]
+        assert arrived["pos"] == stepped and arrived["moved_dist"] == 2.1
+        assert arrived["distance_after"] == 0.5
+    else:
+        assert result["moved_to"] == []
+
+
 def test_collect_drops_honors_explicit_budget_without_item_filter(monkeypatch) -> None:
     clock = [100.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
@@ -332,18 +382,22 @@ def test_full_station_inventory_uses_excess_blocks_without_spending_reserved_inp
         assert bag["sand"] == 61
 
 
-@pytest.mark.parametrize("drop_confirmed", [True, False])
+@pytest.mark.parametrize("drop_mode", ["stable", "no_debit", "on_restore", "same_cell"])
 @pytest.mark.parametrize("empty_slots", [0, 2, 8])
-def test_mine_dfs_triggers_retention_cleanup(drop_confirmed, empty_slots) -> None:
+def test_mine_dfs_triggers_retention_cleanup(drop_mode, empty_slots, monkeypatch) -> None:
     from mc_agent.harness.mc_tools import McToolset
 
     near_capacity = empty_slots < 3
     block, original, cap, dimension = (
-        ("netherrack", 576, 128, "the_nether") if near_capacity else ("cobblestone", 300, 192, "overworld")
+        ("netherrack", 576, 128, "the_nether") if near_capacity else ("cobblestone", 399, 192, "overworld")
     )
     state = {block: original}
     protected = [{"name": "diamond_pickaxe", "count": 1}] * (36 - math.ceil(original / 64) - empty_slots)
     looks = []
+    origin = [0.5, 30.0, 0.5]
+    clock = [100.0]
+    drops = []
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
 
     def handler(request):
         path = request.url.path.rsplit("/", 1)[-1]
@@ -356,15 +410,18 @@ def test_mine_dfs_triggers_retention_cleanup(drop_confirmed, empty_slots) -> Non
             return httpx.Response(200, json={"ok": True, "result": {"items": rows}})
         if path == "status":
             return httpx.Response(200, json={"ok": True, "result": {
-                "pos": [0.5, 30.0, 0.5], "yaw": 1.0, "pitch": 0.4, "dimension": dimension, "on_ground": True,
+                "pos": origin, "yaw": 1.0, "pitch": 0.4, "dimension": dimension, "on_ground": True,
             }})
         if path == "look":
             looks.append(body)
+            if drop_mode == "on_restore" and body == {"yaw": 1.0, "pitch": 0.4}:
+                state[block] = original
             return httpx.Response(200, json={"ok": True, "result": {}})
         if path == "drop":
-            assert looks == [{"yaw": 1.0 + math.pi, "pitch": 0.0}]
+            assert looks[-1] == {"yaw": 1.0 + math.pi, "pitch": 0.0}
             assert body["item"] == block
-            if drop_confirmed:
+            drops.append(body["count"])
+            if drop_mode != "no_debit":
                 state[block] -= int(body.get("count") or 0)
             return httpx.Response(200, json={"ok": True, "result": {}})
         raise AssertionError(path)
@@ -373,14 +430,31 @@ def test_mine_dfs_triggers_retention_cleanup(drop_confirmed, empty_slots) -> Non
         toolset = McToolset(bot)
         toolset.skills.mine_dfs = lambda **kwargs: {"ok": True, "dug_count": 1}
         result = json.loads(toolset.mc_skill_mine_dfs(target="stone", goal_count=1))
+        if drop_mode == "same_cell":
+            state[block] = original
+            clock[0] += 4.96
+            toolset.skills.mine_dfs = lambda **kwargs: {"ok": False, "dug_count": 0, "gained": {}}
+            retry = json.loads(toolset.mc_skill_mine_dfs(target="stone", goal_count=1))
+            assert "inventory_cleaned" not in retry
+            assert retry["inventory_cleanup"]["error"] == "cleanup_rebound_risk"
+            assert sum(drops) == original - cap and len(looks) == 2
+            assert sum(row["count"] for row in bot.inventory()["items"] if row["name"] == block) == original
+            origin[2] += 3.0
+            relocated = json.loads(toolset.mc_skill_mine_dfs(target="stone", goal_count=1))
+            assert relocated["inventory_cleaned"] == [{"item": block, "count": original - cap}]
+            clock[0] += 6.63
+            assert sum(row["count"] for row in bot.inventory()["items"] if row["name"] == block) == cap
     assert result["inventory_cleanup"]["method"] == "drop_fallback"
     assert looks[-1] == {"yaw": 1.0, "pitch": 0.4}
-    if drop_confirmed:
+    if drop_mode in {"stable", "same_cell"}:
         assert result["inventory_cleaned"] == [{"item": block, "count": original - cap}]
         assert state[block] == cap
     else:
         assert "inventory_cleaned" not in result
-        assert result["inventory_cleanup"]["error"] == "cleanup_unconfirmed"
+        error = "cleanup_rebounded" if drop_mode == "on_restore" else "cleanup_unconfirmed"
+        assert result["inventory_cleanup"]["error"] == error
+        if drop_mode == "on_restore":
+            assert result["inventory_cleanup"]["rebounded"] == [{"item": block, "count": original - cap}]
         assert state[block] == original
 
 

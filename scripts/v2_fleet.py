@@ -40,9 +40,11 @@ from datetime import datetime
 from typing import Any, TextIO
 
 if __package__:
+    from .combat_drill_scenes import COMBAT_DRILL_STAGES
     from .fleet_lifecycle import LifecycleCounter
     from .v2_triage import is_http_429_failure, normalize_tool_error_code
 else:
+    from combat_drill_scenes import COMBAT_DRILL_STAGES
     from fleet_lifecycle import LifecycleCounter
     from v2_triage import is_http_429_failure, normalize_tool_error_code
 
@@ -66,6 +68,7 @@ KNOWN_STAGES: tuple[str, ...] = (
     "brewing_alchemy",
     "nether_bastion",
     "enchant_anvil",
+    *sorted(COMBAT_DRILL_STAGES),
     "village_trade",
     "cave_combat",
     "deep_water",
@@ -572,19 +575,11 @@ class BotRow:
         return [x.split("/")[-1] for x in self.gained]
 
 
-def _read_crash_tail(bd: pathlib.Path) -> str:
-    log = bd / "stdout.log"
-    if not log.is_file():
-        return ""
+def _read_runner_stdout(bd: pathlib.Path) -> str:
     try:
-        text = log.read_text(encoding="utf-8", errors="ignore")
+        return (bd / "stdout.log").read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return ""
-    if "Traceback (most recent call last)" not in text:
-        return ""
-    tail = text[-2000:]
-    lines = [ln for ln in tail.splitlines() if ln.strip()]
-    return "\n".join(lines[-6:])
 
 
 def _trace_time(event: dict[str, Any]) -> float | None:
@@ -616,6 +611,14 @@ def _run_artifact_stamp(path: pathlib.Path) -> str:
     return match[1] if match else ""
 
 
+def _read_run_summary(path: pathlib.Path) -> dict[str, Any]:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
 def triage_bot_dir(bd: pathlib.Path) -> BotRow:
     """Parse one fleet bot directory (summary + raw events) into a normalized row."""
     name = bd.name
@@ -623,46 +626,52 @@ def triage_bot_dir(bd: pathlib.Path) -> BotRow:
 
     terminal = max(bd.glob("wild-endurance-*.json"), key=lambda path: (_run_artifact_stamp(path), path.name), default=None)
     progress_files = sorted(bd.glob("curriculum-*.json"))
+    progress = progress_files[-1] if progress_files else None
     event_files = sorted(bd.glob("*.events.jsonl"))
-    summary: dict[str, Any] = {}
-    if terminal is not None:
-        try:
-            loaded = json.loads(terminal.read_text(encoding="utf-8"))
-            summary = loaded if isinstance(loaded, dict) else {}
-        except (OSError, ValueError):
-            pass
-        stamp = _run_artifact_stamp(terminal)
+    summary = _read_run_summary(terminal) if terminal else {}
+    if terminal and summary:
+        terminal_stamp = _run_artifact_stamp(terminal)
         curriculum = summary.get("curriculum_summary")
         status_from_summary = curriculum.get("status") if isinstance(curriculum, dict) else summary.get("status")
-        if stamp and status_from_summary == "not_ready":
+        linked_progress = pathlib.Path(str(curriculum.get("summary_file") or "")) if isinstance(curriculum, dict) else None
+        if terminal_stamp and status_from_summary == "not_ready":
             # A failed startup writes a terminal summary before starting any
             # episode. Later traces in this slot belong to a new attempt.
-            new_events = [path for path in event_files if _run_artifact_stamp(path) > stamp]
-            new_progress = [path for path in progress_files if _run_artifact_stamp(path) > stamp]
-            if new_events or new_progress:
+            new_events = [path for path in event_files if _run_artifact_stamp(path) > terminal_stamp]
+            if progress and _run_artifact_stamp(progress) <= terminal_stamp:
+                progress = None
+            if new_events or progress:
                 terminal, summary = None, {}
-                event_files, progress_files = new_events, new_progress
-        if stamp and terminal is not None and summary:
-            # A later completed retry replaces earlier attempts in the row's
-            # lifecycle and tool totals. Untimestamped legacy logs are kept.
-            event_files = [
-                path for path in event_files
-                if not (event_stamp := _run_artifact_stamp(path)) or event_stamp >= stamp
-            ]
-        if not summary:
-            terminal = None
-    if not summary and progress_files:
-        try:
-            loaded = json.loads(progress_files[-1].read_text(encoding="utf-8"))
-            summary = loaded if isinstance(loaded, dict) else {}
-        except (OSError, ValueError):
-            pass
+                event_files = new_events
+        elif (
+            linked_progress and linked_progress.name.startswith("curriculum-") and _run_artifact_stamp(linked_progress)
+            and progress and _run_artifact_stamp(progress) and progress.name > linked_progress.name
+        ):
+            # A terminal's filename dates its launch. Its linked curriculum
+            # file identifies the attempt even when prep delayed the first episode.
+            terminal, summary = None, {}
+    elif not summary:
+        terminal = None
+    if not summary and progress:
+        summary = _read_run_summary(progress)
+    boundary = terminal or progress
+    stamp = _run_artifact_stamp(boundary) if boundary else ""
+    if stamp:
+        event_files = [
+            path for path in event_files
+            if not (event_stamp := _run_artifact_stamp(path)) or event_stamp >= stamp
+        ]
 
     cs = summary.get("curriculum_summary")
     if not isinstance(cs, dict) or not cs:
         cs = summary
+    stdout = _read_runner_stdout(bd)
     scene_meta = summary.get("scene") or {}
     scene_stage = str(scene_meta.get("stage") or "")
+    if not scene_stage and terminal is None:
+        launches = re.findall(r"^\[Wild Run Start\] [^\n]*?\bstage=([a-z0-9_]+)(?=\s|$)", stdout, flags=re.M)
+        if launches and launches[-1] in KNOWN_STAGES:
+            scene_stage = launches[-1]
     stage = scene_stage or _stage_from_dirname(name)
     probe_target = _load_runner_module().PROBE_THROUGHPUT_TARGETS.get(stage) if stage.startswith("probe_") else None
     probe_gains: list[int] = []
@@ -794,7 +803,10 @@ def triage_bot_dir(bd: pathlib.Path) -> BotRow:
         status = "incomplete"
     else:
         status = "empty"
-    crash_tail = _read_crash_tail(bd)
+    crash_tail = ""
+    if "Traceback (most recent call last)" in stdout:
+        lines = [line for line in stdout[-2000:].splitlines() if line.strip()]
+        crash_tail = "\n".join(lines[-6:])
     if crash_tail and terminal is None:
         status = "crash"
     reason = cs.get("stop_reason")

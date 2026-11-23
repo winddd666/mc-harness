@@ -9,7 +9,7 @@ def test_partial_smelt_hands_off_same_furnace_output_to_window_tools(monkeypatch
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
     furnace = [186840, 18, 184384]
-    bag = {"raw_iron": 6, "coal": 1}
+    bag = {"raw_iron": 6, "coal": 1, "stick": 2, "spruce_planks": 1}
     loaded = output = 0
     writes = []
 
@@ -97,9 +97,116 @@ def test_partial_smelt_hands_off_same_furnace_output_to_window_tools(monkeypatch
         assert result["ok"] is (receipt != "partial_error")
         confirmed = receipt != "unconfirmed"
         assert bag.get("iron_ingot", 0) == (6 if confirmed else 0)
+        assert bag["stick"] == 2 and bag["spruce_planks"] == 1
         assert output == (0 if confirmed else 6)
         assert tools.world_memory.get_in_conversion_counts(dim="overworld") == ({} if confirmed else {"iron_ingot": 6})
         assert tools.world_memory.get_in_conversion_counts(dim="the_nether") == {"iron_ingot": 2}
+
+
+@pytest.mark.parametrize("refill_when", ["first_call", "surplus_log", "retry", "no_spare_fuel", "different_input"])
+def test_sync_smelt_refills_tracked_furnace_without_reloading_input(monkeypatch, refill_when):
+    from mc_agent.harness.mc_tools import McToolset
+
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
+    furnace = [280043, 112, 285199]
+    bag = {"raw_iron": 3, "coal": 1, "stick": 2, "spruce_planks": 6 if refill_when == "first_call" else 1}
+    if refill_when == "surplus_log":
+        bag.update(spruce_planks=0, spruce_log=2)
+    loaded = output = 0
+    loaded_item = "raw_iron"
+    writes = []
+    immediate = refill_when in {"first_call", "surplus_log"}
+    refill = {"item": "spruce_planks", "count": 2} if immediate else {"item": "coal", "count": 1}
+
+    def window():
+        return {"window": "furnace", "sections": {
+            "input": [{"name": loaded_item, "count": loaded}] if loaded else [],
+            "fuel": [],
+            "output": [{"name": "iron_ingot", "count": output}] if output else [],
+        }, "info": {"burning": False}}
+
+    def handler(request):
+        nonlocal loaded, output
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "inventory":
+            result = {"items": [{"name": item, "count": n} for item, n in bag.items() if n]}
+        elif route == "status":
+            result = {"pos": [280042.5, 112.0, 285199.5], "dimension": "overworld", "health": 20, "food": 20}
+        elif route == "find_blocks":
+            result = {"blocks": [{"pos": furnace, "dist": 1}]}
+        elif route == "view":
+            assert body["target"] == {"pos": furnace}
+            result = window()
+        elif route == "craft":
+            assert refill_when == "surplus_log" and body["item"] == "spruce_planks"
+            bag["spruce_log"] -= 1
+            bag["spruce_planks"] += 4
+            result = {"crafted": "spruce_planks"}
+        elif route == "act":
+            assert body["target"] == {"pos": furnace}
+            ops = body["ops"]
+            writes.append(ops)
+            if len(writes) == 1:
+                assert ops == [
+                    {"op": "put", "item": "raw_iron", "count": 3, "to": "input"},
+                    {"op": "put", "item": "coal", "count": 1, "to": "fuel"},
+                ]
+                bag["raw_iron"] = bag["coal"] = 0
+                loaded, output = 2, 1
+                result = {}
+            elif ops[0]["op"] == "put":
+                assert ops == [{"op": "put", **refill, "to": "fuel"}] and loaded == 2
+                assert bag[refill["item"]] >= refill["count"]
+                bag[refill["item"]] -= refill["count"]
+                output += loaded
+                loaded = 0
+                result = {"done": ops, "window": window()}
+            else:
+                assert ops == [{"op": "take", "from": "output", "count": output}] and output > 0
+                bag["iron_ingot"] = bag.get("iron_ingot", 0) + output
+                result = {"done": [{"took": {"iron_ingot": output}}]}
+                output = 0
+                result["window"] = window()
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot)
+        initial = json.loads(tools.mc_skill_smelt("raw_iron", count=3))
+        if not immediate:
+            assert initial["error"] == "partial_smelt" and initial["furnace_state"] == "needs_fuel"
+            assert bag["raw_iron"] == 0 and bag["iron_ingot"] == 1 and len(writes) == 2
+            assert tools.world_memory.get_in_conversion_counts() == {"iron_ingot": 2}
+            if refill_when == "retry":
+                bag["coal"] = 1
+            if refill_when == "different_input":
+                loaded_item = "raw_gold"
+                bag["coal"] = 1
+            result = json.loads(tools.mc_skill_smelt("raw_iron", count=3))
+            assert result["resumed_pending_batch"] and result["requested_count"] == 2
+        else:
+            result = initial
+        if refill_when == "different_input":
+            assert result["error"] == "furnace_batch_mismatch" and result["requires_replan"]
+            assert len(writes) == 2 and bag["coal"] == 1
+        elif refill_when == "no_spare_fuel":
+            assert result["error"] == "partial_smelt" and result["furnace_state"] == "needs_fuel"
+            assert "先补煤或额外木料" in result["message"]
+            assert tools.world_memory.get_in_conversion_counts() == {"iron_ingot": 2}
+            assert len(writes) == 2 and loaded == 2 and bag["iron_ingot"] == 1
+        else:
+            assert result["ok"] and result["refilled_fuel"] == refill
+            assert bag["iron_ingot"] == 3 and not tools.world_memory.get_in_conversion_counts()
+            assert sum(len(ops) for ops in writes if ops[0]["op"] == "put") == 3
+    assert bag["stick"] == 2
+    if refill_when == "surplus_log":
+        assert bag["spruce_log"] == 1 and bag["spruce_planks"] == 2
+    else:
+        assert bag["spruce_planks"] == (4 if refill_when == "first_call" else 1)
 
 
 @pytest.mark.parametrize("fuel_put_failed", [False, True])

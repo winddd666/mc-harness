@@ -623,7 +623,7 @@ class _PollLoopMixin:
                     and isinstance(sc_res, dict) and self._only_stalled_ranged_retreat(sc_res)
                     and self.combat_env._on_same_footing(status, st_after_sc)
                     and self.combat_env.arrow_cover_material(counts) is not None
-                    and time.monotonic() - now < SUBCORTICAL_COMBAT_BUDGET_S - self.ARROW_COVER_PLACEMENT_BUDGET_S
+                    and time.monotonic() - now < SUBCORTICAL_COMBAT_BUDGET_S - self.COVER_PLACEMENT_BUDGET_S
                 ):
                     cover = self._action("place_arrow_cover", lambda: self._place_arrow_cover(st_after_sc, counts, shooter_id))
                     actions.append(cover)
@@ -745,22 +745,25 @@ class _PollLoopMixin:
 
                 if shore_succeeded:
                     self._water_hurt_streak = 0
-                    self._last_water_escape_failed = False
-                    shore_pos = shore_res.get("pos_after")
-                    if (
-                        (melee_shore or close_drowned_hit) and hurt_src_w in MELEE_HURT_SOURCES
-                        and not (has_shield or has_melee_weapon)
-                        and isinstance(inv, dict) and isinstance(inv.get("items"), list)
-                        and shore_res.get("in_water") is False and isinstance(shore_pos, (list, tuple))
-                    ):
-                        attacker_id = (att_w_dict or {}).get("id")
-                        followup = self._disengage_shore_pursuer(
-                            status, shore_pos, attacker_id if isinstance(attacker_id, int) else None,
-                        )
-                        if followup is not None:
-                            actions.append(followup)
-                else:
-                    self._last_water_escape_failed = True
+                self._last_water_escape_failed = not shore_succeeded
+                jump_pending = (
+                    not shore_succeeded and shore_res.get("mode") == "move_to_shore" and shore_res.get("in_water") is True
+                    and "shore_lip_jump" in (shore_res.get("actions") or [])
+                )
+                shore_pos = shore_res.get("shore_target" if jump_pending else "pos_after")
+                if (
+                    (melee_shore or close_drowned_hit) and hurt_src_w in MELEE_HURT_SOURCES
+                    and not (has_shield or has_melee_weapon)
+                    and isinstance(inv, dict) and isinstance(inv.get("items"), list)
+                    and (jump_pending or (shore_succeeded and shore_res.get("in_water") is False))
+                    and isinstance(shore_pos, (list, tuple))
+                ):
+                    attacker_id = (att_w_dict or {}).get("id")
+                    followup = self._disengage_landed_pursuer(
+                        status, shore_pos, attacker_id if isinstance(attacker_id, int) else None, wait_for_shore=True,
+                    )
+                    if followup is not None:
+                        actions.append(followup)
                 self._last_water_escape_at = time.monotonic()
                 if (
                     not shore_succeeded
@@ -1187,7 +1190,7 @@ class _PollLoopMixin:
                                 and (hurt_src == "arrow" or trident_attacker_id is not None)
                                 and (0 < hp_val <= 6.0 or repeated_arrow_damage)
                             )
-                            natural_cover = None
+                            natural_cover = placed_cover = None
                             overworld_landing = str(status.get("dimension") or "").removeprefix("minecraft:") == "overworld"
                             if (
                                 shore is None and not cf_result.get("respawned")
@@ -1211,17 +1214,22 @@ class _PollLoopMixin:
                                     and all(landing.get(key) == status.get(key) for key in ("last_death", "dimension"))
                                     and isinstance(landing_hp, (int, float))
                                     and 0 < landing_hp <= (6.0 if stalled_under_trident else cover_hp_limit)
-                                    and (not retry_pocket_after_knockback or pocket_already_tried)
                                 ):
-                                    natural_cover = self._action(
-                                        "natural_cover_after_retreat",
-                                        lambda: confirm_trident_landing(landing) if stalled_under_trident else self._defend_or_flee(
-                                            landing, None, counts, ranged=True, prefer_cover=True, cover_only=True,
-                                            trident_attacker_id=trident_attacker_id,
-                                            verify_live_shooters=hurt_src == "arrow" and not has_shield,
-                                        ),
-                                    )
-                            if retry_pocket_after_knockback and natural_cover is None:
+                                    if not retry_pocket_after_knockback or pocket_already_tried:
+                                        natural_cover = self._action(
+                                            "natural_cover_after_retreat",
+                                            lambda: confirm_trident_landing(landing) if stalled_under_trident else self._defend_or_flee(
+                                                landing, None, counts, ranged=True, prefer_cover=True, cover_only=True,
+                                                trident_attacker_id=trident_attacker_id,
+                                                verify_live_shooters=hurt_src == "arrow" and not has_shield,
+                                            ),
+                                        )
+                                    elif repeated_arrow_damage and full_cover_stack and landing_hp <= 4.0 and not landing.get("submerged"):
+                                        placed_cover = self._action("place_arrow_cover", lambda: self._place_arrow_cover(landing, counts, att_id_r))
+                                        actions.append(placed_cover)
+                                        if placed_cover.get("ok"):
+                                            self._mark_ranged_engagement(time.monotonic(), attacker=att_obj, in_cover=True)
+                            if retry_pocket_after_knockback and natural_cover is None and not (placed_cover or {}).get("ok"):
                                 # The retreat waited out knockback but found no route.
                                 landing = self.combat_env._safe_status({"ready": False})
                                 landing_block = cover_block(landing.get("pos"))
@@ -1267,7 +1275,7 @@ class _PollLoopMixin:
                                         in_cover=True,
                                     )
                                 elif (
-                                    overworld_landing and cover_material is not None and not landing.get("blocking")
+                                    placed_cover is None and overworld_landing and cover_material is not None and not landing.get("blocking")
                                     and isinstance(landing_hp, (int, float)) and 0 < landing_hp <= cover_hp_limit
                                     and not (natural_cover.get("result") or {}).get("respawned")
                                 ):
@@ -1405,6 +1413,17 @@ class _PollLoopMixin:
                         ))
                     nether_melee_retreat = dimension == "the_nether" and melee_retreat
                     recent_ranged_hurt = now - self._last_ranged_hurt_at < 8.0
+                    stalled_cover = (
+                        dimension == "overworld" and melee_retreat and hurt_src == "mob_attack"
+                        and not (has_shield or has_melee_weapon or recent_ranged_hurt or cf_result.get("respawned"))
+                    )
+                    if (
+                        stalled_cover and nh_id is not None and cf_result.get("reason") == "no_safe_retreat"
+                        and cf_result.get("moved_dist") == 0.0
+                    ):
+                        cover = self._try_stalled_melee_cover(status, cf_result.get("pos_after"), nh_id, counts)
+                        if cover is not None:
+                            actions.append(cover)
                     mixed_surface_retreat = (
                         dimension == "overworld" and melee_retreat and 0.0 < hp_val <= 4.0
                         and recent_ranged_hurt
@@ -1496,8 +1515,9 @@ class _PollLoopMixin:
                             and not landing.get("in_lava") and not landing.get("in_water")
                             and landing.get("last_death") == status.get("last_death")
                             and landing.get("dimension") == status.get("dimension")
-                            and isinstance(current_hp, (int, float)) and 0 < current_hp <= LOW_HP_BUNKER_MAX
-                            and mob in PRE_HURT_MELEE_MOBS and target_id is not None and dist <= 3.5
+                            and isinstance(current_hp, (int, float)) and current_hp > 0
+                            and (current_hp <= LOW_HP_BUNKER_MAX or retry_after_knockback)
+                            and mob in PRE_HURT_MELEE_MOBS and target_id is not None and 0 <= dist <= 3.5
                         ):
                             if landing.get("blocking") and (
                                 face_after_melee_retreat or (check_critical_surface_landing and current_hp <= 4.0)
@@ -1545,12 +1565,30 @@ class _PollLoopMixin:
                                         target_pos and all(isinstance(coord, (int, float)) and math.isfinite(coord) for coord in target_pos[:3])
                                         and math.dist(landing["pos"][:3], target_pos[:3]) <= 3.5
                                     ):
-                                        actions.append(self._action(
+                                        step = self._action(
                                             "followup_melee_retreat",
                                             lambda: self.combat_env.step_away_from_melee(
                                                 landing, target_pos, deadline=time.monotonic() + 1.5, target_id=target_id,
                                             ),
-                                        ))
+                                        )
+                                        actions.append(step)
+                                        step_result = step.get("result") or {}
+                                        stalled_step = step_result.get("reason") == "no_safe_retreat"
+                                        if (
+                                            follow_unarmed_retreat and dimension == "overworld" and hurt_src == "mob_attack"
+                                            and (stalled_step or step_result.get("target_in_melee_range") is True)
+                                            and step_result.get("pos_after")
+                                        ):
+                                            followup = self._disengage_landed_pursuer(
+                                                landing, step_result["pos_after"], target_id,
+                                                max_health=LOW_HP_BUNKER_MAX if stalled_step or step.get("ok") else 8.0,
+                                            )
+                                            if followup is not None:
+                                                actions.append(followup)
+                                            elif stalled_cover:
+                                                cover = self._try_stalled_melee_cover(landing, step_result["pos_after"], target_id, counts)
+                                                if cover is not None:
+                                                    actions.append(cover)
 
                 if blaze_burn_only and held_cover is None and cf and not cf.get("ok"):
                     retreat = cf.get("result") or {}

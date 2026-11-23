@@ -1546,13 +1546,19 @@ def select_next_target(
                 cur_y = float(origin_pos[1])
                 vert_gap = abs(cur_y - dy_pos)
                 is_underground_drop = dy_pos < 48.0
+                is_lower_layer_drop = (cur_y - dy_pos) >= 18.0
                 has_carried_stone_or_better = any(
                     bag_counts.get(k, 0) > 0
                     for k in ("stone_pickaxe", "iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe")
                 )
                 # BUG-149: naked surface respawn (carried bag_counts only, ignoring cached chests)
-                # cannot pathfind down >=18 blocks into a deep underground shaft
-                cross_layer_unreachable = is_underground_drop and vert_gap >= 18.0 and not has_carried_stone_or_better
+                # cannot pathfind down >=18 blocks into a deep underground shaft or lower cave layer
+                # even when death altitude is >= 48 (e.g. death Y=64 vs respawn Y=95).
+                cross_layer_unreachable = (
+                    (is_underground_drop or is_lower_layer_drop)
+                    and vert_gap >= 18.0
+                    and not has_carried_stone_or_better
+                )
                 safe_time_ok = (not is_dusk_or_night) or (is_underground_drop and horiz_dist <= 40.0)
                 if (
                     0.0 <= death_age <= 260.0
@@ -1572,11 +1578,12 @@ def select_next_target(
                             }
                         )
                     )
-                    use_short_budget = is_underground_drop or high_value_run or horiz_dist > 64.0
+                    use_short_budget = is_underground_drop or is_lower_layer_drop or high_value_run or horiz_dist > 64.0
+                    use_3d_move = is_underground_drop or vert_gap >= 8.0
                     ug_note = (
-                        f"死亡点位于地下 y={dp_i[1]}，请优先调 mc_move_to(x={dp_i[0]}, y={dp_i[1]}, z={dp_i[2]}, range=2) "
+                        f"死亡点与当前存在明显高度差（目标 y={dp_i[1]}），请优先调 mc_move_to(x={dp_i[0]}, y={dp_i[1]}, z={dp_i[2]}, range=2) "
                         "沿既有矿井/通道前往（严禁空手硬挖石头下潜，若路径彻底不通或遇岩浆/危险敌怪立即止损放弃）！"
-                        if is_underground_drop
+                        if use_3d_move
                         else f"请立即调 mc_move_to(x={dp_i[0]}, z={dp_i[2]}, range=2) 前往该坐标附近，"
                     )
                     return (
@@ -1589,7 +1596,7 @@ def select_next_target(
                             pre_ensure=(),
                             task=(
                                 f"[尸袋回收：你刚在约 {int(death_age)} 秒前阵亡于 {dp_i}（距此约 {horiz_dist:.0f}m，加载区块内 300s 有效）。"
-                                f"{ug_note}抵达附近后调 mc_get_entities(radius=16, types=['item']) "
+                                f"{ug_note}抵达附近后调 mc_skill_collect_drops 或 mc_get_entities(radius=16, types=['item']) "
                                 "走近地面掉落物捡回铁镐/钻石/护甲/盾牌等装备！若途中遇危险敌怪、路径不通或抵达后已无掉落物，立即止损收工，严禁恋战送双杀！]"
                             ),
                             extra_tools=(),

@@ -722,7 +722,9 @@ class _SmeltingMixin:
         }
 
 
-    def _nearby_pending_sync_smelt_batch(self, input_item: str) -> dict[str, Any] | None:
+    def _nearby_pending_sync_smelt_batch(
+        self, input_item: str, *, resume: _SkillBudgetSession | None = None,
+    ) -> dict[str, Any] | None:
         jobs = [
             job for job in self._get_world_memory().get_conversion_jobs()
             if job["kind"] == "sync_furnace" and job["input_item"] == input_item and job["remaining"] > 0
@@ -732,7 +734,7 @@ class _SmeltingMixin:
         status = self.bot.status()
         dim = normalize_dimension(status.get("dimension"))
         origin = status.get("pos")
-        if not origin:
+        if not origin or not status.get("dimension"):
             return None
         nearby = min(
             ((math.dist(origin[:3], job["pos"]), job["pos"]) for job in jobs if job["dim"] == dim),
@@ -740,7 +742,15 @@ class _SmeltingMixin:
         )
         if nearby is None or nearby[0] > 4.0:
             return None
-        return self._pending_sync_smelt_batch(nearby[1], dim, input_item)
+        pending = self._pending_sync_smelt_batch(nearby[1], dim, input_item)
+        if pending is None or resume is None:
+            return pending
+        pos = pending["furnace_pos"]
+        resume.progress.update(
+            furnace_pos=pos, input=input_item, requested_count=pending["pending_count"],
+            collected=[], resumed_pending_batch=True,
+        )
+        return self._finish_sync_smelt(resume, {"pos": pos}, dim, [])
 
 
     def _record_sync_furnace_load(
@@ -784,7 +794,7 @@ class _SmeltingMixin:
             result = scoped._smelt_items(input_item, count, fuel_item, session)
         except (_SkillDeadline, httpx.TimeoutException):
             session.stop_pending()
-            if "fuel" not in session.progress:
+            if "fuel" not in session.progress and not session.progress.get("resumed_pending_batch"):
                 return {
                     **session.progress,
                     "ok": False,
@@ -882,32 +892,6 @@ class _SmeltingMixin:
         }
 
 
-    def _plan_furnace_refill(
-        self, progress: dict[str, Any], furnace: dict[str, Any], session: _SkillBudgetSession | None,
-    ) -> tuple[str, int] | None:
-        input_item = progress.get("input")
-        if (
-            session is None or progress.get("furnace_pos") is None
-            or not input_item or furnace.get("input_item") != input_item
-        ):
-            return None
-        budget = min(1.0, session.deadline - time.monotonic())
-        read = _SkillBudgetSession(session, budget, single_attempt=True)
-        try:
-            inventory = read.call("inventory", method="GET")
-        except (_SkillDeadline, ApiError, httpx.HTTPError):
-            return None
-        counts = _inventory_counts_from_raw(inventory)
-        spendable, _ = self._first_iron_pick_fuel_stock(counts, input_item, 0, preserve_short_stock=True)
-        # The rest of this batch is already in the furnace, outside the inventory snapshot.
-        remaining = furnace["input"]
-        one_slot = {item: min(count, 64) for item, count in (spendable or {}).items()}
-        item, count, per_item = self._choose_smelt_fuel(
-            smelt_n=remaining, fuel_item=(progress.get("fuel") or {}).get("item"), counts=one_slot, input_item="",
-        )
-        return (item, count) if item and count * per_item >= remaining else None
-
-
     @staticmethod
     def _missing_smelt_fuel(
         input_item: str, counts: dict[str, int], furnace_pos: list[int] | None = None,
@@ -932,12 +916,13 @@ class _SmeltingMixin:
                             "请优先用煤，或补足额外木料再烧木炭。"
                         ),
                     }
-            return {
-                **failure,
-                "reserved_for_iron_pickaxe": reserve,
-                "next_action": "mc_skill_mine_blocks(block_types=['coal_ore'], count=3)",
-                "message": "扣除首把铁镐和工作台所需木料后没有可用燃料。请补煤、木炭或额外木料再熔炼。",
-            }
+            failure["reserved_for_iron_pickaxe"] = reserve
+            if reserve["stick"] or _plank_equivalent(counts):
+                return {
+                    **failure,
+                    "next_action": "mc_skill_mine_blocks(block_types=['coal_ore'], count=3)",
+                    "message": f"保留首把铁镐和工作台材料后，燃料不足以烧完 {smelt_count} 份。请补煤、木炭或额外木料。",
+                }
         return {
             **failure,
             "next_action": "mc_skill_harvest_logs(target_logs=2)",
@@ -955,7 +940,9 @@ class _SmeltingMixin:
     ) -> dict[str, Any]:
         inv_raw, counts = _inventory_snapshot_and_counts(self.bot)
         if counts.get(input_item, 0) < 1:
-            return {"ok": False, "error": "missing_ingredients", "message": f"背包没有 {input_item}。"}
+            return self._nearby_pending_sync_smelt_batch(input_item, resume=session) or {
+                "ok": False, "error": "missing_ingredients", "message": f"背包没有 {input_item}。",
+            }
         fuel_item = _clean_block(fuel_item) or None
         smelt_n = min(max(1, count), counts[input_item])
         fuel, fuel_log, reserved_planks = self._plan_sync_smelt_fuel(counts, input_item, smelt_n, fuel_item)
@@ -1048,6 +1035,7 @@ class _SmeltingMixin:
             spendable, reserved_planks = self._first_iron_pick_fuel_stock(counts, input_item, smelt_n)
             fuel = self._choose_smelt_fuel(
                 smelt_n=smelt_n, fuel_item=preferred_fuel, counts=spendable, input_item=input_item,
+                allow_partial=reserved_planks is None,
             ) if smelt_n > 0 and spendable is not None else (None, 0, 0.0)
         chosen_fuel, fuel_count, _ = fuel
         if not chosen_fuel or fuel_count < 1:
@@ -1093,6 +1081,20 @@ class _SmeltingMixin:
         self._record_sync_furnace_load(furnace_pos, dim, input_item, load_result, smelt_n)
 
         session.progress["fuel"] = {"item": chosen_fuel, "count": fuel_count}
+        return self._finish_sync_smelt(session, target, dim, pre_dropped)
+
+
+    def _finish_sync_smelt(
+        self, session: _SkillBudgetSession, target: dict[str, Any], dim: str | None, pre_dropped: list,
+    ) -> dict[str, Any]:
+        progress = session.progress
+        furnace_pos, smelt_n, collected = progress["furnace_pos"], progress["requested_count"], progress["collected"]
+        expected = SMELT_OUTPUTS.get(progress["input"])
+
+        def matches_batch() -> bool:
+            observed = progress.get("last_furnace_observation") or {}
+            return not progress.get("resumed_pending_batch") or observed.get("input_item") in (None, progress["input"])
+
         # Reserve time to reopen the furnace and take confirmed output.
         finish_at = session.deadline
         poll_until = finish_at - min(6.0, max(0.0, (finish_at - time.monotonic()) / 2))
@@ -1102,11 +1104,30 @@ class _SmeltingMixin:
                 check_and_stabilize(self.bot, raise_on_low_health=False)
                 view = self.bot.call("window/view", {"target": target})
                 self._observe_smelt_furnace(session.progress, view, phase="poll")
+                if not matches_batch():
+                    break
                 sections = view.get("sections") or {}
                 inputs_left = sum(int(x.get("count") or 0) for x in (sections.get("input") or []))
                 out_total = sum(int(x.get("count") or 0) for x in (sections.get("output") or []))
                 if out_total >= smelt_n or (inputs_left == 0 and not (view.get("info") or {}).get("burning")):
                     break
+                observed = progress.get("last_furnace_observation") or {}
+                if inputs_left > 0 and observed.get("burning") is False and observed.get("fuel") == 0:
+                    try:
+                        refill = None if "refilled_fuel" in progress else self._plan_furnace_refill(
+                            progress, observed, session, prepare_log=True,
+                        )
+                        if refill is None:
+                            break
+                        item, count = refill
+                        fuel_op = {"op": "put", "item": item, "count": count, "to": "fuel"}
+                        self.bot.call("window/act", {"target": target, "ops": [fuel_op]})
+                    except ApiError as err:
+                        if err.code in _PICKUP_INTERRUPTION_CODES:
+                            raise
+                        progress["refill_error"] = {"code": err.code, "message": err.message}
+                        break
+                    progress["refilled_fuel"] = {"item": item, "count": count}
                 time.sleep(min(2.5, max(0.0, poll_until - time.monotonic())))
         except _SkillDeadline:
             if session.pending_action:
@@ -1117,8 +1138,11 @@ class _SmeltingMixin:
 
         view = self.bot.call("window/view", {"target": target})
         self._observe_smelt_furnace(session.progress, view, phase="before_take")
+        if not matches_batch():
+            return {**progress, "ok": False, "error": "furnace_batch_mismatch", "requires_replan": True}
         outputs_to_take = [
             o for o in ((view.get("sections") or {}).get("output") or []) if int(o.get("count") or 0) > 0
+            and (not progress.get("resumed_pending_batch") or _clean_block(o.get("name")) == expected)
         ]
         if outputs_to_take:
             inv_take, take_dropped = self._ensure_free_slots(min_free=3)
@@ -1155,7 +1179,6 @@ class _SmeltingMixin:
 
         if pre_dropped:
             session.progress["auto_dropped"] = pre_dropped
-        expected = SMELT_OUTPUTS.get(_clean_block(input_item))
         if sum(row["count"] for row in collected if expected is None or row["name"] == expected) < smelt_n:
             return self._partial_smelt(session.progress, session)
         if furnace_pos is not None and dim is not None:

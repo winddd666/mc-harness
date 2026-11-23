@@ -444,6 +444,29 @@ class _SensingMixin:
             assessment["note"] = "已检查怪物的当前射线均有遮挡，可保持现有掩体；仍需留意未检查实体、绕路和新受伤，勿据此认定绝对安全或盲目冲向地表。"
 
 
+    def _with_window_budget(self, action: Callable[[_SkillBudgetSession, MacroSkills], str]) -> str:
+        budget, imminent = self._clamp_tool_budget(45.0, max_s=45.0, min_s=0.0)
+        if imminent:
+            return json.dumps({
+                "ok": False, "requires_replan": True, "stop_reason": "episode_deadline_imminent",
+                "error": {"code": "episode_deadline_imminent", "message": "本集剩余时间不足，已跳过窗口操作。"},
+            }, ensure_ascii=False)
+        session = _SkillBudgetSession(self.bot, budget, single_attempt=True)
+        skills = copy(self.skills)
+        skills.bot = session
+        try:
+            return action(session, skills)
+        except (_SkillDeadline, httpx.TimeoutException):
+            return json.dumps({
+                "ok": False, "requires_replan": True, "stop_reason": "window_time_budget",
+                "action_released": session.stop_pending(),
+                "error": {
+                    "code": "window_time_budget",
+                    "message": "窗口操作未在预算内确认。请先核对窗口和背包，再处理未完成的操作。",
+                },
+            }, ensure_ascii=False)
+
+
     def _call_json(
         self,
         path: str,
