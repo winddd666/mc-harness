@@ -296,6 +296,20 @@ class MiningDFSEngine(
             ceiling = collar.anchor[1] if ceiling is None else max(ceiling, collar.anchor[1])
         return ceiling is not None and y <= ceiling - 20
 
+    def _connect_descent_entry(
+        self, anchor: tuple[int, int, int], route: list[tuple[int, int, int]],
+    ) -> list[tuple[int, int, int]]:
+        if not route:
+            return route
+        entry = route[0]
+        if entry[1] == anchor[1] and math.dist(anchor, entry) == 1:
+            try:
+                if self._level_walk_is_clear(entry, anchor):
+                    return [anchor, *route]
+            except ApiError:
+                pass
+        return route
+
     def _active_deep_branch_pending(self) -> bool:
         active = self.nodes.get(self.active_node_id)
         return (

@@ -1579,6 +1579,7 @@ class _RunnerMixin:
                     verified_route = _descending_waypoint_prefix(waypoints, node.anchor[1])
                     if er == "unsafe_stance" or end_anchor != waypoints[-1] or len(verified_route) < len(waypoints):
                         next_branch.status = "pending"
+                        verified_route = self._connect_descent_entry(node.anchor, verified_route)
                         if verified_route and verified_route[0] == node.anchor:
                             descent = node.anchor[1] - verified_route[-1][1]
                             if descent > 0:

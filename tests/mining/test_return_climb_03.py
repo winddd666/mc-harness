@@ -2,6 +2,59 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("entry_floor", ["stone", "water", "air", "unobserved"])
+def test_failed_descent_from_an_adjacent_entrance_keeps_only_the_connected_stair(monkeypatch, entry_floor) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    old_stair = [(0, y, 51 - y) for y in range(57, 50, -1)]
+    junction, start, confirmed, missed = old_stair[-1], (1, 51, 0), (3, 49, 0), (4, 48, 0)
+    displaced = (11, 42, 1)
+    world = _MockMineWorld(start_pos=(1.6, 51.0, 0.5), surface_y=64)
+    for x, y, z in [*old_stair, start, displaced]:
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    world.blocks[(0, 50, 0)] = "stone" if entry_floor == "unobserved" else entry_floor
+
+    def handler(request):
+        if entry_floor == "unobserved" and request.url.path.endswith("/get_block"):
+            if json.loads(request.content)["pos"] == [0, 50, 0]:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "chunk_not_loaded"}})
+        if request.url.path.endswith("/move_to"):
+            body = json.loads(request.content)
+            if all(axis in body for axis in "xyz") and tuple(math.floor(body[axis]) for axis in "xyz") == missed:
+                world.pos[:] = [11.5, 42.0, 1.5]
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="SaveAdjacentDescent", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=old_stair[0], parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, 64
+        working = engine._create_node(
+            kind="switchback", anchor=junction, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "south", old_stair),
+            branches=[BranchSpec("stair_down", "east", 35)],
+        )
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20, strategy="fishbone")
+
+        assert result["stop_reason"] == "movement_not_confirmed" and result["pos_after"] == [11.5, 42.0, 1.5]
+        assert displaced not in engine.known_corridor_positions
+        tip = engine.nodes[engine.active_node_id]
+        if entry_floor != "stone":
+            assert tip is working and len(engine.nodes) == 2
+            assert working.branches[0].status == "pending"
+            return
+        assert tip.anchor == confirmed and tip.parent_id == working.node_id
+        assert tip.edge_from_parent.waypoints == [junction, start, confirmed]
+        assert tip.branches[0].status == "pending" and tip.branches[0].steps == 33
+        world.pos[:] = [3.5, 49.0, 0.5]
+        prior_digs = list(world.dig_log)
+        returned = engine.run(action="return_collar", max_duration_s=20)
+
+    assert returned["stop_reason"] == "returned_to_collar" and returned["pos_after"][1] == 57
+    assert world.dig_log == prior_digs
+
+
 @pytest.mark.parametrize("off_stair", [False, True])
 def test_vein_timeout_keeps_the_walked_stair_for_return(monkeypatch, off_stair) -> None:
     import mc_agent.skills.mining_dfs as mining
