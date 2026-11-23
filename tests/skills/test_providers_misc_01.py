@@ -542,13 +542,66 @@ def test_underwater_mining_replans_from_dry_ground_without_manual_descent(block_
         return httpx.Response(200, json={"ok": True, "result": result})
 
     with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
-        result = json.loads(McToolset(bot).mc_skill_mine_blocks(block_types, count=1))
+        tools = McToolset(bot)
+        tools.skills._avoid_temporarily((2, 58, 0), "path_not_found", 30.0)
+        result = json.loads(tools.mc_skill_mine_blocks(block_types, count=1))
 
     assert result["error"] == "underwater_targets_skipped"
     assert result["water_skipped"] == 1 and result["dug_count"] == 0
     assert "干燥" in result["message"] and next_tool in result["message"]
+    assert result["requires_replan"] and "approach_hint" not in result
     assert "mc_skill_staircase" not in result["message"]
     assert ("mc_skill_mine_dfs" in result["message"]) == next_tool.startswith("mc_skill_mine_dfs")
+
+
+@pytest.mark.parametrize("entered_water", [False, True])
+def test_mine_blocks_checks_dry_footing_after_failed_dig_approach(entered_water):
+    from mc_agent.harness.mc_tools import McToolset
+
+    dry = [535819.5, 70, 525190.5]
+    wet = [535813.4, 62, 525184.5]
+    first, alternate = [535821, 70, 525190], [535822, 70, 525190]
+    digs = []
+    mined = False
+
+    def handler(request):
+        nonlocal mined
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        in_water = bool(digs and entered_water)
+        if route == "inventory":
+            items = [{"name": "wooden_pickaxe", "count": 1}]
+            if mined:
+                items.append({"name": "cobblestone", "count": 1})
+            result = {"items": items}
+        elif route == "status":
+            result = {"pos": wet if in_water else dry, "in_water": in_water, "on_ground": True}
+        elif route == "equip":
+            result = {"equipped": "wooden_pickaxe"}
+        elif route == "find_blocks":
+            result = {"blocks": [{"name": "stone", "pos": pos, "dist": i + 1}
+                                 for i, pos in enumerate((first, alternate))]}
+        elif route == "dig":
+            digs.append(body["pos"])
+            if body["pos"] == first or entered_water:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+            mined = True
+            result = {"dug": "stone", "gained": {"cobblestone": 1}}
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        result = json.loads(McToolset(bot).mc_skill_mine_blocks(["stone"], count=1, radius=16))
+
+    if entered_water:
+        assert digs == [first]
+        assert not result["ok"] and result["requires_replan"]
+        assert result["error"] == "in_water" and result["pos_after"] == wet
+        assert "mc_skill_unstick" in result["message"] and "approach_hint" not in result
+    else:
+        assert digs == [first, alternate]
+        assert result["ok"] and result["gained"] == {"cobblestone": 1}
 
 
 def test_water_escape_and_underwater_mining_protection() -> None:

@@ -537,7 +537,7 @@ class _GatherMixin:
                 "message": "本轮采集已到时间预算。请按 gained 核对入包产物，再换近处可达目标或减少数量。",
             }
         if cleanup_inventory and result.get("stop_reason") not in {
-            "time_budget", "pickup_interrupted", "approach_interrupted",
+            "time_budget", "pickup_interrupted", "approach_interrupted", "in_water",
         }:
             try:
                 _, cleaned = scoped._ensure_free_slots(min_free=3)
@@ -920,6 +920,8 @@ class _GatherMixin:
                             if log_pos != pos and log_pos[::2] == column:
                                 self._avoid_temporarily(log_pos, err.code, seconds=avoid_secs)
                     self._avoid_temporarily(pos, err.code, seconds=avoid_secs)
+                    if avoid_water and (live := self.bot.status()).get("in_water"):
+                        return self._wet_mining_replan(live, dug_count, gained, water_skipped)
                     consecutive_failures += 1
                     if harvesting_logs and consecutive_failures >= 4:
                         unreachable_targets = True
@@ -1012,8 +1014,7 @@ class _GatherMixin:
                 else "请换到干燥且有支撑的位置，寻找同层或露出的同类方块，再调用 mc_skill_mine_blocks。"
             )
             return {
-                "ok": False,
-                "error": "underwater_targets_skipped",
+                "ok": False, "error": "underwater_targets_skipped", "requires_replan": True,
                 "message": f"已跳过 {water_skipped} 处水下目标，暂避 30 秒。{recovery}",
                 "dug_count": 0,
                 "gained": gained,
