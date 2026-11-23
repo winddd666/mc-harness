@@ -2,7 +2,7 @@ from tests.guardian._common import *  # noqa: F401,F403
 
 
 @pytest.mark.parametrize("wall", ["placed", "existing"])
-@pytest.mark.parametrize("shooting_lane", ["covered", "flanking", "flanking_with_exit", "scan_timeout", "drifted"])
+@pytest.mark.parametrize("shooting_lane", ["covered", "flanking", "flanking_with_exit", "missing_position", "scan_timeout", "drifted"])
 def test_arrow_retreat_confirms_shaft_seal_against_live_shooters(monkeypatch, wall, shooting_lane):
     pos = [583751.5, 75, 651257.5]
     shooter = {"id": 3052154, "name": "skeleton", "pos": [pos[0], 75, pos[2] - 8.8], "dist": 8.8}
@@ -32,6 +32,8 @@ def test_arrow_retreat_confirms_shaft_seal_against_live_shooters(monkeypatch, wa
                     raise httpx.ReadTimeout("live projectile scan timed out")
                 if shooting_lane == "drifted":
                     status["pos"] = [pos[0] + 0.5, pos[1], pos[2]]
+                if shooting_lane == "missing_position":
+                    return {"entities": [shooter, {**flank, "pos": None}]}
                 return {"entities": [shooter, flank] if flank_exposed else [shooter]}
             if action == "place":
                 cell = tuple(body["pos"])
@@ -56,7 +58,7 @@ def test_arrow_retreat_confirms_shaft_seal_against_live_shooters(monkeypatch, wa
     assert result["mode"] == ("sealed" if shooting_lane == "covered" else "flee")
     assert set(placed) == (wall_cells if wall == "placed" else set())
     assert moves == (["look", "control"] if shooting_lane == "flanking_with_exit" else [])
-    if shooting_lane in {"flanking", "scan_timeout"}:
+    if shooting_lane in {"flanking", "missing_position", "scan_timeout"}:
         assert result["reason"] == "no_safe_retreat" and result["seal"]["reason"] == "projectile_seal_unconfirmed"
     if shooting_lane == "drifted":
         assert result["reason"] == "retreat_position_changed"
@@ -235,3 +237,41 @@ def test_cover_search_stops_if_the_pocket_landing_life_ends_during_the_shooter_s
     )
 
     assert result == {"ok": False, "mode": "natural_cover", "reason": "life_changed", "respawned": True}
+
+
+@pytest.mark.parametrize("second_lane", ["covered", "open", "missing", "invalid", "already_dead", "outside_range"])
+def test_stationary_natural_cover_requires_positions_of_living_ranged_threats(second_lane):
+    from mc_agent.skills.combat_env import CombatEnv
+
+    pos = [361986.5, 102, 411193.5]
+    shooter = {"id": 1, "name": "skeleton", "pos": [pos[0] + 8, pos[1], pos[2]]}
+    second_pos = {
+        "covered": [pos[0] + 9, pos[1], pos[2]],
+        "open": [pos[0], pos[1], pos[2] + 8],
+        "missing": None,
+        "invalid": [pos[0], None, pos[2]],
+        "already_dead": None,
+        "outside_range": [pos[0], pos[1], pos[2] + 20],
+    }[second_lane]
+    second = {"id": 2, "name": "skeleton", "pos": second_pos, "alive": second_lane != "already_dead"}
+    wall = {(361987, 102, 411193), (361987, 103, 411193)}
+
+    class RidgeBot:
+        def status(self):
+            return {"pos": pos, "dimension": "overworld", "ready": True, "alive": True, "on_ground": True}
+
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return self.status()
+            if action == "get_entities":
+                return {"entities": [shooter, second]}
+            if action == "get_block":
+                return {"name": "stone" if tuple(body["pos"]) in wall else "air"}
+            pytest.fail(f"unexpected action {action}")
+
+    result = CombatEnv(RidgeBot()).seek_natural_cover(shooter["pos"], verify_live_shooters=True)
+
+    assert result["ok"] is (second_lane in {"covered", "already_dead", "outside_range"})
+    assert result["moved_dist"] == 0.0
+    if not result["ok"]:
+        assert result["reason"] == "shooter_lanes_unconfirmed"

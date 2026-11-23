@@ -359,7 +359,9 @@ def retreat_made_progress(ok: bool, moved: Any, reason: Any) -> bool:
 def ranged_retreat_positions(
     origin: Sequence[float], entities: Sequence[dict[str, Any]], *, max_distance: float,
     trident_attacker_id: int | None = None, include_drowned: bool = False,
+    require_positions: bool = False,
 ) -> list[tuple[int | None, Sequence[float]]]:
+    """Collect ranged threats in reach, optionally rejecting a scan with missing live positions."""
     positions = []
     for entity in entities:
         if not isinstance(entity, dict):
@@ -367,16 +369,21 @@ def ranged_retreat_positions(
         pos = entity.get("pos")
         name = _clean_block_name(entity.get("name"))
         entity_id = entity.get("id")
-        if (
-            (
-                name in RANGED_MOBS or (
-                    name == "drowned" and (include_drowned or (trident_attacker_id is not None and entity_id == trident_attacker_id))
-                )
-            )
-            and isinstance(pos, (list, tuple)) and len(pos) >= 3
-            and all(isinstance(coord, (int, float)) and math.isfinite(coord) for coord in pos[:3])
-            and math.dist(origin[:3], pos[:3]) <= max_distance
+        trident_threat = name == "drowned" and (
+            include_drowned or (trident_attacker_id is not None and entity_id == trident_attacker_id)
+        )
+        if name not in RANGED_MOBS and not trident_threat:
+            continue
+        if require_positions and entity.get("alive") is False:
+            continue
+        if not (
+            isinstance(pos, (list, tuple)) and len(pos) >= 3
+            and all(type(coord) in (int, float) and math.isfinite(coord) for coord in pos[:3])
         ):
+            if require_positions:
+                return []
+            continue
+        if math.dist(origin[:3], pos[:3]) <= max_distance:
             positions.append((entity_id, pos))
     return positions
 

@@ -1042,7 +1042,7 @@ class _LavaCoverFleeMixin:
         if not isinstance(entities, list):
             return False
         shooters = ranged_retreat_positions(
-            pos, entities, max_distance=16.0, include_drowned=trident_attacker_id is not None,
+            pos, entities, max_distance=16.0, include_drowned=trident_attacker_id is not None, require_positions=True,
         )
         # A wall checked before the entity scan may have changed while the scan was in flight.
         self.invalidate_block_cache()
