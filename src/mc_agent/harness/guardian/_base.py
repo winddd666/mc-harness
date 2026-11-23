@@ -203,6 +203,7 @@ class _StationaryWarning:
     life: tuple[Any, Any]
     close_melee_observation: tuple[tuple[float, ...], tuple[Any, ...]] | None = None
     failed_cover: bool = False
+    shielded_retreat: bool = False
 
 
 @dataclass(frozen=True)
