@@ -1,6 +1,77 @@
 from tests.guardian._common import *  # noqa: F401,F403
 from tests.guardian._common import _goal_bot
 
+@pytest.mark.parametrize("entry", ["poll", "warning"])
+@pytest.mark.parametrize("scene", ["verified", "blocked", "second_hostile", "target_moved", "respawned", "airborne_after_scan"])
+def test_w28_cornered_zombie_counter_requires_a_fresh_opening(monkeypatch, entry, scene):
+    from mc_agent.skills.combat_env import CombatControllerSlot, CombatEnv
+
+    origin = [587831.6, 75, 660648.6]
+    zombie = {"id": 3050371, "name": "zombie", "dist": 1.7, "pos": [587829.9, 75, 660648.6], "blocked_by_wall": False}
+    sword = {"name": "stone_sword", "count": 1}
+    status = {
+        "pos": origin, "dimension": "overworld", "health": 3.76, "food": 20, "on_ground": True,
+        "ready": True, "alive": True, "held": sword, "last_death": {"t": 1}, "nearest_hostile": zombie,
+    }
+    commands = []
+    scans = 0
+
+    class RidgeBot:
+        def status(self):
+            return dict(status)
+
+        def call(self, action, body=None, **kwargs):
+            nonlocal scans
+            if action == "status":
+                return self.status()
+            if action == "events":
+                hurt = {"seq": 1, "type": "hurt", "source": "mob_attack", "source_entity": zombie}
+                return {"events": [] if kwargs["params"]["since"] else [hurt]}
+            if action == "inventory":
+                return {"items": [sword], "held": sword}
+            if action == "get_entities":
+                scans += 1
+                seen = [dict(zombie)]
+                if scans > 1 and scene == "blocked":
+                    seen[0]["blocked_by_wall"] = True
+                if scans > 1 and scene == "second_hostile":
+                    seen.append({"id": 42, "name": "spider", "pos": [587831.6, 75, 660651.6], "dist": 3})
+                if scans > 1 and scene == "target_moved":
+                    seen[0].update(pos=[587829, 75, 660648.6], dist=2.6)
+                if scans > 1 and scene == "airborne_after_scan":
+                    status["on_ground"] = False
+                return {"entities": seen}
+            if action == "attack":
+                commands.append(body)
+                return {"connected_hits": 1}
+            return {"ok": True}
+
+    def stalled(*_args, **_kwargs):
+        if scene == "respawned":
+            status["last_death"] = {"t": 2}
+        return {"ok": False, "mode": "flee", "reason": "no_safe_retreat", "moved_dist": 0.0, "pos_after": origin}
+
+    bot = RidgeBot()
+    if entry == "poll":
+        guard = GenerationGuard(bot, EventSink(lambda _: None), checkpoint=lambda: None)
+        monkeypatch.setattr(guard, "_defend_or_flee", stalled)
+        actions = guard.poll()["actions"]
+    else:
+        env = CombatEnv(bot)
+        monkeypatch.setattr(env, "arena_snapshot", lambda _: {"enclosure": "surface"})
+        monkeypatch.setattr(env, "flee", stalled)
+        actions = CombatControllerSlot().handle(env, {
+            "source": "pre_hurt_melee", "primary_entity_id": zombie["id"], "primary_type": "zombie",
+        })["actions"]
+
+    if scene == "verified":
+        command, = commands
+        assert command["entity_id"] == zombie["id"] and command["max_hits"] == 1 and command["chase"] is False
+        assert any(action["action"] == "cornered_melee_strike" and action["ok"] for action in actions)
+    else:
+        assert commands == []
+
+
 @pytest.mark.parametrize("pocket, covered", [
     ("no_filler_block", True),
     ("no_filler_block", False),

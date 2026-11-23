@@ -462,10 +462,9 @@ class SubcorticalInstinctController:
 
     def strike_cornered_hostile(
         self, env: CombatEnv, target_id: int, counts: dict[str, int], held_name: str | None,
-        *, status: dict[str, Any] | None = None, visible_piglin: dict[str, Any] | None = None,
+        *, status: dict[str, Any] | None = None, visible_piglin: dict[str, Any] | None = None, before: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        if status is None:
-            status = env._safe_status({"ready": False})
+        status = env._safe_status({"ready": False}) if status is None else status
         health = status.get("health")
         nearest = status.get("nearest_hostile")
         max_health, reach = 6.0, 1.25
@@ -483,14 +482,15 @@ class SubcorticalInstinctController:
             max_health, reach = CORNERED_PIGLIN_MAX_HEALTH, CORNERED_PIGLIN_REACH
         if (
             not isinstance(health, (int, float)) or not 0 < health <= max_health
-            or status.get("ready") is False or status.get("alive") is False
+            or self._combat_life_lost(before or status, status)
             or status.get("on_ground") is not True or status.get("in_water") or status.get("in_lava")
             or not isinstance(nearest, dict) or nearest.get("id") != target_id
-            or not 0 <= self._entity_dist(status.get("pos"), nearest) <= reach
         ):
             return None
-        weapon = self._equip_best_weapon_and_shield(env, counts, False, held_name)
-        return self._attack_once_in_place(env, target_id, weapon)
+        if 0 <= self._entity_dist(status.get("pos"), nearest) <= reach:
+            return self._attack_once_in_place(env, target_id, self._equip_best_weapon_and_shield(env, counts, False, held_name))
+        weapon = env._cornered_zombie_weapon(status, target_id) if visible_piglin is None else None
+        return self._attack_once_in_place(env, target_id, weapon) if weapon is not None else None
 
     @staticmethod
     def _attack_once_in_place(env: CombatEnv, target_id: int, weapon: str | None) -> dict[str, Any]:
@@ -1635,7 +1635,7 @@ class SubcorticalInstinctController:
                         and mob_name in LONE_COUNTERKILL_MOBS and isinstance(mob_id, int)
                         and len(nearby_hostiles) == 1 and time.monotonic() < deadline
                     ):
-                        strike = self.strike_cornered_hostile(env, mob_id, counts, held_name)
+                        strike = self.strike_cornered_hostile(env, mob_id, counts, held_name, before=st)
                         if strike is not None:
                             actions.append(strike)
 

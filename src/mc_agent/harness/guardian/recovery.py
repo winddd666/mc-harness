@@ -1002,7 +1002,7 @@ class _RecoveryMixin:
             and str(landing.get("dimension") or "").removeprefix("minecraft:") == "the_nether"
             and target_id == self._extract_hostile_info(before)[2]
         )
-        max_health, reach = (CORNERED_PIGLIN_MAX_HEALTH, CORNERED_PIGLIN_REACH) if nether_piglin else (6.0, 1.25)
+        max_health, reach = (CORNERED_PIGLIN_MAX_HEALTH, CORNERED_PIGLIN_REACH) if nether_piglin else (6.0, self.combat_env.CORNERED_ZOMBIE_REACH if name == "zombie" else 1.25)
         if (
             (not nether_piglin and name not in LONE_COUNTERKILL_MOBS) or target_id is None or not 0 <= distance <= reach
             or (isinstance(attacker_id, int) and target_id != attacker_id)
