@@ -651,3 +651,52 @@ def test_failed_level_step_keeps_only_the_walked_route_for_return(monkeypatch, c
     assert world.pos == [0.5, 11.0, 0.5]
     assert world.dig_log == before_return
 
+
+@pytest.mark.parametrize("dry_descent", [True, False])
+def test_blocked_same_level_rejoin_uses_only_a_verified_descent(monkeypatch, dry_descent) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    original_collar, blocked, start = (0, 66, 0), (12, 54, 0), (9, 54, 0)
+    world = _MockMineWorld(start_pos=(9.5, 54.0, 0.5), surface_y=66)
+    for x, y, z in (start, blocked):
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    world.blocks[(12, 53, 0)] = "air"
+    world.blocks[(9, 52, 1)] = "stone" if dry_descent else "bedrock"
+    for x, z in ((8, 0), (10, 0), (9, -1)):
+        world.blocks[(x, 52, z)] = "bedrock"
+    world.blocks[(9, 53, 1)] = "iron_ore"
+    attempted_positions = []
+
+    def handler(request):
+        if request.url.path.endswith("/move_to"):
+            body = json.loads(request.content)
+            target = tuple(math.floor(body[axis]) for axis in "xyz")
+            attempted_positions.append(target)
+            if target == blocked:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "unsafe_landing"}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="DryRejoinAtSameDepth", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=original_collar, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, original_collar[1]
+        anchor = engine._create_node(
+            kind="switchback", anchor=blocked, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", [original_collar, blocked]),
+            branches=[BranchSpec("offset_retry", "east", 38, sidestep_dir="north", resume_kind="stair_down")],
+        )
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20)
+
+    assert attempted_positions[0] == blocked
+    if dry_descent:
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == 1 and result["pos_after"][1] == 53
+        assert engine.nodes[engine.collar_node_id].anchor == start
+        assert any(shaft["collar_anchor"] == list(original_collar) for shaft in engine.ledger.saved_shafts)
+    else:
+        assert result["stop_reason"] == "cannot_reach_nearest_node"
+        assert attempted_positions == [blocked]
+        assert not world.dig_log
+        assert engine.nodes[engine.active_node_id] is anchor
+
