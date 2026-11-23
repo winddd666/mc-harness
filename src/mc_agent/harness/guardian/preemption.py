@@ -423,21 +423,23 @@ class _PreemptionMixin:
                         outcome = {"handled": False, "mode": "life_unavailable", "actions": pre_actions}
                     else:
                         left_water = (
-                            not st_after.get("in_water") and not st_after.get("in_lava")
-                            and st_after.get("on_ground") is not False
+                            st_after.get("in_water") is False and st_after.get("on_ground") is True
+                            and not (st_after.get("submerged") or st_after.get("in_lava")) and self._same_life(st_pre, st_after)
                         )
                         self._last_water_escape_at = time.monotonic()
                         self._last_water_escape_failed = not left_water
                         if left_water:
                             self._water_hurt_streak = 0
-                        recovery = "已脱离水域" if left_water else f"上浮后 in_water={bool(st_after.get('in_water'))}"
+                        recovery = "上浮后 in_water=True" if st_after.get("in_water") else "尚未确认安全登岸，请先确认干燥落脚点"
+                        if left_water:
+                            recovery = "已脱离水域"
                         summary = f"执行 {interrupted_name} 途中水下遇险，{recovery}，当前 HP={st_after.get('health')}"
                         if repeated_underground_water:
                             water_block = tuple(map(math.floor, water_pos[:3]))
                             summary += f"。矿道重复进水，请避开水格 {water_block}，沿确认干燥可通行的方向换一段巷道再采矿"
                         if surface_mining_water:
-                            dry_pos = shore_result.get("pos_after")
-                            if shore_result.get("ok") and dry_pos:
+                            dry_pos = st_after.get("pos") if left_water and shore_result.get("ok") else None
+                            if dry_pos:
                                 bank = (
                                     math.floor(dry_pos[0]) + 0.5, float(math.floor(dry_pos[1] + 0.05)),
                                     math.floor(dry_pos[2]) + 0.5,

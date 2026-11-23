@@ -51,6 +51,7 @@ WT_ROOT = pathlib.Path(__file__).resolve().parents[1]
 MAIN_ROOT = pathlib.Path("/home/xzq/projects/mc")
 sys.path.insert(0, str(WT_ROOT / "src"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from bare_iron_course import _bare_iron_dfs_budget, _guard_bare_iron_crafting  # noqa: E402
 from combat_drill_scenes import COMBAT_DRILL_FOCUS, COMBAT_DRILL_STAGES, combat_drill_ground_cmds, combat_drill_loadout_cmds  # noqa: E402
 
 BOT = "MapTest_01"
@@ -2695,37 +2696,6 @@ def _install_bare_iron_guidance() -> None:
     )
 
 
-def _bare_iron_dfs_budget(toolset: Any, goal_count: int) -> int | str:
-    """Measure the remaining first-pickaxe input before opening another iron slice."""
-    from mc_agent.skills import total_owned_counts
-
-    try:
-        inv = toolset.bot.inventory()
-        counts = total_owned_counts(inv) if isinstance(inv.get("items"), list) and inv.get("ready") is not False else None
-    except Exception:
-        counts = None
-    if counts is None:
-        code = "iron_bootstrap_inventory_unavailable"
-        message = "暂未读到可靠背包，先用 mc_inventory 核对铁锭与粗铁，再按首把铁镐缺口安排采掘。"
-    else:
-        deficit = 3 - counts.get("iron_ingot", 0) - counts.get("raw_iron", 0) - 9 * counts.get("iron_block", 0)
-        if counts.get("iron_pickaxe", 0):
-            code = "iron_bootstrap_pickaxe_owned"
-            message = "实包已有铁镐。核对手持与铁器进度。"
-        elif deficit > 0:
-            return max(1, min(int(goal_count), deficit))
-        else:
-            code = "iron_bootstrap_materials_ready"
-            message = (
-                "首把铁镐的铁料已齐。若站位不安全，沿已知通路撤回。"
-                "在安全位置先收已起炉的铁锭，或拆铁块/熔炼缺的铁锭；实包够三锭就合成并验证铁镐。"
-            )
-    return json.dumps({
-        "ok": False, "requires_replan": True, "gained": {}, "stop_reason": code,
-        "error": {"code": code, "message": message},
-    }, ensure_ascii=False)
-
-
 def _bare_iron_cleanup_handlers(toolset: Any) -> tuple[Any, Any]:
     """Prefer a nearby verified chest and measure a whole freed slot after any discard."""
     from mc_agent.harness.world_memory import CONTAINER_BLOCKS
@@ -2850,39 +2820,6 @@ def _bare_iron_cleanup_handlers(toolset: Any) -> tuple[Any, Any]:
     return guarded_drop, store_first
 
 
-def _guard_bare_iron_crafting(toolset: Any, craft: Callable[..., str]) -> Callable[..., str]:
-    from mc_agent.kb import resolve_item_alias
-    from mc_agent.kb.data_1_21_11 import BARE_IRON_STICK_RESERVE_HINT
-    from mc_agent.skills import total_owned_counts
-    from mc_agent.skills.mining._base import _pickaxe_inventory_summary
-
-    def reserve_sticks(count: int) -> bool:
-        timeout_s, imminent = toolset._clamp_tool_budget(2.0, max_s=2.0, min_s=0.0)
-        if imminent:
-            return False
-        try:
-            inv = toolset.bot.call("inventory", method="GET", timeout_s=timeout_s, allow_reauth=False)
-            if not isinstance(inv, dict) or inv.get("ready") is False or not isinstance(inv.get("items"), list):
-                return False
-            counts = total_owned_counts(inv)
-            iron = counts.get("iron_ingot", 0) + counts.get("raw_iron", 0) + 9 * counts.get("iron_block", 0)
-            sticks_after = counts.get("stick", 0) - 2 * max(1, min(64, int(count)))
-            iron_ready = iron >= 3 and not counts.get("iron_pickaxe")
-            return iron_ready and sticks_after < 2 and _pickaxe_inventory_summary(inv)[1] >= 2
-        except Exception:
-            return False
-
-    def guarded(item: str, count: int = 1, **kwargs: Any) -> str:
-        if resolve_item_alias(item) == "stone_pickaxe" and reserve_sticks(count):
-            return json.dumps({
-                "ok": False, "requires_replan": True,
-                "error": {"code": "first_iron_pickaxe_sticks_reserved", "message": BARE_IRON_STICK_RESERVE_HINT},
-            }, ensure_ascii=False)
-        return craft(item=item, count=count, **kwargs)
-
-    return guarded
-
-
 def _install_dfs_course_guard(
     toolset: Any, advancement: str, ore: str, target_y: int, *, max_tunnel_steps: int | None = None,
 ) -> None:
@@ -2931,7 +2868,7 @@ def _install_dfs_course_guard(
             if str(action or "explore").strip().lower() == "explore" and target_name in {
                 "iron", "raw_iron", "iron_ingot", "iron_ore", "deepslate_iron_ore",
             }:
-                budget = _bare_iron_dfs_budget(toolset, goal_count)
+                budget = _bare_iron_dfs_budget(toolset, goal_count, target_y)
                 if isinstance(budget, str):
                     return budget
                 goal_count = budget

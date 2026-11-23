@@ -205,3 +205,47 @@ def test_shore_recovery_confirms_landing_when_the_generic_escape_already_left_wa
     elif landing == "still_airborne":
         assert outcome["mode"] == "shore_landing_unconfirmed"
 
+@pytest.mark.parametrize("contact", ["grounded", "airborne", "back_in_water"])
+def test_w28_mining_shore_retry_excludes_only_a_bank_confirmed_at_handoff(monkeypatch, contact):
+    wet = [528589.5, 62.0, 588669.4]
+    bank = [528588.5, 63.0, 588670.6]
+    status = {
+        "pos": wet, "in_water": True, "submerged": False, "on_ground": True, "health": 20, "oxygen": 20,
+        "dimension": "overworld", "last_death": {"t": 1}, "ready": True, "alive": True,
+        "nearest_hostile": {"id": 3070143, "name": "drowned", "dist": 4.4},
+    }
+    exclusions = []
+
+    class CoastBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                return {"events": []}
+            return {"ok": True, "items": []}
+
+    def shore(_threat_pos, **options):
+        exclusions.append(options.get("recently_used_banks", ()))
+        if len(exclusions) == 1:
+            if contact == "grounded":
+                status.update(pos=bank, in_water=False, on_ground=True)
+            elif contact == "airborne":
+                status.update(pos=[bank[0], 63.4, bank[2]], in_water=False, on_ground=False)
+            return {"ok": True, "in_water": False, "pos_after": bank, "actions": ["move_to_shore"]}
+        return {"ok": False, "in_water": True}
+
+    guard = GenerationGuard(CoastBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard.combat_env, "escape_deep_water_to_shore", shore)
+    trigger = {
+        "source": "tool_water_threat", "primary_type": "drowned", "primary_entity_id": 3070143,
+        "observed_life": ("overworld", {"t": 1}), "action_released": True,
+        "water_observation": {**status, "reason": "drowned"},
+    }
+    first = guard.handle_preemption(trigger, interrupted_name="mc_skill_mine_blocks")
+    status.update(pos=[528591.5, 62.9, 588672.4], in_water=True, on_ground=False)
+    second = guard.handle_preemption(trigger, interrupted_name="mc_skill_mine_blocks")
+
+    assert exclusions == [(), ((528588.5, 63.0, 588670.5),) if contact == "grounded" else ()]
+    assert ("已脱离水域" in first["message"]) is (contact == "grounded")
+    assert ("尚未确认安全登岸" in first["message"]) is (contact == "airborne")
+    assert "海岸重复进水" in second["message"]
