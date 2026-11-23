@@ -146,7 +146,7 @@ class _GatherMixin:
     ) -> dict[str, Any]:
         """Record bounded approach attempts and confirm targeted pickup with inventory reads."""
         if target_items and (verify_targets is True or (verify_targets is None and target_items & _HIGH_VALUE_DROPS)):
-            return self._collect_target_drops(target_items, radius, max_pickups)
+            return self._collect_target_drops(target_items.difference(exclude_items or ()), radius, max_pickups)
         attempts: list[dict[str, Any]] = []
         skipped: list[dict[str, Any]] = []
         try:
@@ -886,7 +886,7 @@ class _GatherMixin:
                         radius=12,
                         target_items=expected_drops,
                         exclude_items=auto_dropped_names,
-                        verify_targets=False,
+                        verify_targets=not harvesting_logs and normalize_dimension(st.get("dimension")) == "the_nether",
                     )
                     if inv_before is not None:
                         _merge_confirmed_inventory_gain()
@@ -983,7 +983,7 @@ class _GatherMixin:
                     radius=12,
                     target_items=expected_drops,
                     exclude_items=auto_dropped_names,
-                    verify_targets=False,
+                    verify_targets=not harvesting_logs and normalize_dimension(st.get("dimension")) == "the_nether",
                 )
             _merge_confirmed_inventory_gain()
         if (
