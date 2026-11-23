@@ -1270,6 +1270,30 @@ class _EdgesBranchesMixin:
         return True
 
 
+    def _retry_spine_descent_at_depth(
+        self, node: ShaftNode, incoming: ShaftEdge, *, geofence: Any, min_hp_ref: list[float],
+    ) -> bool:
+        if not self.radar_enabled or node.kind != "spine" or node.anchor[1] <= self.target_y + SCAN_BAND:
+            return False
+        x, y, z = node.anchor
+        tried = {branch.direction for branch in node.branches if branch.kind == "stair_down"}
+        reverse = OPPOSITE_DIR.get(incoming.direction)
+        # A level branch and a descent probe different footing. Leave recorded routes intact.
+        directions = tuple(
+            direction for direction, (dx, dz) in DIRECTIONS.items()
+            if direction != reverse and direction not in tried and all(
+                (x + dx, y + dy, z + dz) not in self.known_corridor_positions for dy in (0, 1)
+            )
+        )
+        if not directions:
+            return False
+        branches = self._probe_dry_descent(node.anchor, directions=directions, geofence=geofence, min_hp_ref=min_hp_ref)
+        if not branches:
+            return False
+        node.branches.extend(branches)
+        return True
+
+
     def _preserve_displaced_stair_edge(self, node: ShaftNode, branch: BranchSpec, edge: dict[str, Any]) -> bool:
         ascending = branch.kind == "stair_up"
         waypoints = edge["waypoints"]
