@@ -2844,6 +2844,7 @@ def _install_dfs_course_guard(
     from mc_agent.harness import agent as actor
 
     run_agent = actor.run_mc_agent
+    guard_iron_dfs = advancement in (IRON_TOOLS, SMELT_IRON)
     dfs_hint = f"开新矿道请调用 mc_skill_mine_dfs(action='explore', target={ore!r}, target_y={target_y})。"
 
     def redirect(action: str, recovery_hint: str) -> str:
@@ -2885,21 +2886,23 @@ def _install_dfs_course_guard(
             if str(action or "explore").strip().lower() == "explore" and target_name in {
                 "iron", "raw_iron", "iron_ingot", "iron_ore", "deepslate_iron_ore",
             }:
-                budget = _bare_iron_dfs_budget(toolset, goal_count, target_y)
+                budget = _bare_iron_dfs_budget(toolset, goal_count, target_y, smelt_only=advancement == SMELT_IRON)
                 if isinstance(budget, str):
                     return budget
                 goal_count = budget
             return mine_dfs(target=target, goal_count=goal_count, target_y=target_y, action=action, max_duration_s=max_duration_s)
 
-        if advancement == IRON_TOOLS:
+        if guard_iron_dfs:
             mine_dfs = toolset.mc_skill_mine_dfs
+        if advancement == IRON_TOOLS:
             drop, container = toolset.mc_drop, toolset.mc_skill_container
             guarded_drop, guarded_container = _bare_iron_cleanup_handlers(toolset)
             craft, gear = toolset.mc_craft, toolset.mc_skill_craft_gear
             toolset.mc_craft = _guard_bare_iron_crafting(toolset, craft)
             toolset.mc_skill_craft_gear = _guard_bare_iron_crafting(toolset, gear)
-            toolset.mc_skill_mine_dfs = guarded_iron_dfs
             toolset.mc_drop, toolset.mc_skill_container = guarded_drop, guarded_container
+        if guard_iron_dfs:
+            toolset.mc_skill_mine_dfs = guarded_iron_dfs
         toolset.mc_skill_staircase = guarded_staircase
         if max_tunnel_steps is not None:
             toolset.mc_skill_tunnel = guarded_tunnel
@@ -2909,8 +2912,9 @@ def _install_dfs_course_guard(
             toolset.mc_skill_staircase = staircase
             if max_tunnel_steps is not None:
                 toolset.mc_skill_tunnel = tunnel
-            if advancement == IRON_TOOLS:
+            if guard_iron_dfs:
                 toolset.mc_skill_mine_dfs = mine_dfs
+            if advancement == IRON_TOOLS:
                 toolset.mc_drop, toolset.mc_skill_container = drop, container
                 toolset.mc_craft, toolset.mc_skill_craft_gear = craft, gear
 
