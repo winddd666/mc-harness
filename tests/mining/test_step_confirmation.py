@@ -6,6 +6,7 @@ import pytest
 
 from mc_agent.bot import BotSession
 from mc_agent.skills.library import MacroSkills
+from mc_agent.skills.mining_dfs import BranchSpec
 from tests.mining._common import _MockMineWorld
 
 
@@ -148,3 +149,75 @@ def test_failed_corridor_dig_retries_only_from_safe_footing(monkeypatch, status_
     assert actions == (["dig", "dig"] if expected == "dug" else ["dig"])
     assert status_reads == 2
     assert world.block_at(cell) == ("air" if expected == "dug" else "stone")
+
+
+@pytest.mark.parametrize("landing, expected", [
+    ({}, "movement_not_confirmed"),
+    ({"in_water": True}, "not_grounded"),
+    ({"on_ground": False}, "not_grounded"),
+    ({"health": 18.0}, "hurt"),
+])
+def test_radar_ascent_saves_only_confirmed_steps_after_displacement(monkeypatch, landing, expected):
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    start, last_confirmed = (0, 16, 0), (2, 18, 0)
+    missed_step, displaced = (3, 19, 0), (3, 19, 3)
+    world = _MockMineWorld(start_pos=(0.5, 16.0, 0.5), surface_y=64)
+    world.blocks[start] = world.blocks[(0, 17, 0)] = "air"
+    interrupted = False
+    later_writes = []
+
+    def handler(request):
+        nonlocal interrupted
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if interrupted and endpoint in {"move_to", "control", "look", "dig", "place"}:
+            later_writes.append(endpoint)
+        if endpoint == "move_to":
+            args = json.loads(request.content)
+            if tuple(math.floor(args[axis]) for axis in "xyz") == missed_step:
+                world.pos[:] = [displaced[0] + 0.5, float(displaced[1]), displaced[2] + 0.5]
+                interrupted = True
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        response = world.handler(request)
+        if interrupted and endpoint == "status":
+            body = response.json()
+            body["result"].update(landing)
+            return httpx.Response(200, json=body)
+        return response
+
+    with BotSession("tok", bot_username="RadarClimber", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        node = engine._create_node(
+            kind="spine", anchor=start, parent_id=None, edge_from_parent=None,
+            branches=[BranchSpec("stair_up", "east", 3, branch_target_y=19)],
+        )
+        engine.collar_node_id = node.node_id
+        result = engine.run(target="iron", target_y=16, goal_count=1, strategy="radar", max_duration_s=20)
+
+    assert interrupted and not later_writes
+    assert result["pos_after"] == [3.5, 19.0, 3.5]
+    assert result["stop_reason"] == expected
+    assert displaced not in engine.known_corridor_positions
+    tip = engine.nodes[engine.active_node_id]
+    assert tip.anchor == last_confirmed
+    assert tip.edge_from_parent.waypoints == [start, last_confirmed]
+    assert tip.branches[0].status == "pending"
+
+
+def test_radar_ascent_rechecks_branch_anchor_before_digging():
+    start, displaced = (0, 16, 0), (0, 16, 1)
+    world = _MockMineWorld(start_pos=(0.5, 16.0, 1.5), surface_y=64)
+    world.blocks[displaced] = world.blocks[(0, 17, 1)] = "air"
+
+    with BotSession("tok", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        node = engine._create_node(kind="spine", anchor=start, parent_id=None, edge_from_parent=None, branches=[])
+        result = engine._dig_stair_up_edge(
+            direction="east", max_steps=2, target_y=18, target_blocks=(),
+            parent_node_id=node.node_id, geofence=None, deadline=math.inf, min_hp_ref=[20.0],
+        )
+
+    assert result["stop_reason"] == "movement_not_confirmed"
+    assert result["end_anchor"] == displaced
+    assert result["waypoints"] == [start]
+    assert not world.dig_log and not world.place_log
+    assert displaced not in engine.known_corridor_positions
