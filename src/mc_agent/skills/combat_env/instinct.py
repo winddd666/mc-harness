@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from mc_agent.skills.combat_env import CombatEnv
-
 from mc_agent.skills.combat_env._base import (
     math,
     time,
@@ -67,7 +66,6 @@ from mc_agent.skills.combat_env._base import (
 )
 
 SUBCORTICAL_COMBAT_BUDGET_S = 7.5
-
 class SubcorticalInstinctController:
     """Built-in 0-LLM aggressive instinct controller prior to teammate's full `combat.py` plug-in.
 
@@ -106,7 +104,6 @@ class SubcorticalInstinctController:
             return float(ent.get("dist", 99.0))
         except (TypeError, ValueError):
             return 99.0
-
     @staticmethod
     def _combat_life_lost(
         before: dict[str, Any], after: dict[str, Any], recovery: dict[str, Any] | None = None,
@@ -1403,15 +1400,19 @@ class SubcorticalInstinctController:
                     unsettled_under_attack = st.get("on_ground") is False and (
                         exposed_melee or trigger.get("source") == "tool_interrupted_hurt"
                     )
+                    nether_life = (st["dimension"], st.get("last_death")) if _clean_block_name(st.get("dimension")) == "the_nether" else None
                     fl = env.flee(
                         mob_pos, distance=14.0, urgent=True,
                         wait_for_ground=mob_name in RANGED_MOBS or hp <= 10.0 or not has_weapon or unsettled_under_attack,
+                        **({"expected_life": nether_life} if nether_life is not None else {}),
                         **({"use_nearest_hostile": False} if not trigger_is_eligible else {}),
                         **({"other_shooters": other_shooters} if other_shooters else {}),
                         **({"primary_melee": True} if exposed_melee and other_shooters else {}),
                         **({"other_melee": other_melee} if other_melee else {}),
                     )
                     flee_ok = bool(fl.get("ok"))
+                    if nether_life is not None and fl.get("respawned"):
+                        mode = "life_unavailable"
                     sealed = flee_ok and fl.get("mode") == "sealed" and not fl.get("respawned")
                     if sealed:
                         mode = "sealed_shaft"
@@ -1887,7 +1888,6 @@ class SubcorticalInstinctController:
             "latched_guard": latched_guard,
             **({"release_unready_shield": True} if release_unready_shield else {}),
         }
-
 
 class CombatControllerSlot:
     """Pluggable L4 slot enforcing entry `/stop` cleanup and exit `/posture {}` reset."""

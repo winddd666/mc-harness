@@ -1,5 +1,7 @@
 import pytest
 
+from mc_agent.harness.events import EventSink
+from mc_agent.harness.guardian import GenerationGuard
 from mc_agent.skills.combat_env import CombatEnv
 
 
@@ -94,3 +96,62 @@ def test_guarded_retreat_can_resume_after_a_bounded_landing_recheck(monkeypatch,
     else:
         assert result["reason"] == "unsafe_landing"
         assert result.get("in_water") is (True if landing == "water" else None)
+
+
+@pytest.mark.parametrize("during_probe", ["dry", "lava", "new_life"])
+def test_bug026_default_nether_retreat_rechecks_footing_before_movement(monkeypatch, during_probe):
+    brute = {"id": 44, "name": "piglin_brute", "dist": 2.5, "pos": [247.2, 35.5, 195.5]}
+    start = [249.4, 35, 195.5]
+    state = {
+        "pos": start, "dimension": "the_nether", "last_death": None, "health": 18, "food": 20,
+        "ready": True, "alive": True, "on_ground": True, "in_lava": False, "nearest_hostile": brute,
+    }
+    moves = []
+    escapes = []
+    writes_after_death = []
+
+    class BastionBot:
+        def call(self, endpoint, body=None, **_options):
+            if endpoint == "status":
+                return dict(state)
+            if endpoint == "inventory":
+                return {"items": []}
+            if endpoint == "events":
+                return {"events": []}
+            if endpoint == "get_entities":
+                return {"entities": [brute]}
+            if state.get("last_death") and endpoint in {"control", "look", "posture", "move_to", "place", "dig", "attack"}:
+                writes_after_death.append(endpoint)
+            if endpoint == "control" and body.get("forward"):
+                moves.append(endpoint)
+                state["pos"] = [257.7, 35, 195.5]
+            elif endpoint == "move_to":
+                moves.append(endpoint)
+            return {"ok": True}
+
+    def probe(_origin, _yaw, _distance, **_options):
+        if during_probe == "lava":
+            state.update(pos=[249.5, 34.9, 195.5], in_lava=True, on_ground=False)
+        if during_probe == "new_life":
+            state.update(pos=[224.5, 64, 208.5], last_death={"t": 2})
+        return 35, False
+
+    def escape():
+        escapes.append(state["pos"])
+        state.update(pos=[249.5, 35, 195.5], in_lava=False, on_ground=True)
+        return {"ok": True, "in_lava": False}
+
+    guard = GenerationGuard(BastionBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    env = guard.combat_env
+    monkeypatch.setattr(env, "has_los", lambda *_args: {"clear": True})
+    monkeypatch.setattr(env, "arena_snapshot", lambda *_args: {"enclosure": "surface"})
+    monkeypatch.setattr(env, "probe_retreat", probe)
+    monkeypatch.setattr(env, "escape_lava", escape)
+
+    incident = guard.poll()
+
+    assert moves == (["control"] if during_probe == "dry" else [])
+    assert escapes == ([[249.5, 34.9, 195.5]] if during_probe == "lava" else [])
+    assert writes_after_death == []
+    combat = incident["actions"][0]["result"]
+    assert (combat["mode"] == "life_unavailable") is (during_probe == "new_life")
