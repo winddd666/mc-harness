@@ -1564,7 +1564,7 @@ class _RunnerMixin:
                 if not is_up:
                     waypoints = edge_res["waypoints"]
                     verified_route = _descending_waypoint_prefix(waypoints, node.anchor[1])
-                    if len(verified_route) < len(waypoints):
+                    if end_anchor != waypoints[-1] or len(verified_route) < len(waypoints):
                         next_branch.status = "pending"
                         if verified_route and verified_route[0] == node.anchor:
                             descent = node.anchor[1] - verified_route[-1][1]

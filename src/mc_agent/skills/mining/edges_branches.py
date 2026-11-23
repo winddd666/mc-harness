@@ -133,7 +133,7 @@ class _EdgesBranchesMixin:
         mined_ores: list[list[int]] = []
 
         next_stance = self.bot.status()
-        start_anchor = _floor_pos(next_stance["pos"])
+        confirmed = start_anchor = _floor_pos(next_stance["pos"])
         self._record_corridor(start_anchor)
         waypoints.append(start_anchor)
 
@@ -294,6 +294,7 @@ class _EdgesBranchesMixin:
             if move_failure is not None:
                 stop_reason = move_failure
                 break
+            confirmed = step_pt
             steps_done += 1
             if steps_done % 2 == 0 or step_pt[1] <= target_y:
                 waypoints.append(step_pt)
@@ -328,9 +329,8 @@ class _EdgesBranchesMixin:
 
         st_end = next_stance if next_stance is not None else self.bot.status()
         end_anchor = _floor_pos(st_end["pos"])
-        self._record_corridor(end_anchor)
-        if waypoints[-1] != end_anchor:
-            waypoints.append(end_anchor)
+        if waypoints[-1] != confirmed:
+            waypoints.append(confirmed)
         return {
             "steps_done": steps_done,
             "stop_reason": stop_reason,
