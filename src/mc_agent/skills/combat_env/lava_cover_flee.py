@@ -32,7 +32,6 @@ from mc_agent.skills.combat_env._base import (
     _CombatFortificationInterrupted,
 )
 
-
 class _LavaCoverFleeMixin:
     def _escape_lava(self, *, force_rim_escape: bool) -> dict[str, Any]:
         def _landing_unconfirmed(status: dict[str, Any]) -> bool:
@@ -987,7 +986,6 @@ class _LavaCoverFleeMixin:
             **({"respawned": True} if respawned else {}),
         }
 
-
     def _blocks_live_shots(
         self, pos: Sequence[float], *, trident_attacker_id: int | None = None,
         expected_shooter_id: int | None = None, deadline: float | None = None,
@@ -1020,7 +1018,6 @@ class _LavaCoverFleeMixin:
         ):
             return False
         return bool(shooters) and all(self._blocks_shot_across_hitbox(pos, shooter, **probe_kwargs) for _, shooter in shooters)
-
 
     def flee(
         self,
@@ -1296,9 +1293,16 @@ class _LavaCoverFleeMixin:
 
         def recheck_retreat_leg(start: dict[str, Any], moved: float) -> dict[str, Any] | None:
             current = self._safe_status(timeout_s=0.2)
+            point, origin = current.get("pos"), start.get("pos")
+            if (
+                wait_for_ground and current.get("on_ground") is False and origin and point
+                and math.dist(point[:3], origin[:3]) <= 0.45
+                and current.get("ready") is True and not any(current.get(k) for k in ("busy", "in_water", "submerged", "in_lava"))
+            ):
+                current = settle_airborne(current, st0, checks=2)
+                point = current.get("pos")
             if respawned_since(st0, current):
                 return {"ok": False, "mode": "respawned", "respawned": True, "moved_dist": 0.0, "pos_after": current.get("pos")}
-            point, origin = current.get("pos"), start.get("pos")
             same_ready_life = (
                 all(current.get(key) == start.get(key) for key in ("dimension", "last_death"))
                 and current.get("ready") is True and not current.get("busy") and point
