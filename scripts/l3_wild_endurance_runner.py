@@ -1097,7 +1097,8 @@ def prepare_scene_ground(
         )
         return cmds
     if stage in COMBAT_DRILL_STAGES:
-        return cmds + (combat_drill_ground_cmds(bot_name, stage, ix, iy, iz) or [])
+        drill_cmds = combat_drill_ground_cmds(bot_name, stage, ix, iy, iz) or []
+        return cmds + [f"execute in minecraft:overworld run {command}" for command in drill_cmds]
     if stage in PROBE_HEIGHTS:
         py = PROBE_HEIGHTS[stage]
         pre = "execute in minecraft:overworld run"
@@ -1446,7 +1447,9 @@ def stage_loadout_cmds(bot_name: str, stage: str, sx: float, sy: float, sz: floa
 
 
 NETHER_STAGES = frozenset(NETHER_STRUCTURES)
-LOCAL_FIXTURE_STAGES = frozenset({"brewing_alchemy", "cave_combat", "combat_tunnel", "enchant_anvil", "village_trade", *PROBE_STAGES})
+LOCAL_FIXTURE_STAGES = frozenset({
+    "brewing_alchemy", "cave_combat", "enchant_anvil", "village_trade", *COMBAT_DRILL_STAGES, *PROBE_STAGES,
+})
 
 # Surface slices where a night start is pure mob-farm noise (fleet passes --keep-time to every bot
 # except the first, so without this the village/brewing scenes would open at night).
@@ -1740,7 +1743,7 @@ def build_reset_cmds(
             ]
         )
     cmds.extend(stage_loadout_cmds(bot_name, stage, sx, sy, sz))
-    if (set_day or stage in SURFACE_DAYTIME_STAGES) and dim != "the_nether":
+    if (set_day or stage in SURFACE_DAYTIME_STAGES) and dim != "the_nether" and stage not in COMBAT_DRILL_STAGES:
         cmds.insert(0, "time set 1000")
     return cmds
 
@@ -2280,10 +2283,11 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
 
     local_fixture = scene.stage in LOCAL_FIXTURE_STAGES
     bare_start = scene.stage == "bare"
+    drill_start = scene.stage in COMBAT_DRILL_STAGES
     radius = 2.0 if local_fixture or bare_start else 64.0
     stronghold_start = scene.stage == STRONGHOLD_STAGE
     probe_start = scene.stage in PROBE_STAGES
-    sample_limit = 5 if stronghold_start or bare_start else 2
+    sample_limit = 5 if stronghold_start or bare_start or drill_start else 2
     station = {"brewing_alchemy": "brewing_stand", "enchant_anvil": "enchanting_table"}.get(scene.stage)
     station_pos = [math.floor(scene.x) + 2, round(scene.y), math.floor(scene.z)]
     if bare_start:
@@ -2317,7 +2321,7 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
                     and not (st.get("in_water") or st.get("in_lava"))
                 )
             wait_for_ground = False
-            if bare_start:
+            if bare_start or drill_start:
                 near_xz = math.hypot(dx, dz) <= radius
                 near_anchor = near_xz and abs(dy) <= 1.0
                 inside = near_anchor and st.get("ready") is True and st.get("alive") is not False and _dry_overworld_position(st) is not None
@@ -2355,7 +2359,7 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
             print(f"[Scene] expected {station} at {station_pos}, got {actual or '?'}", flush=True)
         footing = (
             f" on_ground={st.get('on_ground')} in_water={st.get('in_water')} in_lava={st.get('in_lava')}"
-            if stronghold_start or probe_start or bare_start else ""
+            if stronghold_start or probe_start or bare_start or drill_start else ""
         )
         print(
             f"[Scene] entry verify failed (attempt {i + 1}/{attempts}) bot={bot_name} "
@@ -3674,7 +3678,9 @@ def _run_live(args: argparse.Namespace) -> int:
                 bare_reserve = None
                 entry_ok = entry_used_reserve = True
                 print(f"[Scene] {bot_name} using verified bare reserve as initial anchor", flush=True)
-        if not entry_ok and args.stage in (NETHER_STAGES | {"bare", DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE, *PROBE_STAGES}):
+        if not entry_ok and args.stage in (
+            NETHER_STAGES | COMBAT_DRILL_STAGES | {"bare", DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE, *PROBE_STAGES}
+        ):
             msg = f"Scene {args.stage} landing could not be verified"
             _write_not_ready_summary(
                 out_file,

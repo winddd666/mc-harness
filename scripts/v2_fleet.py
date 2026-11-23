@@ -40,9 +40,11 @@ from datetime import datetime
 from typing import Any, TextIO
 
 if __package__:
+    from .combat_drill_scenes import COMBAT_DRILL_STAGES
     from .fleet_lifecycle import LifecycleCounter
     from .v2_triage import is_http_429_failure, normalize_tool_error_code
 else:
+    from combat_drill_scenes import COMBAT_DRILL_STAGES
     from fleet_lifecycle import LifecycleCounter
     from v2_triage import is_http_429_failure, normalize_tool_error_code
 
@@ -66,6 +68,7 @@ KNOWN_STAGES: tuple[str, ...] = (
     "brewing_alchemy",
     "nether_bastion",
     "enchant_anvil",
+    *sorted(COMBAT_DRILL_STAGES),
     "village_trade",
     "cave_combat",
     "deep_water",
