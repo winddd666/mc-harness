@@ -820,8 +820,19 @@ def triage_bot_dir(bd: pathlib.Path) -> BotRow:
             startup_error = stage_rejection[1]
             status = "not_ready"
     reason = cs.get("stop_reason")
-    stop_reasons = {"completed": ("deadline", "episode_cap"), "interrupted": ("interrupted",)}
+    stop_reasons = {
+        "completed": ("deadline", "episode_cap"),
+        "interrupted": ("interrupted",),
+        "disconnected": ("transport_exhausted", "recovery_exhausted"),
+    }
     stop_reason = reason if reason in stop_reasons.get(status, ()) else ""
+    episodes_done = len(episodes)
+    terminal_error = ""
+    if status == "disconnected" and episodes and episodes[-1].get("status") == "disconnected":
+        failure = episodes[-1]
+        terminal_error = " / ".join(str(failure[key]) for key in ("error_type", "error_stage", "error") if failure.get(key))
+        if failure.get("error_stage") == "between_episode_status" and not (failure.get("target") or failure.get("report_file")):
+            episodes_done -= 1
     score = int(score_value) if score_value is not None and status != "not_ready" else None
 
     slow_calls.sort(reverse=True)
@@ -864,7 +875,7 @@ def triage_bot_dir(bd: pathlib.Path) -> BotRow:
         stage=stage,
         status=status,
         score=score,
-        episodes_done=len(episodes),
+        episodes_done=episodes_done,
         elapsed_s=elapsed_s,
         stop_reason=stop_reason,
         deaths=lifecycle.deaths,
@@ -893,7 +904,7 @@ def triage_bot_dir(bd: pathlib.Path) -> BotRow:
         ),
         baseline_points=baseline_points,
         earned_points=score - baseline_points if score is not None else None,
-        error=str(cs.get("error") or summary.get("error") or scene_meta.get("error") or startup_error),
+        error=str(cs.get("error") or summary.get("error") or scene_meta.get("error") or startup_error or terminal_error),
         death_receipts=lifecycle.death_receipts,
         respawns=lifecycle.respawns,
         connection_changes=lifecycle.connection_changes,
@@ -943,6 +954,7 @@ def aggregate_by_squad(rows: list[BotRow]) -> list[dict[str, Any]]:
                 "completed": len(done),
                 "crashed": sum(1 for r in group if r.status == "crash"),
                 "not_ready": sum(1 for r in group if r.status == "not_ready"),
+                "disconnected": sum(1 for r in group if r.status == "disconnected"),
                 "avg_score": round(sum(scores) / len(scores), 1) if scores else None,
                 "avg_baseline": round(
                     sum(int(r.baseline_points or 0) for r in done) / len(done), 1
@@ -989,13 +1001,15 @@ def _write_markdown(
     n_crash = sum(1 for r in rows if r.status == "crash")
     n_not_ready = sum(1 for r in rows if r.status == "not_ready")
     n_network_error = sum(1 for r in rows if r.status == "network_error")
+    disconnected = [r for r in rows if r.status == "disconnected"]
     n_incomplete = sum(1 for r in rows if r.status == "incomplete")
     lines: list[str] = [
         f"# FLEET TRIAGE — `{wave}`",
         "",
         f"> 自动生成于 {time.strftime('%Y-%m-%d %H:%M:%S')} · "
         f"bot 目录 `{len(rows)}` · completed `{n_done}` · crash `{n_crash}` · "
-        f"not_ready `{n_not_ready}` · network_error `{n_network_error}` · incomplete `{n_incomplete}`",
+        f"not_ready `{n_not_ready}` · disconnected `{len(disconnected)}` · "
+        f"network_error `{n_network_error}` · incomplete `{n_incomplete}`",
         "",
     ]
     if startup_auth_overview:
@@ -1031,13 +1045,13 @@ def _write_markdown(
     agg = aggregate_by_squad(rows)
     lines.extend(
         [
-            "| 模型 | Bots | Completed | Crash | Not ready | 平均分 | 平均 Baseline | 平均 Earned | 总死亡 | 场均死亡 | 429 Failures | 429 Retries | 头号错误 |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+            "| 模型 | Bots | Completed | Crash | Not ready | Disconnected | 平均分 | 平均 Baseline | 平均 Earned | 总死亡 | 场均死亡 | 429 Failures | 429 Retries | 头号错误 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
         ]
     )
     for a in agg:
         lines.append(
-            f"| {a['label']} | {a['bots']} | {a['completed']} | {a['crashed']} | {a['not_ready']} | "
+            f"| {a['label']} | {a['bots']} | {a['completed']} | {a['crashed']} | {a['not_ready']} | {a['disconnected']} | "
             f"{_format_average(a['avg_score'])} | {_format_average(a['avg_baseline'])} | "
             f"{_format_average(a['avg_earned'])} | {a['total_deaths']} | {a['avg_deaths']} | "
             f"{a['http_429']} | {a['http_429_retries']} | `{a['top_error']}` |"
@@ -1155,6 +1169,20 @@ def _write_markdown(
                     "",
                 ]
             )
+    if disconnected:
+        ticket_no += 1
+        lines.extend([
+            f"### FLEET-{ticket_no:03d} | P1 | 会话断连结束 | 状态: OPEN",
+            "",
+            *(
+                f"- `{r.name}` 保存 {r.episodes_done} 集，终止原因 `{r.stop_reason or r.status}`，"
+                f"记录为 `{r.error or '—'}`。"
+                for r in disconnected
+            ),
+            "",
+            "复核同时段的链路与调度记录，验证连接恢复后继续运行及持续断连时保留课程检查点。",
+            "",
+        ])
     for key, cnt in ranked[:10]:
         if cnt < 2 and len(err_bots[key]) < 2:
             continue
@@ -1233,6 +1261,8 @@ def cmd_triage(wave: str, markdown: str | bool | None = None, runs_root: pathlib
             print(f"        not_ready: {(r.error or 'unknown')[:150]}")
         if r.status == "network_error":
             print(f"        network_error: {(r.error or 'unknown')[:150]}")
+        if r.status == "disconnected" and r.error:
+            print(f"        disconnected: {r.error[:150]}")
         if r.portal_crossing:
             placed = r.portal_crossing.get("placed_obsidian")
             print(f"        Nether crossing confirmed, placed_obsidian={placed}, advancement={r.portal_advancement}")
@@ -1248,7 +1278,7 @@ def cmd_triage(wave: str, markdown: str | bool | None = None, runs_root: pathlib
     for a in aggregate_by_squad(rows):
         print(
             f"  {a['label']:22s} bots={a['bots']:2d} done={a['completed']:2d} crash={a['crashed']:d} "
-            f"not_ready={a['not_ready']:2d} avg_score={_format_average(a['avg_score']):>6} "
+            f"not_ready={a['not_ready']:2d} disconnected={a['disconnected']:2d} avg_score={_format_average(a['avg_score']):>6} "
             f"avg_base={_format_average(a['avg_baseline']):>5} "
             f"avg_earned={_format_average(a['avg_earned']):>6} deaths={a['total_deaths']:3d} "
             f"avg_deaths={a['avg_deaths']:4.2f} 429_failed={a['http_429']:d} "
