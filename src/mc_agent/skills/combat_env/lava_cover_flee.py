@@ -785,6 +785,7 @@ class _LavaCoverFleeMixin:
     def _place_stationary_cover(
         self, before: dict[str, Any], threat: Sequence[float], counts: dict[str, int], *,
         melee: bool = False, creeper_id: int | None = None, deadline: float | None = None,
+        other_creepers: Sequence[Sequence[float]] = (),
     ) -> dict[str, Any]:
         """Build close cover on a supported column without leaving the current footing."""
         origin = before["pos"]
@@ -792,9 +793,11 @@ class _LavaCoverFleeMixin:
         failed = {"ok": False, "mode": "placed_cover", "placed": 0, "placement_attempts": 0}
         distance = math.hypot(threat[0] - origin[0], threat[2] - origin[2])
         blast = creeper_id is not None
+        blast_threats = (threat, *other_creepers) if blast else ()
         in_range = distance > 3.5
         if melee or blast:
-            in_range = (1.6 if blast else 1.8) <= distance <= 3.5 and abs(threat[1] - origin[1]) < 0.8
+            minimum, maximum = (1.6, 4.5) if blast else (1.8, 3.5)
+            in_range = minimum <= distance <= maximum and abs(threat[1] - origin[1]) < 0.8
         if filler is None or not in_range:
             return failed
 
@@ -805,7 +808,8 @@ class _LavaCoverFleeMixin:
         self.invalidate_block_cache()
         probe_kwargs = {"deadline": deadline} if deadline is not None else {}
         if melee or blast:
-            occupied.extend(_hitbox_columns(threat[0], threat[2]))
+            for mob in blast_threats or (threat,):
+                occupied.extend(_hitbox_columns(mob[0], mob[2]))
             try:
                 if not self.has_safe_footing(origin, require_observation=True, **probe_kwargs):
                     return failed
@@ -834,8 +838,9 @@ class _LavaCoverFleeMixin:
             to_place = [cell for cell, block in zip(cells, blocks) if block in AIR_LIKE_BLOCKS]
             if not to_place or len(to_place) > counts[filler]:
                 continue
-            if blast and not self._creeper_cover_blocks_exposure(
-                origin, threat, cells, deadline=deadline, planned_cover=to_place,
+            if blast and not all(
+                self._creeper_cover_blocks_exposure(origin, mob, cells, deadline=deadline, planned_cover=to_place)
+                for mob in blast_threats
             ):
                 continue
             break
@@ -879,8 +884,10 @@ class _LavaCoverFleeMixin:
         if confirmed:
             try:
                 confirmed = (
-                    self._creeper_cover_blocks_exposure(after["pos"], threat, cells, deadline=deadline) if blast
-                    else self._blocks_shot(after["pos"], threat)
+                    all(
+                        self._creeper_cover_blocks_exposure(after["pos"], mob, cells, deadline=deadline)
+                        for mob in blast_threats
+                    ) if blast else self._blocks_shot(after["pos"], threat)
                 )
             except _TerrainProbeExpired:
                 confirmed = False
