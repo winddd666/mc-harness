@@ -2192,6 +2192,7 @@ def _reassert_scene_geofence(
     dimension: str | None,
     pos: Any = None,
     supervisor: Any = None,
+    keep_alternate_anchor: bool = False,
 ) -> bool:
     """Keep the home fence at the scene and repair stale fences after same-episode portals."""
     from mc_agent.kb import normalize_dimension
@@ -2216,6 +2217,11 @@ def _reassert_scene_geofence(
             # within one episode, leaving the home fence thousands of blocks away (r39 GuiTest).
             x, z = float(pos[0]), float(pos[2])
             limit = scene.drift_limit
+            if keep_alternate_anchor and math.hypot(gf.center_x - scene.x, gf.center_z - scene.z) > 50.0:
+                # The dispatch check only repairs a stale home anchor. If the
+                # fence already moved with the portal, sync the references
+                # without following a real attempt to leave that fence.
+                x, z = gf.center_x, gf.center_z
         else:
             return False
         drift = math.hypot(float(gf.center_x) - x, float(gf.center_z) - z)
@@ -2246,6 +2252,34 @@ def _reassert_scene_geofence(
             flush=True,
         )
     return updated
+
+
+def _repair_portal_action_fence(toolset: Any, scene: SceneAnchor, action: str | None, supervisor: Any) -> bool:
+    """Check the current dimension before a spatial action following a portal crossing."""
+    from mc_agent.harness.guardian import ReflexPreempted
+
+    if scene.dim != "overworld" or action not in {
+        "mc_move_to", "mc_skill_build_portal", "mc_skill_mine_dfs", "mc_skill_scout_surface",
+        "mc_skill_staircase", "mc_skill_tunnel",
+    }:
+        return False
+    timeout_s, imminent = toolset._clamp_tool_budget(1.0, max_s=1.0, min_s=0.0)
+    if imminent:
+        return False
+    try:
+        status = toolset.bot.call("status", method="GET", timeout_s=timeout_s, allow_reauth=False)
+    except (Exception, ReflexPreempted):
+        return False
+    if not isinstance(status, dict) or status.get("ready") is not True or status.get("alive") is not True:
+        return False
+    pos = status.get("pos")
+    if not isinstance(pos, (list, tuple)) or len(pos) < 3 or not all(
+        isinstance(coord, (float, int)) and math.isfinite(coord) for coord in pos[:3]
+    ):
+        return False
+    return _reassert_scene_geofence(
+        toolset, scene, dimension=status.get("dimension"), pos=pos, supervisor=supervisor, keep_alternate_anchor=True,
+    )
 
 
 def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts: int = 2) -> bool:
@@ -3757,8 +3791,11 @@ def _run_live(args: argparse.Namespace) -> int:
             call_id = ev.get("call_id")
             if kind == "tool.started":
                 function = ev.get("function") or {}
-                if call_id and function.get("name") == "mc_skill_build_portal":
+                tool_name = function.get("name")
+                if call_id and tool_name == "mc_skill_build_portal":
                     portal_calls.add(call_id)
+                if portal_crossing is not None and portal_guard is None:
+                    _repair_portal_action_fence(toolset, scene, tool_name, scene_state["sup"])
             elif kind == "tool.completed" and call_id in portal_calls:
                 portal_calls.remove(call_id)
                 receipt = portal_crossing_receipt(ev.get("result"))
