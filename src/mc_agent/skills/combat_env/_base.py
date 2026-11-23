@@ -445,6 +445,8 @@ class ThreatTrigger(TypedDict, total=False):
     distance: float | None
     hurt_source: str | None
     observed_life: tuple[Any, Any]
+    furnace_life: tuple[Any, Any] | None
+    furnace_transfer: dict[str, Any]
     water_observation: dict[str, Any]
     action_released: bool
     staircase_surface_exit: bool
