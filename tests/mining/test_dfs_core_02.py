@@ -436,6 +436,12 @@ def test_depleted_target_level_does_not_walk_up_to_restart_the_descent(monkeypat
 
         monkeypatch.setattr(engine, "_walk_waypoints", walk_at_depth)
         result = engine.run(target="diamond", target_y=-54, goal_count=1, max_duration_s=10)
+        if not local_pending:
+            reset = engine.run(action="reset")
+            assert reset["stop_reason"] == "reset_needs_surface"
+            assert reset["next_action"] == "climb_out"
+            assert "直接 action='explore'" not in reset["message"]
+            assert "另一处安全站位" in reset["message"]
 
     if local_pending:
         assert result["stop_reason"] == "quota_reached"

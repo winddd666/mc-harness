@@ -661,7 +661,8 @@ class _VeinExtractMixin:
                 return "unsafe_floor_or_cave"
         except ApiError:
             return "unknown_block"
-        if self._move_exact(step_pt):
+        verify_runout = step_pt[1] < from_cell[1]
+        if self._move_exact(step_pt, verify_runout=verify_runout):
             return None
         blocked = "movement_not_confirmed"
         if time.monotonic() + 2.5 >= deadline:
@@ -700,7 +701,7 @@ class _VeinExtractMixin:
         except ApiError:
             return blocked
 
-        if time.monotonic() + 2.5 < deadline and self._move_exact(step_pt, timeout_ms=1500):
+        if time.monotonic() + 2.5 < deadline and self._move_exact(step_pt, timeout_ms=1500, verify_runout=verify_runout):
             return None
         return blocked
 

@@ -149,10 +149,11 @@ class _NavigationMixin:
                         "action": "reset",
                         "strategy": self.strategy,
                         "stop_reason": "reset_needs_surface",
+                        "next_action": "climb_out",
                         "message": (
                             f"你当前在 y={now_y}，比本局最高井口 (y={ref_y}) 低 20 格以上，不能就地重置。"
-                            "如果只是这条支巷挖干了，直接 action='explore' 会继续开支巷；"
-                            "如果要换井：" + self._surface_climb_hint()
+                            + self._surface_climb_hint()
+                            + "若要留在本层采矿，先确认能安全绕过受阻路段，移到另一处安全站位后再 explore。"
                         ),
                         "tree": self.snapshot(),
                     }
@@ -700,7 +701,42 @@ class _NavigationMixin:
         return pos, on_ground
 
 
-    def _move_exact(self, pt: tuple[int, int, int], *, timeout_ms: int = 4500) -> bool:
+    def _control_runout_is_safe(self, pos: list[float], cell: tuple[int, int, int], *, ms: int, jump: bool) -> bool:
+        x, y, z = cell
+        dx, dz = x + 0.5 - pos[0], z + 0.5 - pos[2]
+        distance = math.hypot(dx, dz)
+        if distance < 0.05 or abs(math.floor(pos[1]) - y) > 1:
+            return False
+        # A forward pulse may run past the requested cell while the bot is still moving.
+        reach = max(distance, ms / 1000 * (5.8 if jump else 4.4)) + 0.75
+        samples = math.ceil(reach * 4)
+        columns = dict.fromkeys((math.floor(pos[0] + dx * i / samples * reach / distance),
+                                 math.floor(pos[2] + dz * i / samples * reach / distance)) for i in range(samples + 1))
+        straight = len({bx for bx, _ in columns}) == 1 or len({bz for _, bz in columns}) == 1
+        cache: dict[tuple[int, int, int], str] = {}
+        reached = False
+        try:
+            for bx, bz in list(columns)[1:]:
+                if self._geofence_blocked(self._active_geofence, bx, bz, action="mine_dfs_local_walk") is not None:
+                    return False
+                feet, head = self._get_block_name((bx, y, bz), cache), self._get_block_name((bx, y + 1, bz), cache)
+                if straight and feet in ROCK_BLOCKS and head in ROCK_BLOCKS and pos[1] <= y + (0.25 if jump else 1.25):
+                    return reached  # This wall cannot be walked or jumped past.
+                if feet not in PASSABLE_BLOCKS or head not in PASSABLE_BLOCKS:
+                    return False
+                floor = (bx, y - 1, bz)
+                if not self._is_solid_floor(floor, cache):
+                    if not (reached and y == cell[1] and cache[floor] in AIR_BLOCKS
+                            and self._is_solid_floor((bx, y - 2, bz), cache)):
+                        return False
+                    y -= 1
+                reached |= (bx, bz) == (x, z)
+        except ApiError:
+            return False
+        return reached
+
+
+    def _move_exact(self, pt: tuple[int, int, int], *, timeout_ms: int = 4500, verify_runout: bool = False) -> bool:
         fx, fy, fz = pt[0] + 0.5, float(pt[1]), pt[2] + 0.5
         try:
             self.bot.call("move_to", {"x": fx, "y": fy, "z": fz, "range": 0.35, "timeout": timeout_ms, "stop_on": ["hurt", "death"]})
@@ -715,11 +751,14 @@ class _NavigationMixin:
 
         if math.dist((cur[0], cur[2]), (fx, fz)) <= 2.6:
             need_jump = fy > cur[1] + 0.25
+            ms = 540 if need_jump else 420
+            if verify_runout and not self._control_runout_is_safe(cur, pt, ms=ms, jump=need_jump):
+                return False
             try:
                 self.bot.call("look", {"x": fx, "y": fy + 0.4, "z": fz})
                 ctrl_body: dict[str, Any] = {
                     "forward": True,
-                    "ms": 540 if need_jump else 420,
+                    "ms": ms,
                     "stop_on": ["hurt", "death"],
                 }
                 if need_jump:

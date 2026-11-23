@@ -330,6 +330,11 @@ def test_deep_idle_slice_keeps_the_shaft_and_tries_its_other_branch(monkeypatch,
         assert collar.anchor not in engine.exhausted_collars
         assert "同层" in first["message"]
 
+        reset = engine.run(action="reset")
+        assert reset["stop_reason"] == "reset_needs_surface"
+        assert reset["next_action"] == "climb_out"
+        assert engine.active_node_id == tip.node_id
+
         second = engine.run(**args)
 
     assert second["stop_reason"] == "quota_reached"
@@ -433,4 +438,43 @@ def test_stair_control_aims_toward_the_landing(dz, dy, monkeypatch) -> None:
 
     assert world.pos == [0.5, float(target[1]), dz + 0.5]
     assert len(controls) == 1
+
+
+@pytest.mark.parametrize("beyond", ["dry", "cliff", "unobserved", "deep_drop"])
+def test_descending_move_never_falls_back_to_unchecked_forward_control(monkeypatch, beyond) -> None:
+    step_y = 78 if beyond == "deep_drop" else 82
+    start, step = (0, 83, 0), (0, step_y, 1)
+    world = _MockMineWorld(start_pos=(0.5, 83.0, 0.5), surface_y=100)
+    for z in range(4):
+        for y in range(83 if z == 0 else step_y, 86):
+            world.blocks[(0, y, z)] = "air"
+    if beyond == "cliff":
+        for y in range(60, 82):
+            world.blocks[(0, y, 2)] = "air"
+    controls = []
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "move_to":
+            return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        if endpoint == "get_block" and beyond == "unobserved" and json.loads(request.content)["pos"] == [0, 81, 2]:
+            return httpx.Response(200, json={"ok": False, "error": {"code": "chunk_not_loaded"}})
+        if endpoint == "control":
+            controls.append(json.loads(request.content))
+            world.pos[:] = [0.5, 82.0, 1.5] if beyond == "dry" else [0.5, 60.0, 2.5]
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="StairRunout", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        result = engine._move_excavated_step(step, from_cell=start, head_cells=[(0, step_y + 1, 1)], cache={},
+                                             deadline=math.inf, min_hp=20.0)
+
+    if beyond == "dry":
+        assert result is None and len(controls) == 1
+        assert world.pos == [0.5, 82.0, 1.5]
+    else:
+        assert not controls
+        assert result == "movement_not_confirmed"
+        assert world.pos == [0.5, 83.0, 0.5]
 
