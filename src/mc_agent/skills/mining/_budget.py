@@ -56,6 +56,9 @@ class _BudgetSession:
         self.dig_timeout_s = float(dig_timeout_s)
         self.pickup_budget_remaining = 6.0
         self.pickup_stop_deadline: float | None = None
+        self.pickaxe_handoff_deadline: float | None = None
+        self.original_offhand: str | None = None
+        self.pickaxe_handoff: dict[str, Any] | None = None
         self.confirmed_ascent_levels: set[int] = set()
         self.first_pos: list[float] | None = None
         self.last_status: dict[str, Any] = {}
@@ -79,6 +82,16 @@ class _BudgetSession:
         # A recovery reconnect owns a separate, much longer lifecycle budget. Leave that
         # to the caller, rather than letting BotSession.call start it inside mining.
         self.session._recovering_quarantine = True
+
+    def reserve_pickaxe_handoff(self, original_offhand: str | None) -> bool:
+        if self.pickaxe_handoff_deadline is None:
+            if self.deadline - time.monotonic() <= 3.0:
+                return False
+            self.pickaxe_handoff_deadline = self.deadline
+            self.original_offhand = original_offhand
+            self.deadline -= 2.0
+            self.session._mining_deadline = self.deadline
+        return True
 
     def release_timed_out_action(self) -> bool:
         try:

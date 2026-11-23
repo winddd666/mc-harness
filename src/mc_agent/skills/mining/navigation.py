@@ -5,27 +5,17 @@ from __future__ import annotations
 from mc_agent.skills.mining._budget import _MiningDeadline
 from mc_agent.skills.mining._base import (
     deque,
-    Callable,
     math,
     time,
     Any,
     httpx,
     ApiError,
-    assess_world_target,
-    normalize_dimension,
     BLOCK_MIN_PICKAXE_TIER,
-    EXPECTED_BLOCK_DROPS,
     PICKAXE_TIERS,
-    SHAFT_SEAL_BLOCKS,
-    _best_pickaxe_in_inv,
     _compute_empty_slots,
     _expected_drops_for_blocks,
     _inventory_counts,
-    _inventory_counts_from_raw,
     _inventory_snapshot_and_counts,
-    _normalize_drop_name,
-    _positive_inv_delta,
-    _total_planks,
     DIRECTIONS,
     OPPOSITE_DIR,
     LEFT_RIGHT_DIRS,
@@ -321,12 +311,16 @@ class _NavigationMixin:
         return out
 
 
-    def _find_offhand_swap_item(self, inv: dict[str, Any], *, max_exclude_tier: int = 3) -> str | None:
+    def _find_offhand_swap_item(self, inv: dict[str, Any], *, max_exclude_tier: int = 3, original: str | None = None) -> str | None:
         names = [
             str(row["name"]).removeprefix("minecraft:")
             for row in (inv.get("items") or [])
             if isinstance(row, dict) and row.get("slot") != 45 and row.get("name") and int(row.get("count") or 1) > 0
         ]
+        if original in names:
+            return original
+        if "shield" in names:
+            return "shield"
         seal = _pick_seal_material(dict.fromkeys(names, 1))
         non_pick = next((name for name in names if name not in PICKAXE_TIERS), None)
         return seal or non_pick or next((name for name in names if PICKAXE_TIERS.get(name, 99) < max_exclude_tier), None)
@@ -338,6 +332,7 @@ class _NavigationMixin:
         *,
         for_ore: bool = False,
         inv_snapshot: dict[str, Any] | None = None,
+        park_pickaxe: bool = True,
     ) -> tuple[dict[str, Any] | None, str | None, int, int]:
         """Equip the required pickaxe while preserving an equipped shield."""
         inv = inv_snapshot if isinstance(inv_snapshot, dict) else self.bot.inventory()
@@ -349,11 +344,14 @@ class _NavigationMixin:
             isinstance(row, dict) and row.get("slot") == 45 and row.get("name") in shield_names
             for row in (inv.get("items") or [])
         )
-        if required_tier <= 2 and not has_shield:
+        if required_tier <= 2 and not has_shield and park_pickaxe:
             low_main = [p for p in picks if not p.get("in_offhand") and int(p["tier"]) <= 2]
             high_main = [p for p in picks if not p.get("in_offhand") and int(p["tier"]) >= 3]
             high_off = [p for p in picks if p.get("in_offhand") and int(p["tier"]) >= 3]
-            if low_main and high_main and not high_off:
+            scoped = self._budget_session
+            original = self._offhand_item_name(inv) if not high_off else None
+            handoff_reserved = low_main and (high_main or high_off) and (scoped is None or scoped.reserve_pickaxe_handoff(original))
+            if handoff_reserved and high_main and not high_off:
                 high_keep = max(high_main, key=lambda p: (int(p["tier"]), int(p["remaining"])))
                 try:
                     self.bot.call("equip", {"item": high_keep["name"], "slot": "off-hand"})

@@ -11,8 +11,6 @@ from mc_agent.skills.mining._budget import (
 )
 from mc_agent.skills.mining._base import (
     copy,
-    dataclasses,
-    json,
     math,
     os,
     pathlib,
@@ -141,9 +139,8 @@ class _RunnerMixin:
         self.skills = copy.copy(original_skills)
         self.skills.bot = self.bot
         try:
-            result = self._run(target=target, goal_count=goal_count, target_y=target_y,
-                               action=action, geofence=geofence,
-                               strategy=strategy, deadline=scoped.deadline)
+            result = self._run_with_pickaxe_handoff(scoped, target=target, goal_count=goal_count, target_y=target_y,
+                                                    action=action, geofence=geofence, strategy=strategy, deadline=scoped.deadline)
             if is_climb:
                 result["budget_effective_s"] = budget
                 if result.get("stop_reason") in {"surface_reached", "climb_target_reached"} or (result.get("climb") or {}).get("interrupted_by"):
@@ -223,6 +220,8 @@ class _RunnerMixin:
                 result["budget_effective_s"] = budget
             if scoped.timeout_path is not None:
                 result["timeout_path"] = scoped.timeout_path
+            if scoped.pickaxe_handoff is not None:
+                result["pickaxe_handoff"] = scoped.pickaxe_handoff
             if scoped.timeout_dig_pos is not None:
                 result["dig_target"] = list(scoped.timeout_dig_pos)
             if act == "explore":
@@ -1848,7 +1847,7 @@ class _RunnerMixin:
             returned_collar_on_low = self._maybe_return_collar_for_resupply(counts_after, min_hp_ref=min_hp_ref)
 
         self._archive_current_shaft_to_ledger(mark_exhausted=(stop_reason == "shaft_exhausted"))
-        self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_after)
+        self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_after, park_pickaxe=False)
         st_end = self.bot.status()
 
         ok = stop_reason in {"quota_reached", "time_slice_progress"}

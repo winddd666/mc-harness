@@ -326,6 +326,60 @@ class MiningDFSEngine(
             return route
         return [*connection[:-1], *route]
 
+    @staticmethod
+    def _offhand_item_name(inventory: dict[str, Any]) -> str | None:
+        item = inventory.get("offhand") or next((
+            row for row in inventory.get("items") or [] if isinstance(row, dict) and row.get("slot") == 45
+        ), {})
+        return str(item.get("name") or "").removeprefix("minecraft:") or None
+
+    def _run_with_pickaxe_handoff(self, scoped: _BudgetSession, **kwargs: Any) -> dict[str, Any]:
+        try:
+            result = self._run(**kwargs)
+        except _MiningDeadline:
+            self._finish_pickaxe_handoff(scoped)
+            raise
+        if result.get("stop_reason") not in {"hurt", "not_ready", "not_grounded", "unsafe_stance", "interrupted"}:
+            self._finish_pickaxe_handoff(scoped)
+        if scoped.pickaxe_handoff is not None:
+            result["pickaxe_handoff"] = scoped.pickaxe_handoff
+        return result
+
+    def _finish_pickaxe_handoff(self, scoped: _BudgetSession) -> None:
+        deadline = scoped.pickaxe_handoff_deadline
+        if deadline is None or scoped.timeout_path is not None or deadline - time.monotonic() <= 0.25:
+            return
+        work_deadline = scoped.deadline
+        scoped.deadline = deadline
+        try:
+            inventory = self.bot.inventory()
+            picks, _, _ = _pickaxe_inventory_summary(inventory)
+            parked = next((pick for pick in picks if pick["in_offhand"] and pick["tier"] >= 3), None)
+            if parked is None:
+                return
+            item = parked["name"]
+            scoped.pickaxe_handoff = {"item": item, "restored": False}
+            replacement = self._find_offhand_swap_item(inventory, max_exclude_tier=parked["tier"], original=scoped.original_offhand)
+            status = self.bot.status()
+            if (
+                replacement is None or status.get("alive") is not True or status.get("ready") is not True
+                or self._recorded_walk_interruption(status) or status.get("busy")
+                or status.get("on_ground") is not True or status.get("submerged")
+            ):
+                return
+            self.bot.call("equip", {"item": replacement, "slot": "off-hand"})
+            after = self.bot.inventory()
+            self.bot.status()  # The budget session rejects a change of life before accepting either slot.
+            picks, _, _ = _pickaxe_inventory_summary(after)
+            scoped.pickaxe_handoff["restored"] = self._offhand_item_name(after) == replacement and any(
+                not pick["in_offhand"] and pick["name"] == item and pick["remaining"] == parked["remaining"]
+                for pick in picks
+            )
+        except (ApiError, _MiningDeadline, httpx.HTTPError):
+            return
+        finally:
+            scoped.deadline = work_deadline
+
     def _climb_arrival(self, climb: dict[str, Any]) -> dict[str, Any]:
         collar_y = climb["recorded_collar_y"]
         at_collar_height = collar_y is not None and climb["end_y"] >= collar_y
