@@ -20,16 +20,8 @@ from mc_agent.harness.guardian._base import (
     CombatEnv,
     ThreatTrigger,
     _TerrainProbeExpired,
-    aim_yaw_pitch,
-    footing_blocks,
     shot_release_confirmed,
-    melee_clear_for_projectile_cover,
-    ranged_retreat_positions,
-    retreat_made_progress,
-    yaw_to_unit_xz,
-    MacroSkills,
     _inventory_counts_from_raw,
-    best_melee_weapon_in_inv,
     ray_wall_blocker,
     SAFE_FOOD_PRIORITY,
     auto_equip_survival_gear,
@@ -91,14 +83,6 @@ class _PreemptionMixin:
             life_unavailable = st_pre.get("ready") is False or st_pre.get("alive") is False or (
                 observed_life is not None and observed_life != (st_pre.get("dimension"), st_pre.get("last_death"))
             )
-            furnace_transfer = trigger.get("furnace_transfer")
-            recorder = getattr(self.skills, "record_preempted_smelt_transfer", None) if furnace_transfer else None
-            if (
-                furnace_transfer and furnace_transfer["done"] and callable(recorder) and not life_unavailable
-                and st_pre.get("ready") is True and st_pre.get("alive") is True and st_pre.get("dimension")
-                and (st_pre["dimension"], st_pre.get("last_death")) == trigger.get("furnace_life")
-            ):
-                recorder(furnace_transfer["furnace_pos"], st_pre["dimension"], furnace_transfer["done"])
             tool_water_threat = trigger.get("source") == "tool_water_threat"
             shore_jump_settled = False
             fall_start_pos = None
@@ -622,8 +606,9 @@ class _PreemptionMixin:
             if not life_unavailable:
                 self._mark_pre_hurt_cooldown(trigger, self.last_reaction)
             self.previous_health = float(st_after.get("health")) if isinstance(st_after.get("health"), (int, float)) else None
+            post_events = []
             try:
-                self._drain_events_pages()
+                post_events = self._drain_events_pages()
             except (KeyboardInterrupt, RunTimedOut, RequestCancelled):
                 raise
             except Exception:
@@ -661,6 +646,23 @@ class _PreemptionMixin:
                 if interrupted_name == "mc_skill_combat" and trigger.get("hurt_source") else {}
             )
             work_observation: dict[str, Any] = {"shore_landing_confirmed_after_jump": True} if shore_jump_settled else {}
+            if furnace_transfer := trigger.get("furnace_transfer"):
+                furnace_pos = furnace_transfer["furnace_pos"]
+                work_observation["furnace_transfer"] = {
+                    "furnace_pos": furnace_pos, "requires_window_read": True, "confirmation": "unconfirmed",
+                    **({"done": []} if not furnace_transfer["done"] else {}),
+                }
+                furnace_life = trigger.get("furnace_life")
+                if (
+                    furnace_transfer["done"] and not life_unavailable and furnace_life is not None
+                    and furnace_life == (st_pre.get("dimension"), st_pre.get("last_death"))
+                    and not any(e.get("type") in {"death", "spawn", "death_loop", "disconnected"} for e in post_events)
+                ):
+                    live = self.combat_env._safe_status(timeout_s=0.35)
+                    if live.get("alive") is True and self._same_life(st_pre, live):
+                        if callable(recorder := getattr(self.skills, "record_preempted_smelt_transfer", None)):
+                            recorder(furnace_pos, live["dimension"], furnace_transfer["done"])
+                        work_observation["furnace_transfer"] = furnace_transfer
             if (
                 interrupted_name in MINING_WATER_WATCH_TOOLS and tool_water_threat and outcome.get("mode") == "water_surface"
                 and trigger.get("action_released") is True
@@ -1209,8 +1211,6 @@ class _PreemptionMixin:
             receipt = self.handle_preemption(preempt.trigger, interrupted_name=tool_name, last_work_action=last_work_action)
             if dig_progress:
                 receipt.update(partial_progress=True, **dig_progress)
-            if furnace_transfer := preempt.trigger.get("furnace_transfer"):
-                receipt["furnace_transfer"] = furnace_transfer
             return json.dumps(receipt, ensure_ascii=False)
 
 
