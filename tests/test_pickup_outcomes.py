@@ -41,7 +41,8 @@ def test_successful_approach_without_gain_is_failure(monkeypatch, closer_fails):
     assert out["attempted_pickups"] == 1
     assert len(moves) == 2
     assert out["pos_after"] == [-162.6, 76, -372.5]
-    assert out["moved_to"][0]["pos"] != out["moved_to"][0]["item_pos"]
+    assert out["moved_to"] == []
+    assert out["attempts"][0]["pos"] != out["attempts"][0]["item_pos"]
     if closer_fails:
         assert out["attempts"][0]["closer_error"]["code"] == "no_path"
 
