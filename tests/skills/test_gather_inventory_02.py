@@ -310,9 +310,15 @@ def test_full_station_inventory_uses_excess_blocks_without_spending_reserved_inp
             ]
             result = {"items": filler + rows, "empty_slots": empty_slots(), "armor": armor}
         elif route == "status":
-            result = {"pos": [0.5, 44.0, 0.5], "dimension": "overworld", "health": 20, "food": 20}
+            result = {
+                "pos": [0.5, 44.0, 0.5], "dimension": "overworld", "health": 20,
+                "food": 20, "on_ground": True,
+            }
         elif route == "find_blocks":
-            result = {"blocks": [{"pos": [1, 44, 0], "dist": 1}] if placed or body["types"] != ["furnace"] else []}
+            if body["types"] == ["crafting_table"]:
+                result = {"blocks": [{"pos": [0, 44, 1], "dist": 1}]}
+            else:
+                result = {"blocks": [{"pos": [1, 44, 0], "dist": 1}] if placed else []}
         elif route == "drop":
             drops.append(body)
             bag[body["item"]] -= body["count"]
@@ -339,8 +345,15 @@ def test_full_station_inventory_uses_excess_blocks_without_spending_reserved_inp
             placed = True
             result = {"pos": [1, 44, 0]}
         elif route == "get_block":
-            assert task == "sand_new_furnace" and placed
-            result = {"name": "furnace", "properties": {"lit": True}}
+            assert task == "sand_new_furnace"
+            x, y, z = body["pos"]
+            if placed and [x, y, z] == [1, 44, 0]:
+                result = {"name": "furnace", "properties": {"lit": True}}
+            elif [x, y, z] == [0, 44, 1]:
+                result = {"name": "crafting_table"}
+            else:
+                recess = y in (44, 45) and (x, z) in {(0, 0), (1, 0)}
+                result = {"name": "air" if recess else "stone"}
         elif route == "act":
             ops = body["ops"]
             writes.extend(ops)

@@ -431,7 +431,10 @@ def test_skill_smelt_only_reclaims_its_empty_unlit_underground_furnace(site) -> 
                 {"name": "furnace", "count": int(not present)}, {"name": "stone_pickaxe", "count": 1},
             ]}
         elif route == "status":
-            result = {"pos": [0.5, 27.0, 0.5], "health": 20, "food": 20, "dimension": "overworld"}
+            result = {
+                "pos": [0.5, 27.0, 0.5], "health": 20, "food": 20,
+                "dimension": "overworld", "on_ground": True,
+            }
         elif route == "find_blocks":
             result = {"blocks": [{"pos": furnace, "dist": 1}]} if present else {"blocks": []}
         elif route == "place":
@@ -455,7 +458,12 @@ def test_skill_smelt_only_reclaims_its_empty_unlit_underground_furnace(site) -> 
                              "output": [{"name": "iron_ingot", "count": output}] if output else []},
             }
         elif route == "get_block":
-            result = {"name": "furnace" if present else "air", "properties": {"lit": site == "new_lit"}}
+            x, y, z = body["pos"]
+            if body["pos"] == furnace and present:
+                result = {"name": "furnace", "properties": {"lit": site == "new_lit"}}
+            else:
+                recess = y in (27, 28) and (x, z) in {(0, 0), (1, 0)}
+                result = {"name": "air" if recess else "stone"}
         elif route == "dig":
             assert present and not burning and not fuel_left and not output
             assert body["pos"] == furnace and body["collect"] is True

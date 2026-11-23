@@ -11,6 +11,7 @@ import httpx
 from ..combat_env import CombatEnv, HAZARD_BLOCK_TYPES, _hitbox_columns, _is_solid_ground
 from ._base import (
     ApiError,
+    PASSABLE_WALK_BLOCKS,
     PICKAXE_TIERS,
     STAIR_FILLER_BLOCKS,
     _cached_block_name,
@@ -22,6 +23,8 @@ from ._base import (
 
 
 _AIR = {"air", "cave_air", "void_air"}
+_CARDINAL = ((1, 0), (0, 1), (-1, 0), (0, -1))
+_DRY_WALK = PASSABLE_WALK_BLOCKS - {"water", "flowing_water", "lava", "flowing_lava"}
 _POCKET_TERRAIN = {
     *STAIR_FILLER_BLOCKS, "grass_block", "coarse_dirt", "podzol", "sandstone", "red_sandstone", "calcite",
 }
@@ -127,7 +130,45 @@ class _WorkbenchMixin:
                 owner._local_workbench_placements = pending
         return pending
 
-    def _local_workbench_site(self, status: dict[str, Any]) -> tuple[list[int], str] | None:
+    def _furnace_blocks_passage(self, cell: tuple[int, int, int], cache: dict[tuple[int, int, int], str]) -> bool:
+        # Match the candidate's layout. The bot can be standing at a bend or a dead end.
+        x, y, z = cell
+        if self._mining_dfs is not None and cell in self._mining_dfs.ledger.known_corridor_positions:
+            return True
+
+        def walkable(dx: int, dz: int, *, confirmed: bool) -> bool:
+            allowed = _DRY_WALK if confirmed else _DRY_WALK | {"unknown"}
+            if any(_cached_block_name(self.bot, x + dx, y + h, z + dz, cache) not in allowed for h in (0, 1)):
+                return False
+            floor = _cached_block_name(self.bot, x + dx, y - 1, z + dz, cache)
+            if floor == "unknown":
+                return not confirmed
+            return floor not in HAZARD_BLOCK_TYPES and _is_solid_ground(floor)
+
+        if not walkable(0, 0, confirmed=False):
+            return False
+        exits = {offset for offset in _CARDINAL if walkable(*offset, confirmed=False)}
+        if len(exits) < 2:
+            return False
+        detours = {offset: set() for offset in exits}
+        for left, right in zip(_CARDINAL, (*_CARDINAL[1:], _CARDINAL[0])):
+            if left not in exits or right not in exits:
+                continue
+            corner = left[0] + right[0], left[1] + right[1]
+            if all(walkable(*offset, confirmed=True) for offset in (left, corner, right)):
+                detours[left].add(right)
+                detours[right].add(left)
+        pending = [next(iter(exits))]
+        seen = set(pending)
+        while pending:
+            for offset in detours[pending.pop()] - seen:
+                seen.add(offset)
+                pending.append(offset)
+        return seen != exits
+
+    def _local_workbench_site(
+        self, status: dict[str, Any], *, furnace: bool = False,
+    ) -> tuple[list[int], str] | None:
         stance = self._workbench_stance(status)
         if stance is None:
             return None
@@ -140,6 +181,7 @@ class _WorkbenchMixin:
         occupied = _hitbox_columns(origin[0], origin[2])
         jobs = self.world_memory.get_conversion_jobs(dim=dim) if self.world_memory is not None else []
         protected = {tuple(job["pos"]) for job in jobs if job["remaining"] > 0} | self.protected_positions
+        cache: dict[tuple[int, int, int], str] = {}
         terrain = CombatEnv(self.bot)
         carve = None
         for target in targets:
@@ -148,11 +190,13 @@ class _WorkbenchMixin:
                 continue
             if self.geofence and self.geofence.check_point(tx + 0.5, tz + 0.5, action="mc_place"):
                 continue
-            floor = _cached_block_name(self.bot, tx, ty - 1, tz)
+            floor = _cached_block_name(self.bot, tx, ty - 1, tz, cache)
             if floor == "unknown" or floor in HAZARD_BLOCK_TYPES or not _is_solid_ground(floor):
                 continue
-            block = _cached_block_name(self.bot, *target)
+            block = _cached_block_name(self.bot, *target, cache)
             if block not in _AIR and (narrow or block not in _POCKET_TERRAIN or floor not in _POCKET_TERRAIN):
+                continue
+            if furnace and self._furnace_blocks_passage((tx, ty, tz), cache):
                 continue
             if not terrain.has_los(origin, (tx + 0.5, ty, tz + 0.5), dst_height=0.85)["clear"]:
                 continue
@@ -161,6 +205,47 @@ class _WorkbenchMixin:
             if carve is None:
                 carve = target, block
         return carve
+
+    def _place_safe_underground_furnace(self, status: dict[str, Any]) -> list[int] | None:
+        site = self._local_workbench_site(status, furnace=True)
+        if site is None:
+            return None
+        pos, before = site
+        stance = self._workbench_stance(status)
+        if self._workbench_stance(self.bot.status()) != stance:
+            return None
+        observed = _cached_block_name(self.bot, *pos)
+        if observed not in _AIR | {before}:
+            return None
+        if observed not in _AIR:
+            self._equip_if_present(tuple(PICKAXE_TIERS))
+            dug = self.bot.call("dig", {"pos": pos, "collect": True, "stop_on": ["hurt", "death"]})
+            if dug.get("interrupted_by") or self._workbench_stance(self.bot.status()) != stance:
+                return None
+        if _cached_block_name(self.bot, *pos) not in _AIR:
+            return None
+        placed = self.bot.call("place", {"item": "furnace", "pos": pos})
+        if placed.get("pos") not in (None, pos) or _cached_block_name(self.bot, *pos) != "furnace":
+            raise ApiError("furnace_placement_unconfirmed", "请核对熔炉方块和背包后再试。")
+        self._temporary_furnaces.add((normalize_dimension(status.get("dimension")), tuple(pos)))
+        return pos
+
+    def _place_surface_furnace(self, status: dict[str, Any], dim: str | None) -> list[int] | None:
+        try:
+            return self.bot.call("place", {"item": "furnace"}).get("pos")
+        except ApiError:
+            origin = status.get("pos") or self.bot.status().get("pos") or [0, 64, 0]
+            x, y, z = map(math.floor, origin[:3])
+            for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (1, 1, 0)):
+                pos = [x + dx, y + dy, z + dz]
+                try:
+                    return self.bot.call("place", {"item": "furnace", "pos": pos}).get("pos") or pos
+                except ApiError:
+                    continue
+            pocket = self._carve_and_place_table(x, y, z, item="furnace", dimension=dim)
+            if pocket:
+                return pocket.get("pos") or pocket.get("carved_pocket")
+            raise
 
     def _place_local_workbench(
         self, stance: tuple[Any, ...], site: tuple[list[int], str], temporary_tables: list[list[int]],
