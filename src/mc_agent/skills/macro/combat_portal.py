@@ -127,7 +127,7 @@ class _CombatPortalMixin:
         if max_duration_s is None:
             return self._flee_hostiles(distance=distance, urgent=urgent, geofence=geofence, threat_pos=threat_pos)
 
-        from ..mining_dfs import _BudgetSession, _MiningDeadline, _MiningLifeChanged
+        from ..mining._budget import _BudgetSession, _MiningDeadline, _MiningLifeChanged, _MiningMovementInterrupted
 
         budget = max(0.0, min(35.0, max_duration_s))
         finish_at = time.monotonic() + budget
@@ -143,6 +143,7 @@ class _CombatPortalMixin:
             scoped_engine.bot = scoped.bot
             scoped_engine.skills = scoped
             scoped_engine._deadline = session.deadline
+            scoped_engine._budget_session = session
             scoped._mining_dfs = scoped_engine
 
         def failed(code: str, message: str) -> dict[str, Any]:
@@ -163,6 +164,12 @@ class _CombatPortalMixin:
             return scoped._flee_hostiles(distance=distance, urgent=urgent, geofence=geofence, threat_pos=threat_pos)
         except _MiningLifeChanged:
             return failed("life_changed", "撤退期间生命状态或维度已变化。请先确认当前位置和背包，再规划脱险。")
+        except _MiningMovementInterrupted as exc:
+            result = failed(exc.stop_reason, "撤退动作已中断。请先核对当前脚位和生命状态，再选择下一步。")
+            if exc.position is None and result["pos_after"] is not None:
+                result["last_confirmed_pos"] = result["pos_after"]
+            result["pos_after"] = exc.position
+            return result
         except _MiningDeadline:
             if session.timeout_path and session.timeout_path not in session._RETRYABLE_PROBES:
                 stop_pending()
@@ -271,7 +278,7 @@ class _CombatPortalMixin:
                 min_hp_ref=[float(st0.get("health") or 20.0)],
                 threat_pos=tuple(resolved_threat_pos) if resolved_threat_pos else None,
             )
-            if retreat.get("ok"):
+            if retreat.get("ok") or retreat.get("requires_replan"):
                 return retreat
         else:
             nh = st0.get("nearest_hostile")
