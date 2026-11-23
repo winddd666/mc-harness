@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from mc_agent.skills.mining._budget import _MiningDeadline
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
@@ -73,10 +74,6 @@ from mc_agent.skills.mining._base import (
     FLUID_ABORT_REASONS,
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
-    _MiningDeadline,
-    _CollarResupplyDeadline,
-    _MiningLifeChanged,
-    _BudgetSession,
     normalize_dfs_strategy,
     BranchSpec,
     ShaftEdge,
@@ -335,7 +332,7 @@ class _VeinExtractMixin:
                 seal_total += len(self._seal_breach(adj_fl_s, cache))
             if not fl_ok and not self._place_bridge_block(floor_cell, cache):
                 break
-            if not self._move_exact((nx, ny, nz), timeout_ms=2800):
+            if not self._move_exact((nx, ny, nz), timeout_ms=2800, verify_runout=True):
                 break
             cur = (nx, ny, nz)
             pocket_wps.append(cur)
@@ -661,7 +658,7 @@ class _VeinExtractMixin:
                 return "unsafe_floor_or_cave"
         except ApiError:
             return "unknown_block"
-        verify_runout = step_pt[1] < from_cell[1]
+        verify_runout = step_pt[1] <= from_cell[1]
         if self._move_exact(step_pt, verify_runout=verify_runout):
             return None
         blocked = "movement_not_confirmed"
@@ -680,8 +677,8 @@ class _VeinExtractMixin:
             ):
                 return blocked
             if _floor_pos(stance["pos"]) != from_cell:
-                if step_pt[1] == from_cell[1] - 1 and stance.get("on_ground") is True:
-                    return self._rejoin_excavated_descent(step_pt, from_cell, stance, deadline=deadline, min_hp=min_hp)
+                if step_pt[1] in (from_cell[1], from_cell[1] - 1) and stance.get("on_ground") is True:
+                    return self._rejoin_overshot_step(step_pt, from_cell, stance, deadline=deadline, min_hp=min_hp)
                 return blocked
 
             clearance = tuple(dict.fromkeys((*head_cells, step_pt)))
@@ -706,7 +703,7 @@ class _VeinExtractMixin:
         return blocked
 
 
-    def _rejoin_excavated_descent(
+    def _rejoin_overshot_step(
         self,
         step: tuple[int, int, int],
         start: tuple[int, int, int],
@@ -715,13 +712,13 @@ class _VeinExtractMixin:
         deadline: float,
         min_hp: float,
     ) -> str | None:
-        """Return to the excavated step after overshooting onto a short dry stair."""
+        """Return to an excavated step along a short route with verified footing."""
         blocked = "movement_not_confirmed"
         current = _floor_pos(stance["pos"])
         dx, dz = step[0] - start[0], step[2] - start[2]
         overshoot = (current[0] - step[0], current[2] - step[2])
         rise = step[1] - current[1]
-        if overshoot not in {(dx, dz), (2 * dx, 2 * dz)} or rise not in {0, 1}:
+        if overshoot not in {(dx, dz), (2 * dx, 2 * dz)} or not 0 <= rise <= start[1] - step[1]:
             return blocked
         cache: dict[tuple[int, int, int], str] = {}
         if rise == 1 and overshoot != (dx, dz):
@@ -951,33 +948,32 @@ class _VeinExtractMixin:
         return True
 
 
-    def _switch_to_dry_collar_after_preemption(
-        self,
-        stance: dict[str, Any],
-        cur_pos: tuple[int, int, int],
-        *,
-        geofence: Any,
-    ) -> bool:
+    def _active_water_shaft(self, stance: dict[str, Any]) -> _WaterInterruptedShaft | None:
         wet_shaft = self._water_interrupted_shaft
         if wet_shaft is None:
-            return True
+            return None
         if (
             wet_shaft.until <= time.monotonic()
-            or wet_shaft.observed_life != (stance.get("dimension"), stance.get("last_death"))
+            or ("dimension" in stance and wet_shaft.observed_life != (stance.get("dimension"), stance.get("last_death")))
         ):
             self._water_interrupted_shaft = None
-            return True
+            return None
         collar = self.nodes.get(self.collar_node_id)
-        if collar is None or collar.anchor != wet_shaft.collar:
-            return True
+        return wet_shaft if collar is not None and collar.anchor == wet_shaft.collar else None
+
+    def _dry_shaft_reentry(
+        self, wet_shaft: _WaterInterruptedShaft, stance: dict[str, Any], cur_pos: tuple[int, int, int] | None, *, geofence: Any,
+    ) -> tuple[list[str], bool] | None:
+        if (
+            cur_pos is None or stance.get("on_ground") is not True or stance.get("in_water") or stance.get("in_lava")
+            or stance.get("alive") is False or stance.get("ready") is False
+        ):
+            return None
         x, y, z = cur_pos
         wet_x, wet_y, wet_z = wet_shaft.water_cell
-        surface_y = self.collar_ceiling_y if self.collar_ceiling_y is not None else collar.anchor[1]
-        if (
-            stance.get("on_ground") is not True or stance.get("in_water") or stance.get("in_lava")
-            or self._geofence_blocked(geofence, x, z, action="mine_dfs_collar") is not None
-        ):
-            return False
+        surface_y = self.collar_ceiling_y if self.collar_ceiling_y is not None else wet_shaft.collar[1]
+        if self._geofence_blocked(geofence, x, z, action="mine_dfs_collar") is not None:
+            return None
         offset_x, offset_z = x - wet_x, z - wet_z
         horizontal_distance = math.hypot(offset_x, offset_z)
         local_at_depth = y <= surface_y - 20
@@ -988,10 +984,10 @@ class _VeinExtractMixin:
                 horizontal_distance < 6.0 or abs(y - wet_y) > 2
                 or abs(y - self.target_y) > DEPTH_RESET_THRESHOLD
             ):
-                return False
+                return None
             probe_directions = tuple(d for d, (dx, dz) in DIRECTIONS.items() if dx * offset_x + dz * offset_z >= 0)
         elif horizontal_distance < NODE_REJOIN_DISTANCE:
-            return False
+            return None
 
         cache: dict[tuple[int, int, int], str] = {}
         try:
@@ -999,20 +995,58 @@ class _VeinExtractMixin:
                 not self._is_solid_floor((x, y - 1, z), cache)
                 or any(self._get_block_name((x, y + dy, z), cache) not in PASSABLE_BLOCKS for dy in (0, 1))
             ):
-                return False
+                return None
             directions = self._probe_collar_dirs(
                 cur_pos, geofence=geofence, cache=cache, directions=probe_directions, dry_only=True,
             )
         except ApiError:
+            return None
+        return (directions, local_at_depth) if directions else None
+
+    def _switch_to_dry_collar_after_preemption(
+        self, stance: dict[str, Any], cur_pos: tuple[int, int, int], *, geofence: Any,
+    ) -> bool:
+        wet_shaft = self._active_water_shaft(stance)
+        if wet_shaft is None:
+            return True
+        reentry = self._dry_shaft_reentry(wet_shaft, stance, cur_pos, geofence=geofence)
+        if reentry is None:
             return False
-        if not directions:
-            return False
+        directions, local_at_depth = reentry
 
         self._archive_current_shaft_to_ledger(mark_exhausted=False)
         self._clear_active_tree_only()
         new_collar = self._init_collar(cur_pos, target_y=self.target_y, geofence=geofence, viable_dirs=directions)
         if local_at_depth:
             new_collar.branches = [branch for branch in new_collar.branches if branch.direction in directions]
+        return True
+
+
+    def _backtrack_exceeds_explore_limit(self, edge: ShaftEdge, parent: ShaftNode | None, floor_y: int) -> bool:
+        scoped = self._budget_session
+        collar = self.nodes.get(self.collar_node_id)
+        planned_ascent = 0
+        if scoped is not None:
+            visited = (pos[1] for pos in scoped.positions if pos in self.known_corridor_positions)
+            floor_y = min(floor_y, min(visited, default=floor_y))
+            if self._explore_backtrack_stop is not None:
+                saved_collar, saved_target, saved_pos, saved_floor = self._explore_backtrack_stop
+                if (collar is saved_collar and self.target_y == saved_target and scoped.first_pos
+                        and math.dist(scoped.first_pos, saved_pos) < 1.0):
+                    # A retry from the same landing must not grant another block of ascent budget.
+                    floor_y = min(floor_y, saved_floor)
+                else:
+                    self._explore_backtrack_stop = None
+            planned_ascent = sum(y > max(floor_y, self.target_y) for y in scoped.confirmed_ascent_levels)
+
+        ceiling = max(floor_y, self.target_y) + planned_ascent + DEPTH_RESET_THRESHOLD
+        if (parent is None or parent.anchor[1] <= ceiling) and all(wp[1] <= ceiling for wp in edge.waypoints):
+            return False
+        if scoped is not None and collar is not None:
+            status = scoped.last_status
+            pos = status.get("raw_pos", status.get("pos"))
+            if pos and status.get("on_ground") is True:
+                self._explore_backtrack_stop = (collar, self.target_y, list(pos), floor_y)
         return True
 
 

@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from mc_agent.skills.mining._budget import (
+    _MiningDeadline,
+    _CollarResupplyDeadline,
+    _MiningLifeChanged,
+    _BudgetSession,
+)
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
@@ -73,10 +79,6 @@ from mc_agent.skills.mining._base import (
     FLUID_ABORT_REASONS,
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
-    _MiningDeadline,
-    _CollarResupplyDeadline,
-    _MiningLifeChanged,
-    _BudgetSession,
     normalize_dfs_strategy,
     BranchSpec,
     ShaftEdge,
@@ -177,6 +179,7 @@ class MiningDFSEngine(
         self._active_geofence: Any = None
         self._deadline: float | None = None
         self._budget_session: _BudgetSession | None = None
+        self._explore_backtrack_stop: tuple[ShaftNode, int, list[float], int] | None = None
         self._water_interrupted_shaft: _WaterInterruptedShaft | None = None
         # Remember failed escape primitives at each cell across time slices. Otherwise
         # a slow blocked north stair consumes every call and south is never attempted.
@@ -207,6 +210,7 @@ class MiningDFSEngine(
         self.next_node_id = 1
         self.collar_node_id = None
         self.active_node_id = None
+        self._explore_backtrack_stop = None
         self.sealed_positions.clear()
         self._last_radar_anchor = None
 
@@ -285,16 +289,129 @@ class MiningDFSEngine(
         return False
 
 
+    def _below_collar_relocation_height(self, y: int) -> bool:
+        collar = self.nodes.get(self.collar_node_id)
+        ceiling = self.collar_ceiling_y
+        if collar is not None:
+            ceiling = collar.anchor[1] if ceiling is None else max(ceiling, collar.anchor[1])
+        return ceiling is not None and y <= ceiling - 20
+
+    def _connect_descent_entry(
+        self, anchor: tuple[int, int, int], route: list[tuple[int, int, int]],
+    ) -> list[tuple[int, int, int]]:
+        if not route:
+            return route
+        entry = route[0]
+        dx, drop, dz = entry[0] - anchor[0], anchor[1] - entry[1], entry[2] - anchor[2]
+        if drop not in (0, 1, 2) or abs(dx) + abs(dz) != max(1, drop) or dx * dz:
+            return route
+        try:
+            if drop == 0:
+                return [anchor, *route] if self._level_walk_is_clear(entry, anchor) else route
+
+            # A resumed descent can start below its saved node. Re-read both ends and
+            # any skipped step before making the excavated prefix part of the return route.
+            connection = _interpolate_cells(anchor, entry)
+            cache: dict[tuple[int, int, int], str] = {}
+            for index, (x, y, z) in enumerate(connection):
+                clearance = [(x, y + offset, z) for offset in range(2 if index else 1, -1, -1)]
+                if (
+                    self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_rejoin") is not None
+                    or not self._is_solid_floor((x, y - 1, z), cache)
+                    or any(self._get_block_name(cell, cache) not in PASSABLE_BLOCKS for cell in clearance)
+                    or self._adjacent_fluid_or_falling(clearance, cache) is not None
+                ):
+                    return route
+        except ApiError:
+            return route
+        return [*connection[:-1], *route]
+
+    def _recover_collar_side_step(
+        self, pos: tuple[int, int, int], blockers: dict[str, dict[str, Any]], *,
+        geofence: Any, deadline: float, min_hp_ref: list[float],
+    ) -> tuple[tuple[int, int, int], list[str], dict[str, Any] | None]:
+        failure = {"stop_reason": "no_viable_collar_direction", "collar_blockers": blockers}
+        candidates = [_floor_pos(row["safe_side_step"]) for row in blockers.values() if "safe_side_step" in row]
+        if not candidates or pos[1] <= self.target_y + 10 or deadline - time.monotonic() < 2.0:
+            return pos, [], failure
+        if self._probe_dry_descent(pos, directions=(), geofence=geofence, min_hp_ref=min_hp_ref) is None:
+            return pos, [], failure
+
+        for stand in candidates:
+            try:
+                if not self._level_walk_is_clear(pos, stand):
+                    continue
+                directions = self._probe_collar_dirs(stand, geofence=geofence, dry_only=True)
+            except ApiError:
+                continue
+            if not directions:
+                continue
+            try:
+                self._move_short_distance(stand, deadline=deadline)
+            except ApiError:
+                pass
+            branches = self._probe_dry_descent(
+                stand, directions=tuple(directions), geofence=geofence, min_hp_ref=min_hp_ref,
+            )
+            if branches:
+                return stand, [branch.direction for branch in branches], None
+            current = _floor_pos(self.bot.status()["pos"])
+            if current != pos:
+                return current, [], {"stop_reason": "no_viable_collar_direction"}
+            break
+        return pos, [], failure
+
+    def _repair_recorded_descent_floor(self, start: tuple[int, int, int], step: tuple[int, int, int]) -> bool:
+        x, y, z = step
+        if start[1] != y + 1 or abs(start[0] - x) + abs(start[2] - z) != 1:
+            return False
+        support, head = (x, y - 1, z), (x, y + 1, z)
+        cache: dict[tuple[int, int, int], str] = {}
+        try:
+            stance = self.bot.status()
+            if (
+                stance.get("alive") is False or stance.get("ready") is False
+                or stance.get("on_ground") is not True or stance.get("in_water") or stance.get("in_lava")
+                or not stance.get("pos") or _floor_pos(stance["pos"]) != start
+                or self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_rejoin") is not None
+                or self.skills._is_block_avoided(support)
+                or self._get_block_name(support, cache) not in AIR_BLOCKS
+                or any(self._get_block_name(cell, cache) not in PASSABLE_BLOCKS for cell in (step, head))
+                or not self._is_solid_floor((start[0], start[1] - 1, start[2]), cache)
+                or not self._is_solid_floor((x, y - 2, z), cache)
+                or self._adjacent_fluid_or_falling([head, step, support], cache) is not None
+            ):
+                return False
+            return self._place_bridge_block(support, cache, verify_support=True)
+        except ApiError:
+            return False
+
     def _active_deep_branch_pending(self) -> bool:
         active = self.nodes.get(self.active_node_id)
-        collar = self.nodes.get(self.collar_node_id)
-        if active is None or collar is None:
-            return False
-        ceiling = collar.anchor[1]
-        if self.collar_ceiling_y is not None:
-            ceiling = max(ceiling, self.collar_ceiling_y)
         return (
-            active.anchor[1] <= ceiling - 20
+            active is not None and self._below_collar_relocation_height(active.anchor[1])
             and any(branch.status == "pending" for branch in active.branches)
         )
+
+    def _resume_pending_ancestor_after_retreat(self, pos: tuple[int, int, int]) -> None:
+        stop = self._explore_backtrack_stop
+        active = self.nodes.get(self.active_node_id)
+        if stop is None or active is None or active.kind != "switchback":
+            return
+        collar, target_y, landing, _ = stop
+        if (
+            collar is not self.nodes.get(self.collar_node_id) or target_y != self.target_y
+            or active.anchor != _floor_pos(landing)
+            or pos[1] <= landing[1] + DEPTH_RESET_THRESHOLD
+            or any(branch.status == "pending" for branch in active.branches)
+        ):
+            return
+        # The retreat passed the spent descent. Resume unfinished work along its approach.
+        ancestor = self.nodes.get(active.parent_id)
+        while ancestor is not None:
+            if ancestor.anchor[1] <= pos[1] and any(branch.status == "pending" for branch in ancestor.branches):
+                self.active_node_id = ancestor.node_id
+                self._explore_backtrack_stop = None
+                return
+            ancestor = self.nodes.get(ancestor.parent_id)
 

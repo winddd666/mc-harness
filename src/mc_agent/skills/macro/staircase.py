@@ -112,6 +112,21 @@ from mc_agent.skills.macro._base import (
     _SkillDeadline,
     _SkillBudgetSession,
 )
+from .stair_tools import _dig_ascent_cell, _StairDigStopped
+
+
+def _stair_filler(counts: dict[str, int], excluded: set[str] | frozenset[str] = frozenset()) -> str | None:
+    candidates = STAIR_FILLER_BLOCKS
+    if _best_pickaxe_in_inv(counts)[1] < PICKAXE_TIERS["stone_pickaxe"]:
+        stone_inputs = {"cobblestone", "cobbled_deepslate", "blackstone"}
+        candidates = tuple(sorted(candidates, key=lambda name: name in stone_inputs))
+    for name in candidates:
+        if name not in excluded and counts.get(name, 0) >= 1:
+            return name
+    for name, count in sorted(counts.items()):
+        if name not in excluded and count >= 1 and name.endswith("_planks"):
+            return name
+    return None
 
 
 class _StaircaseMixin:
@@ -128,20 +143,6 @@ class _StaircaseMixin:
         def _bname(pos_xyz: list[int]) -> str:
             res = self.bot.call("get_block", {"pos": pos_xyz})
             return str(res.get("name") or res.get("block") or "air").removeprefix("minecraft:")
-
-        def _pick_filler() -> str | None:
-            counts = _inventory_counts(self.bot)
-            filler_candidates = STAIR_FILLER_BLOCKS
-            if _best_pickaxe_in_inv(counts)[1] < PICKAXE_TIERS["stone_pickaxe"]:
-                stone_inputs = {"cobblestone", "cobbled_deepslate", "blackstone"}
-                filler_candidates = tuple(sorted(filler_candidates, key=lambda name: name in stone_inputs))
-            for cand in filler_candidates:
-                if counts.get(cand, 0) >= 1:
-                    return cand
-            for name, cnt in sorted(counts.items()):
-                if cnt >= 1 and name.endswith("_planks"):
-                    return name
-            return None
 
         def _confirm_pillar_surface(cur: list[float]) -> dict[str, Any] | None:
             cx, cy, cz = (math.floor(float(v)) for v in cur)
@@ -246,24 +247,8 @@ class _StaircaseMixin:
                             break
                     if dig_abort:
                         break
-                    req_tier = BLOCK_MIN_PICKAXE_TIER.get(tname, 0)
-                    pick_name, pick_tier = _best_pickaxe_in_inv(_inventory_counts(self.bot))
-                    if req_tier > pick_tier:
-                        blocker_info = {
-                            "pos": tpos,
-                            "block": tname,
-                            "relation": "insufficient_pickaxe_tier",
-                            "required_tier": req_tier,
-                            "current_pickaxe": pick_name,
-                            "current_tier": pick_tier,
-                        }
-                        stop_reason = "insufficient_pickaxe_tier"
-                        dig_abort = True
-                        break
-                    if req_tier > 0 or any(tag in tname for tag in ("stone", "ore", "deepslate", "granite", "diorite", "andesite", "tuff")):
-                        self._equip_if_present(tuple(PICKAXE_TIERS))
                     try:
-                        self.bot.call("dig", {"pos": tpos, "collect": True, "stop_on": ["hurt", "death"]})
+                        _dig_ascent_cell(self.bot, tpos, tname, pillar=True)
                     except ApiError as err:
                         last_error = {"code": err.code, "message": err.message, "pos": tpos}
                         stop_reason = "dig_failed"
@@ -278,7 +263,7 @@ class _StaircaseMixin:
                 if dig_abort:
                     break
 
-                filler = _pick_filler()
+                filler = _stair_filler(_inventory_counts(self.bot))
                 if not filler:
                     stop_reason = "missing_step_support"
                     break
@@ -484,6 +469,16 @@ class _StaircaseMixin:
         scoped.bot = session
         try:
             return scoped._dig_staircase(direction, steps, vertical, stop_on_ore)
+        except _StairDigStopped as err:
+            pillar = "pillar" in {str(direction).strip().lower(), str(vertical).strip().lower()}
+            reason = err.info["code"]
+            return {
+                "ok": False, "requires_replan": True, "direction": "pillar" if pillar else direction,
+                "vertical": "pillar" if pillar else vertical, "steps_requested": steps, **session.progress,
+                "stop_reason": "died" if reason in {"death", "dead"} else reason,
+                "pos_after": session.last_status.get("pos"), "last_error": err.info,
+                **({"blocker": {**err.info, "relation": reason}} if "required_tier" in err.info else {}),
+            }
         except _StairDeadline:
             parent_budget_spent = parent_limits_first_dig and time.monotonic() >= session.deadline
             cleanup: dict[str, Any] = {}
@@ -736,17 +731,6 @@ class _StaircaseMixin:
                 except ApiError:
                     pass
 
-        def _pick_step_filler(exclude: set[str] | None = None) -> str | None:
-            excluded = exclude or set()
-            counts = _inventory_counts(self.bot)
-            for cand in STAIR_FILLER_BLOCKS:
-                if cand not in excluded and counts.get(cand, 0) >= 1:
-                    return cand
-            for name, cnt in sorted(counts.items()):
-                if name not in excluded and cnt >= 1 and name.endswith("_planks"):
-                    return name
-            return None
-
         def _settled_position(cur: list[float]) -> list[float]:
             for _ in range(6):
                 time.sleep(0.1)
@@ -799,18 +783,19 @@ class _StaircaseMixin:
                 return {"floor": below, "pos": list(cur), "basis": "same_level_surface_and_clear_column"}
             return None
 
-        _equip_best_pick()
-        # BUG-041: remember the pickaxe tier so a dig timeout can name the real
-        # cause (wooden pickaxe on hard rock costs ~25s per block).
-        try:
-            self.bot.pickaxe_tier = _best_pickaxe_in_inv(_inventory_counts(self.bot))[1]
-        except (ApiError, httpx.HTTPError, TypeError, ValueError):
-            self.bot.pickaxe_tier = None
+        if v_key == "down":
+            _equip_best_pick()
+            # BUG-041: keep the selected tier for the descent timeout diagnostic.
+            try:
+                self.bot.pickaxe_tier = _best_pickaxe_in_inv(_inventory_counts(self.bot))[1]
+            except (ApiError, httpx.HTTPError, TypeError, ValueError):
+                self.bot.pickaxe_tier = None
         st0 = self.bot.status()
         pos_before = st0.get("pos") or [0.0, 64.0, 0.0]
         steps_done = 0
         dug_count = 0
         placed_count = 0
+        placed_materials: dict[str, int] = {}
         stop_reason = "completed"
         matched_ores: list[dict[str, Any]] = []
         last_error: dict[str, Any] | None = None
@@ -884,7 +869,7 @@ class _StaircaseMixin:
             if step_idx > 0 and time.monotonic() >= stair_deadline:
                 stop_reason = "time_budget"
                 break
-            if step_idx > 0 and step_idx % 6 == 0:
+            if v_key == "down" and step_idx > 0 and step_idx % 6 == 0:
                 _equip_best_pick()
 
             st = self.bot.status()
@@ -933,7 +918,10 @@ class _StaircaseMixin:
                     stop_reason = "fluid_or_bedrock"
                     break
                 try:
-                    self.bot.call("dig", {"pos": [bx, by + 1, bz], "collect": True, "stop_on": ["death"]})
+                    if v_key == "up":
+                        _dig_ascent_cell(self.bot, [bx, by + 1, bz], head_here)
+                    else:
+                        self.bot.call("dig", {"pos": [bx, by + 1, bz], "collect": True, "stop_on": ["death"]})
                     dug_count += 1
                 except ApiError as err:
                     last_error = {"code": err.code, "message": err.message, "pos": [bx, by + 1, bz]}
@@ -957,7 +945,7 @@ class _StaircaseMixin:
                         stop_reason = "fluid_or_bedrock"
                         break
                     try:
-                        self.bot.call("dig", {"pos": [bx, by + 2, bz], "collect": True, "stop_on": ["death"]})
+                        _dig_ascent_cell(self.bot, [bx, by + 2, bz], apex_here)
                         dug_count += 1
                     except ApiError as err:
                         last_error = {"code": err.code, "message": err.message, "pos": [bx, by + 2, bz]}
@@ -1115,8 +1103,7 @@ class _StaircaseMixin:
                         break
                     if uname not in air_set:
                         try:
-                            self.bot.last_dig_block = uname
-                            self.bot.call("dig", {"pos": dpos, "collect": True})
+                            _dig_ascent_cell(self.bot, dpos, uname)
                             dug_count += 1
                         except ApiError as err:
                             last_error = {"code": err.code, "message": err.message, "pos": dpos}
@@ -1156,6 +1143,8 @@ class _StaircaseMixin:
                             steps_done += int(recovery.get("steps_done") or 0)
                             dug_count += int(recovery.get("dug_count") or 0)
                             placed_count += int(recovery.get("placed_count") or 0)
+                            _merge_counts(placed_materials, recovery.get("placed_materials") or {})
+                            self.bot.progress.update(placed_count=placed_count, placed_materials=placed_materials)
                             stop_reason = "pillar_fallback"
                             fallback_count += 1
                             self._pillar_fallbacks[column] = (fallback_count, time.monotonic() + 120.0)
@@ -1169,13 +1158,15 @@ class _StaircaseMixin:
                     # findItem (r13: cobblestone reported but place said none).
                     # Fall through to other solid fillers before giving up.
                     rejected_fillers: set[str] = set()
-                    filler = _pick_step_filler()
+                    filler = _stair_filler(_inventory_counts(self.bot))
                     placed_ok = False
                     place_failures = 0
                     while filler:
                         try:
                             self.bot.call("place", {"item": filler, "pos": [nx, by, nz]})
                             placed_count += 1
+                            placed_materials[filler] = placed_materials.get(filler, 0) + 1
+                            self.bot.progress.update(placed_count=placed_count, placed_materials=placed_materials)
                             placed_ok = True
                             break
                         except ApiError as err:
@@ -1190,7 +1181,7 @@ class _StaircaseMixin:
                             if err.code != "missing_item":
                                 break
                             rejected_fillers.add(filler)
-                            filler = _pick_step_filler(exclude=rejected_fillers)
+                            filler = _stair_filler(_inventory_counts(self.bot), rejected_fillers)
                     if not placed_ok:
                         stop_reason = "missing_step_support"
                         break
@@ -1258,13 +1249,13 @@ class _StaircaseMixin:
                     )
         if placed_count > 0:
             out_stair["placed_count"] = placed_count
+            out_stair["placed_materials"] = placed_materials
         if blocker_info is not None:
             out_stair["blocker"] = blocker_info
         if last_error is not None:
             out_stair["last_error"] = last_error
         if stop_reason == "pillar_fallback":
             out_stair["fallback"] = "pillar"
-            out_stair["placed_materials"] = recovery["placed_materials"]
             if fallback_count >= 2:
                 out_stair["requires_replan"] = True
                 out_stair["hint"] = "同一站位已两次自动垫高。请用 mc_move_to 或 mc_skill_unstick 换到有支撑的站位，再规划阶梯。"

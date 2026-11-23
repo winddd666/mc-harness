@@ -115,6 +115,16 @@ from mc_agent.skills.macro._base import (
 
 
 class _MiningContainerMixin:
+    def _wet_mining_replan(
+        self, status: dict[str, Any], dug_count: int, gained: dict[str, int], water_skipped: int,
+    ) -> dict[str, Any]:
+        return {
+            "ok": False, "error": "in_water", "stop_reason": "in_water", "requires_replan": True,
+            "dug_count": dug_count, "gained": gained, "water_skipped": water_skipped, "pos_after": status.get("pos"),
+            "message": "寻路后已在水中。请先用 mc_skill_unstick 回到干燥且有支撑的位置，再改采同层露出的方块。",
+            **self._avoidance_summary(),
+        }
+
     def _mine_blocks(
         self, block_types: list[str], count: int, radius: int, *, skip_unmineable: bool, defer_cleanup: bool = False,
     ) -> dict[str, Any]:
@@ -197,6 +207,7 @@ class _MiningContainerMixin:
         )
         if res.get("error") == "protected_region" or res.get("stop_reason") in {"time_budget", "unreachable_targets", "pickup_interrupted"}:
             return {**res, **skipped}
+        can_recover_route = res.get("error") not in {"in_water", "underwater_targets_skipped"}
 
         if (
             int(res.get("dug_count") or 0) == 0
@@ -233,7 +244,7 @@ class _MiningContainerMixin:
             for rec in self.temporary_avoidance.values()
         )
         effective_types = list(res.get("auto_paired_types") or block_types)
-        if int(res.get("dug_count") or 0) == 0 and has_reach_failure:
+        if can_recover_route and int(res.get("dug_count") or 0) == 0 and has_reach_failure:
             tunnel_attempt = self._approach_occluded_ore(block_types=effective_types, radius=min(12, radius))
             if tunnel_attempt is not None:
                 if int(tunnel_attempt.get("steps_done") or 0) > 0 or tunnel_attempt.get("stop_reason") in {
@@ -256,7 +267,7 @@ class _MiningContainerMixin:
                     avoid_water=True,
                     auto_dropped_names=auto_dropped_names or None,
                 )
-                if int(res2.get("dug_count") or 0) > 0:
+                if int(res2.get("dug_count") or 0) > 0 or res2.get("error") in {"in_water", "underwater_targets_skipped"}:
                     return {
                         **res2,
                         **skipped,
@@ -265,7 +276,7 @@ class _MiningContainerMixin:
                     }
                 res["occluded_tunnel"] = tunnel_attempt
 
-        if int(res.get("dug_count") or 0) == 0 and self.temporary_avoidance:
+        if can_recover_route and int(res.get("dug_count") or 0) == 0 and self.temporary_avoidance:
             reach_entries = [
                 (pos_k, rec)
                 for pos_k, rec in self.temporary_avoidance.items()
@@ -346,7 +357,7 @@ class _MiningContainerMixin:
             out_mine["auto_dropped"] = auto_dropped
         # BUG-029: a long mining slice can leave hundreds of low-value blocks
         # even when several slots are still empty; enforce retention caps here.
-        if not defer_cleanup:
+        if not defer_cleanup and res.get("error") != "in_water":
             try:
                 _, cleaned = self._ensure_free_slots(min_free=3)
             except Exception:

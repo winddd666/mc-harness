@@ -717,4 +717,47 @@ def test_climb_out_continues_after_partial_walk_with_budget(monkeypatch, walk_du
         assert walked_from == [20]
         assert not stair_starts
         assert result["climb"]["end_y"] == 23
+        if walk_error == "hurt":
+            assert result["climb"]["interrupted_by"] == "hurt"
+            assert result["ok"] is False and result["requires_replan"] is True
+            assert "next_action" not in result
+
+
+def test_climb_out_does_not_start_another_action_after_hurt_on_recorded_route(monkeypatch) -> None:
+    start = (0, 20, 0)
+    collar_pos = (0, 40, -20)
+    world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=40)
+    status_reads = 0
+
+    def handler(request):
+        nonlocal status_reads
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint != "status":
+            assert endpoint not in {"move_to", "control", "place", "dig"}
+            return world.handler(request)
+        status_reads += 1
+        response = world.handler(request).json()
+        if status_reads >= 3:
+            response["result"]["health"] = 14.0
+        return httpx.Response(200, json=response)
+
+    with BotSession("tok", bot_username="ClimbHurtBeforeMoving", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=collar_pos, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        engine.collar_ceiling_y = collar_pos[1]
+        waypoints = [(0, 40 - step, -20 + step) for step in range(21)]
+        engine._create_node(kind="switchback", anchor=start, parent_id=collar.node_id,
+                            edge_from_parent=ShaftEdge("stair_down", "south", waypoints), branches=[])
+
+        def unexpected_escape(*args, **kwargs):
+            pytest.fail("climb_out started construction after the recorded walk observed damage")
+
+        monkeypatch.setattr(engine, "_escape_primitive", unexpected_escape)
+        result = engine.run(action="climb_out", max_duration_s=32)
+
+    assert result["stop_reason"] == "hurt"
+    assert result["climb"]["interrupted_by"] == "hurt"
+    assert result["climb"]["climbed"] == 0
+    assert result["requires_replan"] is True
 

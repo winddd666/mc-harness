@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from mc_agent.skills.mining._budget import (
+    _BudgetSession,
+    _CollarResupplyDeadline,
+    _MiningDeadline,
+)
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
@@ -60,6 +65,7 @@ from mc_agent.skills.mining._base import (
     OFFSET_RETRY_STEPS,
     NODE_REJOIN_DISTANCE,
     SPINE_DESCEND_MIN_DELTA,
+    RADAR_SPINE_DESCEND_MIN_DELTA,
     RECRAFT_PICK_DURABILITY,
     MAX_IDLE_ITERATIONS,
     MAX_IDLE_SECONDS,
@@ -73,10 +79,6 @@ from mc_agent.skills.mining._base import (
     FLUID_ABORT_REASONS,
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
-    _MiningDeadline,
-    _CollarResupplyDeadline,
-    _MiningLifeChanged,
-    _BudgetSession,
     normalize_dfs_strategy,
     BranchSpec,
     ShaftEdge,
@@ -99,7 +101,7 @@ from mc_agent.skills.mining._base import (
     _is_two_step_stair,
     _is_two_block_vertical_gap,
     _descent_start_beside_anchor,
-    _descending_waypoint_prefix,
+    _confirmed_descent_prefix,
     _omitted_waypoint_index,
     _interpolate_cells,
     _floor_pos,
@@ -132,8 +134,7 @@ class _EdgesBranchesMixin:
         mined_ores: list[list[int]] = []
 
         next_stance = self.bot.status()
-        start_anchor = _floor_pos(next_stance["pos"])
-        self._record_corridor(start_anchor)
+        confirmed = start_anchor = _floor_pos(next_stance["pos"])
         waypoints.append(start_anchor)
 
         for _ in range(max_steps):
@@ -153,6 +154,11 @@ class _EdgesBranchesMixin:
                 min_hp_ref[0] = float(hp_now)
 
             cur = _floor_pos(st["pos"])
+            if cur != confirmed or not st.get("on_ground", True) or st.get("in_water") or st.get("in_lava"):
+                stop_reason = "unsafe_stance"
+                break
+            if not steps_done:
+                self._record_corridor(start_anchor)
             bx, by, bz = cur
             if by <= target_y:
                 stop_reason = "reached_target_y"
@@ -293,6 +299,7 @@ class _EdgesBranchesMixin:
             if move_failure is not None:
                 stop_reason = move_failure
                 break
+            confirmed = step_pt
             steps_done += 1
             if steps_done % 2 == 0 or step_pt[1] <= target_y:
                 waypoints.append(step_pt)
@@ -327,9 +334,8 @@ class _EdgesBranchesMixin:
 
         st_end = next_stance if next_stance is not None else self.bot.status()
         end_anchor = _floor_pos(st_end["pos"])
-        self._record_corridor(end_anchor)
-        if waypoints[-1] != end_anchor:
-            waypoints.append(end_anchor)
+        if waypoints[-1] != confirmed:
+            waypoints.append(confirmed)
         return {
             "steps_done": steps_done,
             "stop_reason": stop_reason,
@@ -522,7 +528,9 @@ class _EdgesBranchesMixin:
         cache: dict[tuple[int, int, int], str] = {}
         st0 = self.bot.status()
         start_anchor = _floor_pos(st0["pos"])
-        self._record_corridor(start_anchor)
+        confirmed = start_anchor
+        if st0.get("on_ground", True) and not (st0.get("in_water") or st0.get("in_lava")):
+            self._record_corridor(start_anchor)
         waypoints: list[tuple[int, int, int]] = [start_anchor]
         steps_done = 0
         stop_reason = "completed"
@@ -547,6 +555,9 @@ class _EdgesBranchesMixin:
                 min_hp_ref[0] = float(hp_now)
 
             cur = _floor_pos(st["pos"])
+            if cur != confirmed or not st.get("on_ground", True) or st.get("in_water") or st.get("in_lava"):
+                stop_reason = "movement_not_confirmed"
+                break
             bx, by, bz = cur
             inv_raw, counts_now = _inventory_snapshot_and_counts(self.bot)
             if _compute_empty_slots(inv_raw) < 3:
@@ -675,6 +686,7 @@ class _EdgesBranchesMixin:
             if move_failure is not None:
                 stop_reason = move_failure
                 break
+            confirmed = step_pt
             steps_done += 1
             if steps_done % 3 == 0:
                 waypoints.append(step_pt)
@@ -704,9 +716,8 @@ class _EdgesBranchesMixin:
 
         st_end = self.bot.status()
         end_anchor = _floor_pos(st_end["pos"])
-        self._record_corridor(end_anchor)
-        if waypoints[-1] != end_anchor:
-            waypoints.append(end_anchor)
+        if waypoints[-1] != confirmed:
+            waypoints.append(confirmed)
         return {
             "steps_done": steps_done,
             "stop_reason": stop_reason,
@@ -902,18 +913,17 @@ class _EdgesBranchesMixin:
             ("spine_forward", forward_dir, 4),
         ]
 
-        if not self.radar_enabled:
-            out_fb: list[BranchSpec] = []
-            # Fishbone has no vertical branch by design (one shaft = one layer). If the
-            # caller switched to a deeper target_y mid-shaft, schedule a stair_down first
-            # so the tree keeps digging down instead of tunneling sideways forever.
+        rt = self._best_radar_target_for_anchor(anchor, at_spine=True)
+        if not self.radar_enabled or (rt is None and anchor[1] - self.target_y > RADAR_SPINE_DESCEND_MIN_DELTA):
+            plan: list[BranchSpec] = []
+            # Descend to the requested layer when there is no more specific radar target.
             drop = anchor[1] - self.target_y
             if drop > SPINE_DESCEND_MIN_DELTA:
                 for d in (forward_dir, left_d, right_d):
                     dx, dz = DIRECTIONS[d]
                     if self._geofence_blocked(geofence, anchor[0] + dx * 3, anchor[2] + dz * 3, action="mine_dfs_spine_drop") is not None:
                         continue
-                    out_fb.append(
+                    plan.append(
                         BranchSpec(
                             kind="stair_down",
                             direction=d,
@@ -931,7 +941,7 @@ class _EdgesBranchesMixin:
                         dx, dz = DIRECTIONS[d]
                         if self._geofence_blocked(geofence, anchor[0] + dx * 3, anchor[2] + dz * 3, action="mine_dfs_spine_climb") is not None:
                             continue
-                        out_fb.append(
+                        plan.append(
                             BranchSpec(
                                 kind="stair_up",
                                 direction=d,
@@ -944,10 +954,9 @@ class _EdgesBranchesMixin:
                 dx, dz = DIRECTIONS[d]
                 if self._geofence_blocked(geofence, anchor[0] + dx * ln, anchor[2] + dz * ln, action="mine_dfs_spine") is not None:
                     continue
-                out_fb.append(BranchSpec(kind=kind, direction=d, steps=ln))
-            return out_fb
+                plan.append(BranchSpec(kind=kind, direction=d, steps=ln))
+            return plan
 
-        rt = self._best_radar_target_for_anchor(anchor, at_spine=True)
         if not self.surgical_enabled:
             # 'v5' mode: bug-fixed original v4 Spine steering (fixed 8/4 step lengths, stair_down only, no stair_up)
             extra_descent: BranchSpec | None = None
@@ -1235,6 +1244,7 @@ class _EdgesBranchesMixin:
             # Give the other branches a first step before retrying an unconfirmed dig.
             node.branches.append(node.branches.pop(index))
         route = scoped.positions
+        started_beside_anchor = False
         if node.anchor in route:
             route = route[len(route) - 1 - list(reversed(route)).index(node.anchor):]
             steps_taken = len(route) - 1
@@ -1244,10 +1254,9 @@ class _EdgesBranchesMixin:
             and _descent_start_beside_anchor(route[0], node.anchor, branch.direction)
             and route[-1][1] < node.anchor[1]
             and not (scoped.last_status.get("in_water") or scoped.last_status.get("in_lava"))
-            and all(math.dist(a, b) <= math.sqrt(2) and b[1] <= a[1] for a, b in zip(route, route[1:]))
         ):
             # Connect a descent that began one cell away from the saved node.
-            steps_taken = node.anchor[1] - route[-1][1]
+            started_beside_anchor = True
             route = [node.anchor, *route]
         elif branch.kind == "stair_down" and len(route) > 1:
             # The previous slice can finish two confirmed steps below its saved node.
@@ -1266,29 +1275,26 @@ class _EdgesBranchesMixin:
             ):
                 return True
             connected = self._confirmed_straight_descent(node.anchor, branch.direction, [skipped_step, *route])
-            if connected[-1] != route[-1]:
+            if route[0] not in connected:
                 return True
             route = connected
-            steps_taken = node.anchor[1] - route[-1][1]
         else:
             return True
         if branch.kind == "stair_down":
-            verified_route = _descending_waypoint_prefix(route, node.anchor[1])
+            verified_route = _confirmed_descent_prefix(route, self.known_corridor_positions, started_beside_anchor=started_beside_anchor)
             if len(verified_route) < len(route):
-                if not verified_route:
-                    return True
                 status = scoped.last_status
                 if deadline_failure is not None and status.get("on_ground") and not (
                     status.get("in_water") or status.get("in_lava")
                     or status.get("alive") is False or status.get("ready") is False
                 ):
-                    # A pickup or a jump can briefly take the bot off its new stair.
-                    # Only skip those observations if every step to the final stance is known.
+                    # A pickup can finish beside the stair. Preserve every connected,
+                    # observed step of the stair without treating the pickup stance as a waypoint.
                     connected = self._confirmed_straight_descent(node.anchor, branch.direction, route[1:])
-                    if connected[-1] == route[-1] and connected[-1][1] < verified_route[-1][1]:
+                    if connected[-1][1] < verified_route[-1][1]:
                         verified_route = connected
                 route = verified_route
-                steps_taken = node.anchor[1] - route[-1][1]
+            steps_taken = node.anchor[1] - route[-1][1]
         elif branch.kind != "stair_up" and any(pt[1] != node.anchor[1] for pt in route):
             return True
         if steps_taken <= 0 or route[-1] == node.anchor:
@@ -1307,6 +1313,24 @@ class _EdgesBranchesMixin:
                 return True
             steps_taken = node.anchor[1] - route[-1][1]
         self._record_partial_branch(node, branch, route, steps_taken)
+        return True
+
+
+    def _preserve_displaced_level_edge(self, node: ShaftNode, branch: BranchSpec, edge: dict[str, Any]) -> bool:
+        waypoints = edge["waypoints"]
+        x, y, z = node.anchor
+        if edge["end_anchor"] == waypoints[-1] and all(wp[1] == y for wp in waypoints):
+            return False
+        branch.status = "pending"
+        steps = int(edge["steps_done"])
+        if steps and waypoints[0] == node.anchor:
+            direction = branch.direction
+            if branch.kind == "offset_retry":
+                direction = branch.sidestep_dir or LEFT_RIGHT_DIRS[direction][0]
+            dx, dz = DIRECTIONS[direction]
+            route = [(x + i * dx, y, z + i * dz) for i in range(steps + 1)]
+            if waypoints[-1] == route[-1] and all(pt in self.known_corridor_positions for pt in route):
+                self._record_partial_branch(node, branch, route, steps)
         return True
 
 

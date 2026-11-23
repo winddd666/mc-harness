@@ -50,6 +50,74 @@ def test_descent_stops_before_entering_pointed_dripstone_column(monkeypatch, hei
     assert not world.dig_log
 
 
+@pytest.mark.parametrize("supported_runout", [True, False])
+def test_surgical_pocket_checks_runout_before_forward_control(monkeypatch, supported_runout) -> None:
+    anchor, landing, ore = (0, 20, 0), (1, 20, 0), (3, 20, 0)
+    world = _MockMineWorld(start_pos=(0.25, 20.0, 0.5), surface_y=64, simulate_realistic_reach_and_pockets=True)
+    world.blocks[anchor] = world.blocks[(0, 21, 0)] = "air"
+    world.blocks[(2, 20, 0)] = world.blocks[(2, 21, 0)] = "air"
+    if not supported_runout:
+        for y in range(8, 20):
+            world.blocks[(2, y, 0)] = "air"
+    world.blocks[ore] = "iron_ore"
+    controls = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if endpoint == "move_to" and body.get("x") == 1.5:
+            return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        if endpoint == "control":
+            controls.append(body)
+            if len(controls) == 1:
+                world.pos[:] = [1.5, 20.0, 0.5] if supported_runout else [2.5, 8.0, 0.5]
+        if endpoint == "dig" and tuple(body["pos"]) == ore and world.pos[0] != 1.5:
+            return httpx.Response(200, json={"ok": False, "error": {"code": "out_of_reach"}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="SurgicalRunout", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collected, _, _ = engine._surgical_breach_to_ore(
+            anchor, ore, "iron_ore", target_set={"iron_ore"}, geofence=None, cache={}, min_hp_ref=[20.0],
+        )
+
+    assert len(controls) == int(supported_runout)
+    assert world.dig_log[0][0] == landing
+    assert collected is supported_runout
+    assert world._count("raw_iron") == int(supported_runout)
+    assert world.pos == [0.5, 20.0, 0.5]
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_hard_ore_waits_for_a_confirmed_main_hand_pickaxe(acknowledged) -> None:
+    anchor, ore = (0, 20, 0), (1, 20, 0)
+    world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=64, inventory_items=[
+        {"name": "stone_pickaxe", "count": 1, "slot": 41},
+        {"name": "iron_pickaxe", "count": 1, "slot": 44},
+    ])
+    world.offhand = {"name": "shield", "count": 1, "slot": 45}
+    world.blocks[anchor] = world.blocks[(0, 21, 0)] = "air"
+    world.blocks[ore] = "diamond_ore"
+
+    def handler(request):
+        if request.url.path.endswith("/equip") and json.loads(request.content)["item"] == "iron_pickaxe":
+            result = {"ok": True, "result": {}} if acknowledged else {"ok": False, "error": {"code": "missing_item"}}
+            return httpx.Response(200, json=result)
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="UnconfirmedOrePickaxe", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        bot.call("equip", {"item": "stone_pickaxe", "slot": "hand"})
+        collected, _, _ = engine._mine_vein_ore_cell(
+            ore, "diamond_ore", anchor=anchor, target_set={"diamond_ore"}, cache={},
+        )
+
+    assert not collected
+    assert not world.dig_log and world.block_at(ore) == "diamond_ore"
+    assert world.held["name"] == "stone_pickaxe" and world.offhand["name"] == "shield"
+
+
 def test_drop_reachability_requires_standing_next_to_the_ore() -> None:
     """The dig API ignores reach, so the engine must gate on pickup range by itself."""
     world = _MockMineWorld(start_pos=(0.5, 16.0, 0.5), surface_y=16)

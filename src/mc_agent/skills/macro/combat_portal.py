@@ -523,51 +523,9 @@ class _CombatPortalMixin:
         stop_check: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Shelter underground/bunker until the rolling 60s 3-death kick window clears."""
-        st0 = self.bot.status()
-        pos0 = st0.get("pos") or [0.0, 64.0, 0.0]
-        enclosure = inspect_local_enclosure(self.bot, pos0)
-        sheltered = enclosure.get("structure") in {"sealed_bunker", "carved_shaft"}
-        bunker_res: dict[str, Any] = {"ok": True, "already_sheltered": sheltered, "structure": enclosure.get("structure")}
-        flee_res: dict[str, Any] | None = None
+        from .death_loop_shelter import emergency_death_loop_shelter
 
-        if not sheltered:
-            try:
-                self.descend_canopy()
-            except Exception:
-                pass
-            bunker_res = self.dig_safety_bunker(urgent=True)
-            sheltered = bool(
-                bunker_res.get("ok")
-                or (bunker_res.get("inside_shaft") and bunker_res.get("roof_placed"))
-            )
-            if not sheltered:
-                flee_res = self.flee_hostiles(distance=16.0, urgent=True)
-                bunker_res = self.dig_safety_bunker(urgent=True)
-                sheltered = bool(
-                    bunker_res.get("ok")
-                    or (bunker_res.get("inside_shaft") and bunker_res.get("roof_placed"))
-                )
-
-        held_s = 0.0
-        if sheltered:
-            wait_deadline = min(float(hold_until_mono), time.monotonic() + 55.0)
-            started = time.monotonic()
-            while True:
-                if stop_check is not None and stop_check():
-                    raise KeyboardInterrupt("防死亡循环掩体驻留期间收到停止信号")
-                rem = wait_deadline - time.monotonic()
-                if rem <= 0:
-                    break
-                time.sleep(min(0.25, rem))
-            held_s = round(max(0.0, time.monotonic() - started), 2)
-
-        return {
-            "ok": sheltered,
-            "sheltered": sheltered,
-            "held_s": held_s,
-            "bunker": bunker_res,
-            "flee": flee_res,
-        }
+        return emergency_death_loop_shelter(self, hold_until_mono=hold_until_mono, stop_check=stop_check)
 
 
     @property

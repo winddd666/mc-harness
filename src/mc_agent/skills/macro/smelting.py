@@ -9,12 +9,9 @@ if TYPE_CHECKING:
 
 from mc_agent.skills.macro._base import (
     copy,
-    partial,
-    inspect,
     math,
     re,
     time,
-    SimpleNamespace,
     Any,
     Callable,
     httpx,
@@ -42,15 +39,12 @@ from mc_agent.skills.macro._base import (
     NETHER_SCOUT_TARGET_ENTITIES,
     NETHER_TUNNEL_UNSUPPORTED_FLOORS,
     SURFACE_SCOUT_PATH_ERRORS,
-    rejected_find_block,
-    AXE_PRIORITY,
     PICKAXE_TIERS,
     STAIR_FILLER_BLOCKS,
     BLOCK_MIN_PICKAXE_TIER,
     ORE_COUNTERPARTS,
     EXPECTED_BLOCK_DROPS,
     _expected_drops_for_blocks,
-    TABLE_RECIPES,
     _WORKBENCH_OPEN_ERRORS,
     DEFAULT_EQUIP_SLOTS,
     _REUSABLE_CRAFT_ITEMS,
@@ -94,7 +88,6 @@ from mc_agent.skills.macro._base import (
     _MINING_RETENTION_CAPS,
     _inventory_retention_plan,
     _UNSTACKABLE_ITEMS,
-    _CRAFT_SLOT_INPUTS,
     craft_material_shortage,
     _reserved_craft_materials,
     explain_material_craft_error,
@@ -193,7 +186,11 @@ class _SmeltingMixin:
             for pos in existing[:desired_k]:
                 furnaces.append({"pos": pos, "source": "existing"})
             need_new = max(0, desired_k - len(furnaces))
-            if need_new > 0:
+            site_blocked = (
+                need_new > 0 and (st.get("pos") or [0, 64, 0])[1] < 55
+                and self._local_workbench_site(st, furnace=True) is None
+            )
+            if need_new > 0 and not site_blocked:
                 # keep >=16 cobblestone after crafting furnaces
                 cobble = int(counts.get("cobblestone", 0))
                 can_craft = min(need_new, max(0, (cobble - 16) // 8))
@@ -220,6 +217,8 @@ class _SmeltingMixin:
                     placed_new.append(pos)
                     furnaces.append({"pos": pos, "source": "placed"})
             if not furnaces:
+                if site_blocked:
+                    return self._no_safe_utility_position()
                 return {
                     "ok": False,
                     "error": "need_furnace",
@@ -312,6 +311,8 @@ class _SmeltingMixin:
     def _place_furnace_near(self, placed: list[list[int]]) -> list[int] | None:
         st = self.bot.status()
         p = st.get("pos") or [0, 64, 0]
+        if p[1] < 55:
+            return self._place_safe_underground_furnace(st)
         bx, by, bz = math.floor(float(p[0])), math.floor(float(p[1])), math.floor(float(p[2]))
         offsets = [(1, 0), (-1, 0), (0, 1), (0, -1), (2, 0), (0, 2), (-2, 0), (0, -2)]
         for dx, dz in offsets:
@@ -973,39 +974,27 @@ class _SmeltingMixin:
             furnace_status = {}
             dim = None
         if furnace_pos is None:
+            if not furnace_status.get("pos"):
+                return self._no_safe_utility_position()
             if counts.get("furnace", 0) < 1:
+                if furnace_status["pos"][1] < 55 and self._local_workbench_site(furnace_status, furnace=True) is None:
+                    return self._no_safe_utility_position()
                 cg = self.craft_gear("furnace", 1)
                 if not cg.get("ok"):
-                    return cg
-            side, narrow_lane = self._underground_utility_site(furnace_status)
-            if narrow_lane and side is None:
-                return self._no_safe_utility_position()
-            payload = {"item": "furnace"}
-            if side is not None:
-                payload["pos"] = side
+                    return {**cg, "smelt_stage": "prepare_furnace"}
+                furnace_status = self.bot.status()
+                if not furnace_status.get("pos"):
+                    return self._no_safe_utility_position()
+                dim = normalize_dimension(furnace_status.get("dimension"))
             try:
-                placed = self.bot.call("place", payload)
-                furnace_pos = placed.get("pos") or side
+                if furnace_status["pos"][1] < 55:
+                    furnace_pos = self._place_safe_underground_furnace(furnace_status)
+                    if furnace_pos is None:
+                        return self._no_safe_utility_position()
+                else:
+                    furnace_pos = self._place_surface_furnace(furnace_status, dim)
             except ApiError as err:
-                if narrow_lane:
-                    return {"ok": False, "error": err.code, "message": err.message, **err.context}
-                fpos = furnace_status.get("pos") or self.bot.status().get("pos") or [0, 64, 0]
-                fx, fy, fz = math.floor(float(fpos[0])), math.floor(float(fpos[1])), math.floor(float(fpos[2]))
-                for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (1, 1, 0)):
-                    try:
-                        placed = self.bot.call("place", {"item": "furnace", "pos": [fx + dx, fy + dy, fz + dz]})
-                        furnace_pos = placed.get("pos") or [fx + dx, fy + dy, fz + dz]
-                        break
-                    except ApiError:
-                        continue
-                if furnace_pos is None:
-                    pocket = self._carve_and_place_table(fx, fy, fz, item="furnace")
-                    if pocket is not None:
-                        furnace_pos = pocket.get("pos") or pocket.get("carved_pocket")
-                    else:
-                        return {"ok": False, "error": err.code, "message": err.message, **err.context}
-            if furnace_pos and dim is not None and int(furnace_pos[1]) < 55:
-                self._temporary_furnaces.add((dim, tuple(int(v) for v in furnace_pos[:3])))
+                return {"ok": False, "error": err.code, "requires_replan": True, "message": err.message, **err.context}
 
         pending_batch = self._pending_sync_smelt_batch(furnace_pos, dim, input_item)
         if pending_batch:
@@ -1108,10 +1097,20 @@ class _SmeltingMixin:
                     break
                 sections = view.get("sections") or {}
                 inputs_left = sum(int(x.get("count") or 0) for x in (sections.get("input") or []))
-                out_total = sum(int(x.get("count") or 0) for x in (sections.get("output") or []))
-                if out_total >= smelt_n or (inputs_left == 0 and not (view.get("info") or {}).get("burning")):
+                outputs = sections.get("output") or []
+                out_total = sum(int(x.get("count") or 0) for x in outputs)
+                burning = (view.get("info") or {}).get("burning")
+                if out_total >= smelt_n or (inputs_left == 0 and not burning):
                     break
                 observed = progress.get("last_furnace_observation") or {}
+                # Even if the current item finishes immediately, each following item needs a full furnace cycle.
+                if (
+                    expected == "iron_ingot" and burning is True and out_total >= 3
+                    and observed.get("input_item") == progress["input"]
+                    and all(_clean_block(row.get("name")) == expected for row in outputs)
+                    and (min(inputs_left, smelt_n - out_total) - 1) * 10.0 > poll_until - time.monotonic()
+                ):
+                    break
                 if inputs_left > 0 and observed.get("burning") is False and observed.get("fuel") == 0:
                     try:
                         refill = None if "refilled_fuel" in progress else self._plan_furnace_refill(

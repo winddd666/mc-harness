@@ -114,7 +114,10 @@ from mc_agent.skills.macro._base import (
 )
 
 
-class _InventoryStationMixin:
+from .workbench import _POCKET_TERRAIN, _WorkbenchMixin
+
+
+class _InventoryStationMixin(_WorkbenchMixin):
     def _ensure_free_slots(
         self,
         min_free: int = 3,
@@ -254,63 +257,6 @@ class _InventoryStationMixin:
         item = _clean_block(item)
         if item in {"chest", "barrel", "trapped_chest"}:
             self._placed_storage[(normalize_dimension(dim), tuple(int(v) for v in pos[:3]))] = item
-
-
-    def _corridor_side_recess(self, origin: list[float]) -> tuple[list[int] | None, bool]:
-        """Locate an enclosed recess beside a through corridor, or identify a closed narrow lane."""
-        x, y, z = (math.floor(v) for v in origin[:3])
-        if not 0 <= origin[1] - y < 0.1:
-            return None, False
-        air = {"air", "cave_air", "void_air"}
-        solid = {"stone", "deepslate", "dirt", "cobblestone", "cobbled_deepslate", "andesite", "granite", "tuff", "netherrack"}
-        cache: dict[tuple[int, int, int], str] = {}
-
-        def block(dx: int, dy: int, dz: int) -> str:
-            return _cached_block_name(self.bot, x + dx, y + dy, z + dz, cache)
-
-        for dx, dz in ((1, 0), (0, 1)):
-            if not all(block(k * dx, dy, k * dz) in air for k in (-1, 1) for dy in (0, 1)):
-                continue
-            if not all(block(k * dx, -1, k * dz) in solid for k in (-1, 1)):
-                continue
-            closed_flanks = 0
-            for k in (1, -1):
-                sx, sz = k * dz, k * dx
-                flank = [block(sx, dy, sz) for dy in (0, 1)]
-                if all(name in solid for name in flank):
-                    closed_flanks += 1
-                    continue
-                if any(name not in air for name in flank):
-                    continue
-                if block(sx, -1, sz) not in solid or block(2 * sx, 0, 2 * sz) not in solid:
-                    continue
-                if not all(block(sx + bend * dx, 0, sz + bend * dz) in solid for bend in (-1, 1)):
-                    continue
-                closed_flanks += 1
-                if self.geofence and self.geofence.check_point(x + sx, z + sz, action="mc_place"):
-                    continue
-                return [x + sx, y, z + sz], True
-            if closed_flanks == 2:
-                return None, True
-        return None, False
-
-
-    def _underground_utility_site(self, status: dict[str, Any]) -> tuple[list[int] | None, bool]:
-        pos = status.get("pos")
-        if (
-            not pos or pos[1] >= 55 or status.get("on_ground") is not True
-            or status.get("in_water") or status.get("in_lava")
-        ):
-            return None, False
-        return self._corridor_side_recess(pos)
-
-
-    @staticmethod
-    def _no_safe_utility_position() -> dict[str, Any]:
-        return {
-            "ok": False, "error": "no_safe_utility_position", "requires_replan": True,
-            "message": "矿道两侧没有可用侧格。请到带侧龛的拓宽处放置，保持回程通道畅通。",
-        }
 
 
     def _storage_blocks_passage(
@@ -529,13 +475,33 @@ class _InventoryStationMixin:
             if not over_cap or stored or detail.get("method") != "no_safe_storage" or detail.get("error"):
                 return stored, detail
             yaw = status.get("yaw")
+            origin = status.get("pos")
             if (
-                not status.get("pos") or status.get("alive") is False or status.get("on_ground") is False
+                not origin or status.get("alive") is False or status.get("ready") is False or status.get("on_ground") is False
                 or status.get("in_water") or status.get("in_lava")
                 or not isinstance(yaw, (int, float)) or not math.isfinite(yaw)
             ):
                 return [], detail
-            return scoped._drop_excess_mining_clutter(inv, counts, status, detail)
+            life = normalize_dimension(status.get("dimension")), status.get("last_death")
+            previous = getattr(self, "_last_retention_drop", None)
+            if previous:
+                last_life, last_origin, retry_after, pre_drop = previous
+                if (
+                    life == last_life and time.monotonic() < retry_after and math.dist(origin[:3], last_origin) < 2.0
+                    and any(counts.get(item, 0) >= count for item, count in pre_drop.items())
+                ):
+                    return [], {
+                        **detail, "error": "cleanup_rebound_risk", "drop_origin": list(last_origin),
+                        "message": "上次丢弃的物品可能已回到背包，请换站位或找安全容器后再清理。",
+                    }
+            cleaned, receipt = scoped._drop_excess_mining_clutter(inv, counts, status, detail)
+            pre_drop = {
+                row["item"]: counts[row["item"]] for row in cleaned + receipt.get("rebounded", [])
+                if row["item"] in _MINING_RETENTION_CAPS
+            }
+            if pre_drop:
+                self._last_retention_drop = (life, tuple(origin[:3]), time.monotonic() + 10.0, pre_drop)
+            return cleaned, receipt
         except (_SkillDeadline, httpx.TimeoutException):
             session.stop_pending()
             return [], {"method": "cleanup_time_budget"}
@@ -550,32 +516,46 @@ class _InventoryStationMixin:
         pitch = float(pitch) if isinstance(pitch, (int, float)) and math.isfinite(pitch) else 0.0
         self.bot.call("look", {"yaw": yaw + math.pi, "pitch": 0.0})
         try:
-            after, dropped = self._ensure_free_slots(min_free=3, inv_snapshot=inv)
+            after_drop, dropped = self._ensure_free_slots(min_free=3, inv_snapshot=inv)
         finally:
             if not self.bot.timed_out:
                 try:
                     self.bot.call("look", {"yaw": yaw, "pitch": pitch})
                 except (_SkillDeadline, ApiError, httpx.HTTPError):
                     self.bot.stop_pending()
-        receipt = {**detail, "method": "drop_fallback"}
+        receipt = {**detail, "method": "drop_fallback", "drop_origin": status["pos"]}
+        after = self.bot.inventory()
         live = self.bot.status()
         if (
-            live.get("alive") is False or live.get("last_death") != status.get("last_death")
+            live.get("alive") is False or live.get("ready") is False or live.get("last_death") != status.get("last_death")
             or normalize_dimension(live.get("dimension")) != normalize_dimension(status.get("dimension"))
         ):
             return [], {**receipt, "error": "cleanup_life_changed"}
         if not isinstance(after.get("items"), list):
             return [], {**receipt, "error": "cleanup_unconfirmed"}
+        immediate = (
+            _positive_inv_delta(_inventory_counts_from_raw(after_drop), before)
+            if isinstance(after_drop.get("items"), list) else {}
+        )
         removed = _positive_inv_delta(_inventory_counts_from_raw(after), before)
         requested: dict[str, int] = {}
         for row in dropped:
             requested[row["item"]] = requested.get(row["item"], 0) + row["count"]
-        verified = [{"item": name, "count": min(count, removed[name])} for name, count in requested.items() if name in removed]
+        verified, rebounded = [], []
+        for item, count in requested.items():
+            kept_out = min(count, removed.get(item, 0))
+            returned = min(count, immediate.get(item, 0)) - kept_out
+            if kept_out:
+                verified.append({"item": item, "count": kept_out})
+            if returned > 0:
+                rebounded.append({"item": item, "count": returned})
         receipt["empty_slots"] = _compute_empty_slots(after)
+        if rebounded:
+            receipt["rebounded"] = rebounded
         if verified:
             receipt.pop("message", None)
         else:
-            receipt["error"] = "cleanup_unconfirmed"
+            receipt["error"] = "cleanup_rebounded" if rebounded else "cleanup_unconfirmed"
         return verified, receipt
 
 
@@ -1113,30 +1093,31 @@ class _InventoryStationMixin:
         px: int,
         py: int,
         pz: int,
-        item: str = "crafting_table",
+        item: str = "crafting_table", *, dimension: str | None = "overworld",
     ) -> dict[str, Any] | None:
         """Carve a 1-block wall pocket over a solid floor and place a utility block there."""
         air_set = {"air", "cave_air", "void_air"}
-        fluid_or_bedrock = {"water", "lava", "flowing_water", "flowing_lava", "bedrock"}
-        non_solid = air_set | fluid_or_bedrock | {"short_grass", "tall_grass", "leaf_litter"}
-
-        def _blk_name(pos_xyz: list[int]) -> str:
-            res = self.bot.call("get_block", {"pos": pos_xyz})
-            return str(res.get("name") or res.get("block") or "air").removeprefix("minecraft:")
+        terrain = _POCKET_TERRAIN
+        jobs = self.world_memory.get_conversion_jobs(dim=dimension) if self.world_memory is not None else []
+        pending_cells = {tuple(job["pos"]) for job in jobs if job["remaining"] > 0}
 
         for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             floor_pos = [px + dx, py - 1, pz + dz]
             wall_pos = [px + dx, py, pz + dz]
             try:
-                if _blk_name(floor_pos) in non_solid:
+                if tuple(wall_pos) in pending_cells or _cached_block_name(self.bot, *floor_pos) not in terrain:
                     continue
-                w_name = _blk_name(wall_pos)
-                if w_name in fluid_or_bedrock or w_name == "crafting_table":
+                w_name = _cached_block_name(self.bot, *wall_pos)
+                if w_name not in terrain and w_name not in air_set:
                     continue
                 if w_name not in air_set:
                     if w_name in BLOCK_MIN_PICKAXE_TIER or "stone" in w_name or "deepslate" in w_name:
                         self._equip_if_present(tuple(PICKAXE_TIERS))
-                    self.bot.call("dig", {"pos": wall_pos, "collect": True, "stop_on": ["death"]})
+                    dug = self.bot.call("dig", {"pos": wall_pos, "collect": True, "stop_on": ["death"]})
+                    if dug.get("interrupted_by"):
+                        return None
+                    if _cached_block_name(self.bot, *wall_pos) not in air_set:
+                        continue
                 placed = self.bot.call("place", {"item": item, "pos": wall_pos})
                 return {"ok": True, "reused": False, "carved_pocket": wall_pos, **placed}
             except ApiError:
@@ -1397,6 +1378,20 @@ class _InventoryStationMixin:
                     return {"ok": True, "reused": True, "pos": pos}
 
         inv_raw, counts = _inventory_snapshot_and_counts(self.bot)
+        site = None
+        if (target_item == "furnace" and temporary_tables is not None and dim == "overworld" and py < 55
+                and (counts.get("crafting_table", 0) > 0 or _plank_equivalent(counts) >= 4 + reserved_planks)):
+            stance = self._workbench_stance(st)
+            placements = self._workbench_placements()
+            previous = placements.get(stance)
+            if previous is not None:
+                table_count = counts.get("crafting_table", 0)
+                if previous.after is None or not previous.after < previous.before <= table_count:
+                    return previous.retry_required()
+                del placements[stance]
+            site = self._local_workbench_site(st)
+            if site is None:
+                return self._no_safe_utility_position()
         if counts.get("crafting_table", 0) < 1:
             required_planks = 4 + reserved_planks
             recipe_item = target_item or "crafting_table"
@@ -1415,9 +1410,13 @@ class _InventoryStationMixin:
             if wood_shortage is not None or _total_planks(counts) < 4:
                 # Out of wood to build a new crafting_table: check wider 32-block radius & WorldLedger for an already-placed table!
                 distant_candidates: list[list[int]] = []
-                if not force_recarve:
+                table_search = "未能确认 32 格内的工作台。"
+                if force_recarve:
+                    table_search = "备用造台路径未重新查找现有工作台。"
+                else:
                     try:
                         wide_found = self.bot.call("find_blocks", {"radius": 32, "types": ["crafting_table"], "limit": 8})
+                        table_search = "32 格内未发现已放置的 crafting_table。"
                         for wb in sorted(wide_found.get("blocks") or [], key=lambda b: float(b.get("dist", 999))):
                             wpos = wb.get("pos")
                             if isinstance(wpos, list) and len(wpos) >= 3:
@@ -1484,7 +1483,7 @@ class _InventoryStationMixin:
                         "pos": [px, py, pz],
                         "item": target_item,
                         "message": (
-                            f"合成 {target_item} 的原料已在背包中齐备，但 32 格内未发现已放置的 crafting_table 且包内无 4 块木板新建工作台；"
+                            f"合成 {target_item} 的原料已在背包中齐备，但包内无 4 块木板新建工作台。{table_search}"
                             "请返回之前放有 crafting_table 的井口/基地合成，或补充 1 块原木制作工作台。"
                         ),
                     }
@@ -1548,6 +1547,8 @@ class _InventoryStationMixin:
         # Leave time to clear a newly placed underground table after crafting.
         if temporary_tables is not None:
             self._reserve_crafting_table_cleanup(py)
+        if site is not None:
+            return self._place_local_workbench(stance, site, temporary_tables)
         side, narrow_lane = self._underground_utility_site(st)
         if dim == "the_nether":
             return self._place_nether_workbench(st, side, narrow_lane, temporary_tables)
@@ -1570,7 +1571,7 @@ class _InventoryStationMixin:
                     return {"ok": True, "reused": False, **placed}
                 except ApiError:
                     continue
-            pocket = self._carve_and_place_table(px, py, pz)
+            pocket = self._carve_and_place_table(px, py, pz, dimension=dim)
             if pocket is not None:
                 self._remember_crafting_table_placement(
                     pocket.get("pos") or pocket.get("carved_pocket"), temporary_tables,

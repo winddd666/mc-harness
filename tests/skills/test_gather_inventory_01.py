@@ -1,4 +1,67 @@
 from tests.skills._common import *  # noqa: F401,F403
+
+
+@pytest.mark.parametrize("ore_count", [1, 2])
+@pytest.mark.parametrize("supported", [False, True])
+def test_mine_blocks_verifies_nether_pickup_support(monkeypatch, ore_count, supported):
+    from mc_agent.harness.mc_tools import McToolset
+
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    origin = [68073.5, 95.0, 68728.5]
+    drop = [68076.5, 95.0, 68728.9]
+    ores = [[68074 + offset, 95, 68728] for offset in range(ore_count)]
+    mined = []
+    moves = []
+    found = False
+
+    def handler(request):
+        nonlocal found
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "status":
+            result = {"pos": drop if found else origin, "dimension": "the_nether", "alive": True, "on_ground": True}
+        elif route == "inventory":
+            items = [{"name": "stone_pickaxe", "count": 1}]
+            if found:
+                items.append({"name": "gold_nugget", "count": 6})
+            result = {"items": items}
+        elif route == "equip":
+            result = {"equipped": "stone_pickaxe"}
+        elif route == "find_blocks":
+            result = {"blocks": [{"pos": pos, "name": "nether_gold_ore", "dist": i + 1}
+                                 for i, pos in enumerate(ores) if pos not in mined]}
+        elif route == "dig":
+            mined.append(body["pos"])
+            result = {"dug": "nether_gold_ore", "gained": {}}
+        elif route == "get_entities":
+            result = {"entities": [] if found else [{"id": 5, "item": "gold_nuggetx6", "pos": drop}]}
+        elif route == "get_block":
+            x, y, z = body.get("pos") or [body[axis] for axis in ("x", "y", "z")]
+            has_floor = y == 94 and (supported or (x, z) == (68073, 68728))
+            result = {"name": "netherrack" if has_floor else "air"}
+        elif route == "move_to":
+            moves.append(body)
+            if not supported:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "no_path"}})
+            found = True
+            result = {"pos": drop}
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        result = json.loads(McToolset(bot).mc_skill_mine_blocks(["nether_gold_ore"], count=ore_count))
+
+    assert result["dug_count"] == ore_count
+    if supported:
+        assert result["ok"] and result["target_gained"] == {"gold_nugget": 6}
+        move, = moves
+        assert [move[axis] for axis in ("x", "y", "z")] == drop
+        assert move["stop_on"] == ["hurt", "death"]
+    else:
+        assert not moves and not result["gained"]
+        assert result["error"] == "no_drops_collected"
+        assert result["nearby_drops"] == [{"item": "gold_nuggetx6", "pos": drop}]
 from tests.skills._common import _SurfaceScoutBackend
 
 def test_mine_blocks_out_of_reach_ranking_and_drop_collection() -> None:
@@ -695,6 +758,6 @@ def test_targeted_drop_recovery_refreshes_each_stack_and_skips_unsafe_routes(mon
         assert moves == [1, 2, 4]
         third = json.loads(toolset.mc_skill_collect_drops(item_types=["diamond"], max_pickups=6))
         assert third["gained"] == {}
-        assert any(row["id"] == 3 and row["reason"] == "retry_cooldown" for row in third["skipped"])
+        assert any(row["id"] == 3 and row["reason"] == "unsafe_route" for row in third["skipped"])
         assert moves == [1, 2, 4]
 

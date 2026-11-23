@@ -276,17 +276,29 @@ class _CraftingMixin:
             row: dict[str, Any] = {"pos": pos, "removed": False, "recovered": 0}
             cleanup.append(row)
             try:
+                pending = self._workbench_placements()
+                tracked = [
+                    stance for stance, attempt in pending.items()
+                    if attempt.pos == tuple(pos) and attempt.observed_block == "crafting_table"
+                ]
                 block = self.bot.call("get_block", {"pos": pos})
                 name = _clean_block(block.get("name") or block.get("block"))
                 if name != "crafting_table":
-                    row["removed"] = name in {"air", "cave_air", "void_air"}
+                    row["observed_block"] = name
                     continue
+                before = _inventory_counts(self.bot).get("crafting_table", 0) if tracked else 0
                 dug = self.bot.call("dig", {"pos": pos, "collect": True, "stop_on": ["death"]})
                 row["removed"] = _clean_block(dug.get("dug")) == "crafting_table"
-                row["recovered"] = int((dug.get("gained") or {}).get("crafting_table", 0))
                 if dug.get("interrupted_by") in _CRAFT_DEATH_CODES:
                     row["error"] = dug["interrupted_by"]
                     break
+                if tracked:
+                    row["recovered"] = max(0, _inventory_counts(self.bot).get("crafting_table", 0) - before)
+                    if row["recovered"] > 0:
+                        for stance in tracked:
+                            pending.pop(stance, None)
+                else:
+                    row["recovered"] = int((dug.get("gained") or {}).get("crafting_table", 0))
             except ApiError as err:
                 row["error"] = err.code
                 if err.code in _CRAFT_INTERRUPTION_CODES:
@@ -366,6 +378,10 @@ class _CraftingMixin:
                     "inventory": initial,
                     "message": f"背包中已有 {item}×{int(initial.get(item, 0))}，无需重复合成；请直接继续下一步。",
                 }
+            if item == "crafting_table":
+                shortage = _wood_budget_shortage(item, initial, plan["required_materials"]["any_planks"])
+                if shortage is not None:
+                    return {**plan, **shortage}
             # Logs/planks and sticks can be prepared automatically, but
             # absent stone/ingots/wool cannot be repaired by rebuilding a table.
             non_wood_missing = {k: v for k, v in plan["missing_materials"].items() if k not in {"stick", "any_planks"}}
@@ -485,6 +501,11 @@ class _CraftingMixin:
                     "requires_replan": True,
                     "message": err.message,
                     **err.context,
+                }
+            if table_res and table_res.get("verified_temporary") and err.code in _WORKBENCH_OPEN_ERRORS:
+                return {
+                    **err.context, "ok": False, "error": err.code, "requires_replan": True,
+                    "message": "已确认临时工作台方块，但无法打开。请换到可接触台面的安全站位再合成。",
                 }
             if item in TABLE_RECIPES and (
                 "windowOpen" in err.message

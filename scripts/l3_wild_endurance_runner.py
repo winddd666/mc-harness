@@ -51,6 +51,7 @@ WT_ROOT = pathlib.Path(__file__).resolve().parents[1]
 MAIN_ROOT = pathlib.Path("/home/xzq/projects/mc")
 sys.path.insert(0, str(WT_ROOT / "src"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from bare_iron_course import _bare_iron_dfs_budget, _guard_bare_iron_crafting  # noqa: E402
 from combat_drill_scenes import COMBAT_DRILL_FOCUS, COMBAT_DRILL_STAGES, combat_drill_ground_cmds, combat_drill_loadout_cmds  # noqa: E402
 
 BOT = "MapTest_01"
@@ -83,7 +84,8 @@ SHINY_GEAR = "minecraft:story/shiny_gear"
 DISTRACT_PIGLIN = "minecraft:nether/distract_piglin"
 OBTAIN_BLAZE_ROD = "minecraft:nether/obtain_blaze_rod"
 OBTAIN_ANCIENT_DEBRIS = "minecraft:nether/obtain_ancient_debris"
-BARE_RESPAWN_SUPPORT = "bedrock"
+RESPAWN_SUPPORT_BLOCK = "bedrock"
+SUPPORTED_SPAWN_STAGES = frozenset({"bare", *COMBAT_DRILL_STAGES}) - {"combat_tunnel"}
 BARE_LANDING_BLOCKS = frozenset({
     "andesite", "bedrock", "calcite", "coarse_dirt", "cobblestone", "deepslate", "diorite", "dirt",
     "granite", "grass_block", "moss_block", "mycelium", "podzol", "rooted_dirt", "snow_block", "stone",
@@ -315,9 +317,9 @@ def _bare_landing_blocks(bot: Any, x: int, y: int, z: int) -> tuple[str, str, st
         return None
 
 
-def _bare_spawn_prefix(x: int, y: int, z: int) -> str:
+def _supported_spawn_prefix(x: int, y: int, z: int) -> str:
     return (
-        f"execute in minecraft:overworld if block {x} {y - 1} {z} minecraft:{BARE_RESPAWN_SUPPORT} "
+        f"execute in minecraft:overworld if block {x} {y - 1} {z} minecraft:{RESPAWN_SUPPORT_BLOCK} "
         f"if block {x} {y} {z} minecraft:air if block {x} {y + 1} {z} minecraft:air run"
     )
 
@@ -992,10 +994,11 @@ def prepare_scene_ground(
     """
     ix, iy, iz = math.floor(sx), int(round(sy)), math.floor(sz)
     cmds: list[str] = []
-    if stage == "bare" and dim == "overworld":
-        # Protect only the verified stand cell against harvesting while the
-        # vanilla spawnpoint continues using this fixed Y for later lives.
-        return [f"execute in minecraft:overworld run setblock {ix} {iy - 1} {iz} minecraft:{BARE_RESPAWN_SUPPORT}"]
+    if stage in SUPPORTED_SPAWN_STAGES and dim == "overworld":
+        cmds.append(f"execute in minecraft:overworld run setblock {ix} {iy - 1} {iz} minecraft:{RESPAWN_SUPPORT_BLOCK}")
+        if stage == "bare":
+            return cmds
+        cmds.append(f"execute in minecraft:overworld run fill {ix} {iy} {iz} {ix} {iy + 1} {iz} minecraft:air")
     if dim == "the_nether":
         # Lava-proof ledge with a lit shelter and a charged anchor for in-Nether respawns.
         # Every command MUST be prefixed with `execute in minecraft:the_nether run` — bare RCON
@@ -1709,9 +1712,9 @@ def build_reset_cmds(
             ]
         )
     else:
-        prefix = "execute in minecraft:overworld run " if stage in {STRONGHOLD_STAGE, *PROBE_STAGES} else ""
-        if stage == "bare":
-            prefix = _bare_spawn_prefix(ix, iy, iz) + " "
+        prefix = "execute in minecraft:overworld run " if stage in {STRONGHOLD_STAGE, *COMBAT_DRILL_STAGES, *PROBE_STAGES} else ""
+        if stage in SUPPORTED_SPAWN_STAGES:
+            prefix = _supported_spawn_prefix(ix, iy, iz) + " "
         cmds.extend(
             [
                 f"{prefix}tp {bot_name} {sx:.1f} {sy:.1f} {sz:.1f}",
@@ -1793,10 +1796,10 @@ def restock_scene(
         )
     else:
         prefix = "execute in minecraft:overworld run"
-        if scene.stage == "bare":
+        if scene.stage in SUPPORTED_SPAWN_STAGES:
             cmds.extend(ground)
             ground = []
-            prefix = _bare_spawn_prefix(ix, iy, iz)
+            prefix = _supported_spawn_prefix(ix, iy, iz)
         cmds.extend(
             [
                 f"{prefix} tp {bot_name} {scene.x:.1f} {scene.y:.1f} {scene.z:.1f}",
@@ -1815,10 +1818,18 @@ def restock_scene(
         cmds.extend(stage_loadout_cmds(bot_name, scene.stage, scene.x, scene.y, scene.z))
     if revoke_advancement is not None:
         cmds.append(f"advancement revoke {bot_name} only {revoke_advancement}")
-    rcon_batch(cmds, timeout=60)
+    replies = rcon_batch(cmds, timeout=60)
+    return_diagnostics = ""
+    if scene.dim == "overworld" and scene.stage in SUPPORTED_SPAWN_STAGES and scene.stage != "bare":
+        return_replies = {}
+        for row in replies or []:
+            action = row.get("cmd", "").rsplit(" run ", 1)[-1].partition(" ")[0]
+            if action in {"setblock", "fill", "tp", "spawnpoint"}:
+                return_replies[action] = row.get("reply", "")[:160]
+        return_diagnostics = f" rcon_replies={json.dumps(return_replies, ensure_ascii=False)}"
     print(
         f"[Scene Restock] {bot_name} stage={scene.stage} reason={reason} restock={clear_inventory} "
-        f"-> ({scene.x:.1f}, {scene.y:.1f}, {scene.z:.1f})",
+        f"-> ({scene.x:.1f}, {scene.y:.1f}, {scene.z:.1f}){return_diagnostics}",
         flush=True,
     )
 
@@ -1886,12 +1897,7 @@ class OverworldProgressGuard:
 
 
 class SceneWatchdog(threading.Thread):
-    """Background death-return + drift-return guard for a single-bot scene slice.
-
-    The LLM episode hook only fires at `curriculum.episode.started`, so a death mid-episode would
-    otherwise leave the bot at the world spawn with an empty inventory until the episode ends.
-    This watchdog polls status every `interval_s` and returns/restocks within one cycle.
-    """
+    """Poll a single scene bot for death and drift, including during an episode."""
 
     def __init__(
         self,
@@ -2282,17 +2288,16 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
     from mc_agent.kb import normalize_dimension
 
     local_fixture = scene.stage in LOCAL_FIXTURE_STAGES
-    bare_start = scene.stage == "bare"
+    supported_spawn = scene.stage in SUPPORTED_SPAWN_STAGES
     drill_start = scene.stage in COMBAT_DRILL_STAGES
-    radius = 2.0 if local_fixture or bare_start else 64.0
+    radius = 2.0 if local_fixture or supported_spawn else 64.0
     stronghold_start = scene.stage == STRONGHOLD_STAGE
     probe_start = scene.stage in PROBE_STAGES
-    sample_limit = 5 if stronghold_start or bare_start or drill_start else 2
+    sample_limit = 5 if stronghold_start or supported_spawn or drill_start else 2
     station = {"brewing_alchemy": "brewing_stand", "enchant_anvil": "enchanting_table"}.get(scene.stage)
     station_pos = [math.floor(scene.x) + 2, round(scene.y), math.floor(scene.z)]
-    if bare_start:
-        station = BARE_RESPAWN_SUPPORT
-        station_pos = [math.floor(scene.x), round(scene.y), math.floor(scene.z)]
+    if supported_spawn:
+        station, station_pos = RESPAWN_SUPPORT_BLOCK, [math.floor(scene.x), round(scene.y), math.floor(scene.z)]
     for i in range(attempts):
         consecutive = 0
         for sample in range(sample_limit):
@@ -2321,7 +2326,7 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
                     and not (st.get("in_water") or st.get("in_lava"))
                 )
             wait_for_ground = False
-            if bare_start or drill_start:
+            if supported_spawn or drill_start:
                 near_xz = math.hypot(dx, dz) <= radius
                 near_anchor = near_xz and abs(dy) <= 1.0
                 inside = near_anchor and st.get("ready") is True and st.get("alive") is not False and _dry_overworld_position(st) is not None
@@ -2341,9 +2346,9 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
                 time.sleep(1.2)
         if consecutive == 2:
             try:
-                if bare_start:
+                if supported_spawn:
                     blocks = _bare_landing_blocks(bot, *station_pos)
-                    actual = BARE_RESPAWN_SUPPORT if blocks == (BARE_RESPAWN_SUPPORT, "air", "air") else str(blocks)
+                    actual = RESPAWN_SUPPORT_BLOCK if blocks == (RESPAWN_SUPPORT_BLOCK, "air", "air") else str(blocks)
                 else:
                     block = bot.call("get_block", {"pos": station_pos}, timeout_s=5.0) if station else {}
                     actual = str((block or {}).get("name") or "").removeprefix("minecraft:")
@@ -2359,7 +2364,7 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
             print(f"[Scene] expected {station} at {station_pos}, got {actual or '?'}", flush=True)
         footing = (
             f" on_ground={st.get('on_ground')} in_water={st.get('in_water')} in_lava={st.get('in_lava')}"
-            if stronghold_start or probe_start or bare_start or drill_start else ""
+            if stronghold_start or probe_start or supported_spawn or drill_start else ""
         )
         print(
             f"[Scene] entry verify failed (attempt {i + 1}/{attempts}) bot={bot_name} "
@@ -2700,37 +2705,6 @@ def _install_bare_iron_guidance() -> None:
     )
 
 
-def _bare_iron_dfs_budget(toolset: Any, goal_count: int) -> int | str:
-    """Measure the remaining first-pickaxe input before opening another iron slice."""
-    from mc_agent.skills import total_owned_counts
-
-    try:
-        inv = toolset.bot.inventory()
-        counts = total_owned_counts(inv) if isinstance(inv.get("items"), list) and inv.get("ready") is not False else None
-    except Exception:
-        counts = None
-    if counts is None:
-        code = "iron_bootstrap_inventory_unavailable"
-        message = "暂未读到可靠背包，先用 mc_inventory 核对铁锭与粗铁，再按首把铁镐缺口安排采掘。"
-    else:
-        deficit = 3 - counts.get("iron_ingot", 0) - counts.get("raw_iron", 0) - 9 * counts.get("iron_block", 0)
-        if counts.get("iron_pickaxe", 0):
-            code = "iron_bootstrap_pickaxe_owned"
-            message = "实包已有铁镐。核对手持与铁器进度。"
-        elif deficit > 0:
-            return max(1, min(int(goal_count), deficit))
-        else:
-            code = "iron_bootstrap_materials_ready"
-            message = (
-                "首把铁镐的铁料已齐。若站位不安全，沿已知通路撤回。"
-                "在安全位置先收已起炉的铁锭，或拆铁块/熔炼缺的铁锭；实包够三锭就合成并验证铁镐。"
-            )
-    return json.dumps({
-        "ok": False, "requires_replan": True, "gained": {}, "stop_reason": code,
-        "error": {"code": code, "message": message},
-    }, ensure_ascii=False)
-
-
 def _bare_iron_cleanup_handlers(toolset: Any) -> tuple[Any, Any]:
     """Prefer a nearby verified chest and measure a whole freed slot after any discard."""
     from mc_agent.harness.world_memory import CONTAINER_BLOCKS
@@ -2855,39 +2829,6 @@ def _bare_iron_cleanup_handlers(toolset: Any) -> tuple[Any, Any]:
     return guarded_drop, store_first
 
 
-def _guard_bare_iron_crafting(toolset: Any, craft: Callable[..., str]) -> Callable[..., str]:
-    from mc_agent.kb import resolve_item_alias
-    from mc_agent.kb.data_1_21_11 import BARE_IRON_STICK_RESERVE_HINT
-    from mc_agent.skills import total_owned_counts
-    from mc_agent.skills.mining._base import _pickaxe_inventory_summary
-
-    def reserve_sticks(count: int) -> bool:
-        timeout_s, imminent = toolset._clamp_tool_budget(2.0, max_s=2.0, min_s=0.0)
-        if imminent:
-            return False
-        try:
-            inv = toolset.bot.call("inventory", method="GET", timeout_s=timeout_s, allow_reauth=False)
-            if not isinstance(inv, dict) or inv.get("ready") is False or not isinstance(inv.get("items"), list):
-                return False
-            counts = total_owned_counts(inv)
-            iron = counts.get("iron_ingot", 0) + counts.get("raw_iron", 0) + 9 * counts.get("iron_block", 0)
-            sticks_after = counts.get("stick", 0) - 2 * max(1, min(64, int(count)))
-            iron_ready = iron >= 3 and not counts.get("iron_pickaxe")
-            return iron_ready and sticks_after < 2 and _pickaxe_inventory_summary(inv)[1] >= 2
-        except Exception:
-            return False
-
-    def guarded(item: str, count: int = 1, **kwargs: Any) -> str:
-        if resolve_item_alias(item) == "stone_pickaxe" and reserve_sticks(count):
-            return json.dumps({
-                "ok": False, "requires_replan": True,
-                "error": {"code": "first_iron_pickaxe_sticks_reserved", "message": BARE_IRON_STICK_RESERVE_HINT},
-            }, ensure_ascii=False)
-        return craft(item=item, count=count, **kwargs)
-
-    return guarded
-
-
 def _install_dfs_course_guard(
     toolset: Any, advancement: str, ore: str, target_y: int, *, max_tunnel_steps: int | None = None,
 ) -> None:
@@ -2936,7 +2877,7 @@ def _install_dfs_course_guard(
             if str(action or "explore").strip().lower() == "explore" and target_name in {
                 "iron", "raw_iron", "iron_ingot", "iron_ore", "deepslate_iron_ore",
             }:
-                budget = _bare_iron_dfs_budget(toolset, goal_count)
+                budget = _bare_iron_dfs_budget(toolset, goal_count, target_y)
                 if isinstance(budget, str):
                     return budget
                 goal_count = budget
@@ -3176,13 +3117,10 @@ def _scene_supervisor_class(base: type, stage: str, focus_episodes: int) -> type
     return SceneFocusSupervisor
 
 
-def install_scene_focus(stage: str, episodes: int = 2, *, scene: SceneAnchor | None = None) -> bool:
-    """Force the first `episodes` curriculum picks to a stage-specific target (SCENE-001).
-
-    `CurriculumSupervisor.run()` resolves `select_next_target` from the module namespace at call
-    time, so wrapping that module function is enough — no core `harness/` edits. After the focus
-    budget is exhausted the original selector takes over again.
-    """
+def install_scene_focus(
+    stage: str, episodes: int = 2, *, scene: SceneAnchor | None = None, reset_drill: Callable[[], None] | None = None,
+) -> bool:
+    """Use the stage's focused targets, preparing a fresh encounter before a drill pick."""
     spec = SCENE_FOCUS.get(stage)
     if episodes <= 0 or (not spec and stage not in {DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE}):
         return False
@@ -3238,21 +3176,28 @@ def install_scene_focus(stage: str, episodes: int = 2, *, scene: SceneAnchor | N
         remaining = int(spec.get("episodes", episodes))
     original = cur.select_next_target
     portal_playbook = cur.CURRICULUM_PLAYBOOKS[ENTER_NETHER] if stage == "probe_obsidian_portal" else None
+    drill_needs_reset = reset_drill is not None
 
     def _wrapped(bot: Any, **kwargs: Any):
-        nonlocal remaining
+        nonlocal remaining, drill_needs_reset
         if remaining is None or remaining > 0:
+            if drill_needs_reset and reset_drill is not None:
+                reset_drill()
+                drill_needs_reset = False
             frontier = cur.compute_advancement_frontier(bot, limit=50)
             completed = frontier.get("completed_ids") or []
             for target in targets:
                 if target.advancement_id not in completed:
                     if remaining is not None:
                         remaining -= 1
+                    drill_needs_reset = reset_drill is not None
                     if portal_playbook is not None:
                         # Keep the standard key for material-progress accounting while the
                         # supervisor uses the scene playbook for this focused episode.
                         cur.CURRICULUM_PLAYBOOKS[ENTER_NETHER] = target
                     return target, frontier
+            if reset_drill is not None:
+                raise RuntimeError("Combat drill advancement reset has not been observed")
             remaining = 0
         if portal_playbook is not None:
             cur.CURRICULUM_PLAYBOOKS[ENTER_NETHER] = portal_playbook
@@ -3774,7 +3719,17 @@ def _run_live(args: argparse.Namespace) -> int:
             _install_nether_barter_guidance()
             _install_dfs_course_guard(toolset, OBTAIN_ANCIENT_DEBRIS, "ancient_debris", 15, max_tunnel_steps=3)
         _install_enchant_guidance()
-        install_scene_focus(args.stage, args.focus_episodes, scene=scene)
+
+        def _reset_combat_drill() -> None:
+            restock_scene(
+                bot_name, scene, reason="combat_drill_episode_reset", clear_inventory=True,
+                revoke_advancement=SCENE_FOCUS[scene.stage]["advancement_id"],
+            )
+            if not verify_scene_entry(bot, bot_name, scene, attempts=1):
+                raise RuntimeError("Combat drill entry could not be verified after reset")
+
+        reset_drill = _reset_combat_drill if scene.stage in COMBAT_DRILL_STAGES else None
+        install_scene_focus(args.stage, args.focus_episodes, scene=scene, reset_drill=reset_drill)
         if portal_guard is not None:
             from mc_agent.harness import curriculum as cur
 
@@ -3834,9 +3789,7 @@ def _run_live(args: argparse.Namespace) -> int:
                     toolset, scene, dimension=st_cur.get("dimension"), pos=p_cur, supervisor=sup,
                     alternate_anchors=shared_anchors,
                 )
-                if scene.stage in COMBAT_DRILL_STAGES:
-                    restock_scene(bot_name, scene, reason="combat_drill_episode_reset", clear_inventory=True, revoke_advancement="minecraft:adventure/kill_a_mob")
-                elif wrong_dim or (scene.dim in dim_cur and dist > scene.drift_limit):
+                if wrong_dim or (scene.dim in dim_cur and dist > scene.drift_limit):
                     restock_scene(bot_name, scene, reason="episode_anchor_pullback")
                     print(
                         f"[Scene Pullback] {bot_name} dim={dim_cur} dist={dist:.0f}m -> reset to "
@@ -3960,9 +3913,9 @@ def _run_live(args: argparse.Namespace) -> int:
             "guardian_totals": guardian_totals,
             "curriculum_summary": summary,
         }
-        if scene.stage == "bare":
+        if scene.stage in SUPPORTED_SPAWN_STAGES:
             payload["scene"]["respawn_support"] = {
-                "block": f"minecraft:{BARE_RESPAWN_SUPPORT}",
+                "block": f"minecraft:{RESPAWN_SUPPORT_BLOCK}",
                 "pos": [math.floor(sx), round(sy) - 1, math.floor(sz)],
             }
             if entry_used_reserve:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from mc_agent.skills.mining._budget import _MiningDeadline
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
@@ -73,10 +74,6 @@ from mc_agent.skills.mining._base import (
     FLUID_ABORT_REASONS,
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
-    _MiningDeadline,
-    _CollarResupplyDeadline,
-    _MiningLifeChanged,
-    _BudgetSession,
     normalize_dfs_strategy,
     BranchSpec,
     ShaftEdge,
@@ -586,11 +583,9 @@ class _CollarRadarMixin:
         deadline: float | None = None,
         min_hp_ref: list[float] | None = None,
     ) -> tuple[int, int, int]:
-        cands = self._find_solid_collar_candidates(
-            cur_pos,
-            geofence=geofence,
-            avoid_exhausted=True,
-            radius=28,
+        # At depth the level tunnel below checks each foothold and keeps the current elevation.
+        cands = [] if self._below_collar_relocation_height(cur_pos[1]) else self._find_solid_collar_candidates(
+            cur_pos, geofence=geofence, avoid_exhausted=True, radius=28,
         )
         for stand in cands[:5]:
             try:
@@ -646,6 +641,8 @@ class _CollarRadarMixin:
                     raise
                 turned_after_timeout = True
                 continue
+            if drift["end_anchor"] != drift["waypoints"][-1]:
+                return cur_pos
             if int(drift["steps_done"]) >= 4:
                 self.relocations_count += 1
                 return tuple(drift["end_anchor"])
@@ -759,7 +756,25 @@ class _CollarRadarMixin:
         dirs_final = self._probe_collar_dirs(pos, geofence=geofence, blockers=blockers)
         if dirs_final:
             return pos, dirs_final, None
-        return pos, [], {"stop_reason": "no_viable_collar_direction", "collar_blockers": blockers}
+        return self._recover_collar_side_step(pos, blockers, geofence=geofence, deadline=deadline, min_hp_ref=min_hp_ref)
+
+
+    def _align_legacy_soul_sand_collar(self, status: dict[str, Any]) -> None:
+        support = status.get("soul_sand_support")
+        collar = self.nodes.get(self.collar_node_id)
+        # An unconnected entry can be corrected without changing the geometry of a saved edge.
+        if (support is None or len(self.nodes) != 1 or collar is None or collar.kind != "collar"
+                or collar.anchor != support or any(b.completed_waypoints for b in collar.branches)):
+            return
+        collar.anchor = _floor_pos(status["pos"])
+        if self.collar_ceiling_y is None or collar.anchor[1] > self.collar_ceiling_y:
+            self.collar_ceiling_y = collar.anchor[1]
+        self._record_corridor(collar.anchor)
+
+
+    def _is_current_soul_sand_support(self, cell: tuple[int, int, int]) -> bool:
+        scoped = self._budget_session
+        return scoped is not None and scoped.last_status.get("soul_sand_support") == cell
 
 
     def _try_restore_saved_shaft(
@@ -909,6 +924,31 @@ class _CollarRadarMixin:
             return False
         return True
 
+
+    def _recover_failed_shaft_rejoin(
+        self, node: ShaftNode, pos: tuple[int, int, int], reason: str | None, *, min_hp_ref: list[float],
+    ) -> bool:
+        if reason != "cannot_reach_nearest_node" or pos[1] > node.anchor[1]:
+            return False
+        deep_branch = self._active_deep_branch_pending()
+        if pos[1] == node.anchor[1] or (not deep_branch and node.kind == "spine" and math.dist(pos, node.anchor) <= 3.5):
+            # A nearby ledge above the target can offer a dry descent even close to the collar.
+            return (
+                pos[1] > self.target_y + 10
+                and _floor_pos(self.bot.status()["pos"]) == pos
+                and self._resume_explore_at_depth(node, pos, min_hp_ref=min_hp_ref)
+            )
+        if not deep_branch:
+            return False
+        current = _floor_pos(self.bot.status()["pos"])
+        if current[1] > pos[1]:
+            return False
+        if pos[1] > self.target_y + SPINE_DESCEND_MIN_DELTA:
+            return self._resume_explore_at_depth(node, current, min_hp_ref=min_hp_ref)
+        # Ore collection can leave the bot on a dry ledge just below the working spine.
+        if node.kind == "spine" and node.anchor[1] - current[1] <= SCAN_BAND:
+            return self._resume_local_branch(node.node_id, min_hp_ref=min_hp_ref)
+        return False
 
     def _scan_target_drops(self, expected_drops: set[str] | frozenset[str]) -> list[dict[str, Any]]:
         entities = self.bot.call("get_entities", {"radius": 6, "types": ["item"]}).get("entities") or []

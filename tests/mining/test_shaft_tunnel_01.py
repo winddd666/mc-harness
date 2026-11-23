@@ -622,6 +622,58 @@ def test_collar_approach_stops_when_mining_slice_loses_its_starting_life(outcome
         assert engine.collar_node_id is None and not world.dig_log
 
 
+@pytest.mark.parametrize("confirmed_steps", [0, 2])
+def test_failed_stair_descent_keeps_the_landing_out_of_the_return_route(monkeypatch, confirmed_steps) -> None:
+    clock = _MiningClock()
+    start = (0, 24, 0)
+    missed = (confirmed_steps + 1, 23 - confirmed_steps, 0)
+    displaced = (confirmed_steps + 4, 8, 1)
+    dropped_pos = [displaced[0] + 0.5, float(displaced[1]), displaced[2] + 0.5]
+    world = _MockMineWorld(start_pos=(0.5, 24.0, 0.5), surface_y=64)
+    world.blocks[start] = world.blocks[(0, 25, 0)] = "air"
+    world.blocks[displaced] = world.blocks[(displaced[0], 9, displaced[2])] = "air"
+    requested_steps = []
+
+    def handler(request):
+        clock.now += 0.025
+        if request.url.path.endswith("/move_to"):
+            body = json.loads(request.content)
+            if all(axis in body for axis in "xyz"):
+                cell = tuple(math.floor(body[axis]) for axis in "xyz")
+                requested_steps.append(cell)
+                if cell == missed:
+                    world.pos[:] = dropped_pos
+                    return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.monotonic", clock.monotonic)
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", clock.sleep)
+    confirmed = (confirmed_steps, 24 - confirmed_steps, 0)
+    with BotSession("tok", bot_username="PreserveStairAfterFall", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine._init_collar(start, target_y=16, geofence=None, viable_dirs=["east"])
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20, strategy="fishbone")
+
+        assert result["pos_after"] == dropped_pos
+        assert displaced not in engine.known_corridor_positions
+        assert result["stop_reason"] == "movement_not_confirmed"
+        assert requested_steps[-1] == missed
+        tip = engine.nodes[engine.active_node_id]
+        assert tip.anchor == confirmed and tip.branches[0].status == "pending"
+        if confirmed_steps:
+            assert tip.edge_from_parent.waypoints == [start, confirmed]
+        else:
+            assert tip.edge_from_parent is None
+
+        world.pos[:] = [confirmed[0] + 0.5, float(confirmed[1]), 0.5]
+        prior_digs = list(world.dig_log)
+        retreat = engine.run(action="return_collar")
+
+    assert retreat["stop_reason"] == "returned_to_collar"
+    assert world.pos == [0.5, 24.0, 0.5]
+    assert world.dig_log == prior_digs
+
+
 @pytest.mark.parametrize("connected", [True, False])
 def test_interrupted_descent_recovers_a_confirmed_stair_after_a_brief_detour(monkeypatch, connected: bool) -> None:
     import mc_agent.skills.mining_dfs as mining
