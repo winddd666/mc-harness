@@ -174,6 +174,16 @@ def analyze_slot(slot_dir: pathlib.Path) -> dict[str, Any]:
                 guardian_preempts += 1
                 if ev.get("pos"):
                     last_pos = ev.get("pos")
+                reasons = ev.get("reasons") or []
+                if any("death" in str(r).lower() for r in reasons):
+                    deaths.append({
+                        "file": ef.name,
+                        "line": lineno,
+                        "pos": ev.get("pos") or last_pos,
+                        "cause": ",".join(str(r) for r in reasons),
+                        "last_tools": list(recent_tools[-3:]),
+                        "guardian_acts": list(last_guardian_acts),
+                    })
             elif etype == "guardian.action.completed":
                 act = str(ev.get("action") or "?")
                 last_guardian_acts.append(f"{act}:{'ok' if ev.get('ok') else 'fail'}")
