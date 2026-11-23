@@ -1420,6 +1420,39 @@ class _LavaCoverFleeMixin:
         return retreat_result(st_final)
 
 
+    def guard_zombified_piglin_pursuit(
+        self, landing: dict[str, Any], trigger: ThreatTrigger, retreats: Sequence[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        if (
+            trigger.get("hurt_source") != "mob_attack" or _clean_block_name(trigger.get("primary_type")) != "zombified_piglin"
+            or str(landing.get("dimension") or "").removeprefix("minecraft:") != "the_nether"
+            or not any(step.get("ok") for step in retreats)
+        ):
+            return None
+        hp, nearest, offhand = landing.get("health"), landing.get("nearest_hostile"), landing.get("offhand")
+        if (
+            landing.get("on_ground") is not True or landing.get("ready") is not True or landing.get("alive") is not True
+            or any(landing.get(key) for key in ("in_lava", "in_water", "submerged", "busy"))
+            or not isinstance(hp, (int, float)) or not 0 < hp <= 6.0
+            or not isinstance(offhand, dict) or _clean_block_name(offhand.get("name")) != "shield"
+            or not isinstance(nearest, dict) or _clean_block_name(nearest.get("name")) != "zombified_piglin"
+            or not isinstance(nearest.get("id"), int) or nearest.get("blocked_by_wall") is True
+            or not isinstance(nearest.get("dist"), (int, float)) or not 0 < nearest["dist"] <= 5.5
+        ):
+            return None
+        entity_id = nearest["id"]
+        result = {"action": "guard_zombified_piglin_pursuit", "entity_id": entity_id, "ok": False}
+        try:
+            facing = self.bot.call("look", {"entity_id": entity_id}, timeout_s=0.35, allow_reauth=False)
+            if facing.get("ok") is not False:
+                posture = self.bot.call(
+                    "posture", {"shield": True, "sneak": False, "jump": False}, timeout_s=0.35, allow_reauth=False,
+                )
+                result["ok"] = posture.get("blocking") is True
+        except (ApiError, httpx.HTTPError):
+            pass
+        return result
+
     def step_away_from_melee(
         self, status: dict[str, Any], threat_pos: Sequence[float], *, deadline: float, target_id: int | None = None,
     ) -> dict[str, Any]:

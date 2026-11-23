@@ -1383,6 +1383,14 @@ class _PreemptionMixin:
                 "primary_pos": nh_pos,
                 "distance": nh_dist,
             }
+            if nh_name == "zombified_piglin" and other_hurts[-1].get("source") == "mob_attack":
+                hit = other_hurts[-1]
+                attacker = hit.get("source_entity") or hit.get("likely_attacker")
+                attacker_name, _, _, _ = self._extract_hostile_info({"nearest_hostile": attacker})
+                if attacker_name in {"", nh_name} and not any(
+                    event.get("type") in {"death", "death_loop", "spawn", "disconnected"} for event in fresh
+                ):
+                    boundary_trigger["hurt_source"] = "mob_attack"
 
         hp = float(status.get("health") or 20.0)
         food = int(status.get("food") or 20)

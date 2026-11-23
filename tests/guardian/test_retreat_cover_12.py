@@ -249,3 +249,73 @@ def test_ob3_night_retreat_continues_when_short_step_does_not_gain_clearance(mon
         assert len(followups) == 1
     assert len(controls) == (2 if scene == "pursuit" else 1)
 
+
+@pytest.mark.parametrize("scene", ["pursuit", "distant", "airborne", "new_life", "other_damage", "unattributed_mob", "no_hurt", "face_failed"])
+def test_nether_boundary_refaces_a_zombified_piglin_after_melee_and_retreat(monkeypatch, scene):
+    first = {"id": 2888836, "name": "zombified_piglin", "dist": 1.2, "pos": [61739.4, 66, 62646.5]}
+    landing = [61745.3, 66, 62646.5]
+    shield = {"name": "shield", "count": 1}
+    status = {
+        "pos": [61738.2, 66, 62646.5], "dimension": "the_nether", "last_death": {"t": 1},
+        "on_ground": True, "ready": True, "alive": True, "health": 4.7, "food": 20,
+        "is_day": True, "blocking": True, "offhand": shield, "nearest_hostile": first,
+    }
+    target = {"id": 2888837, "name": "zombified_piglin", "dist": 6.1 if scene == "distant" else 4.7}
+    post_retreat_looks = []
+    post_retreat_postures = []
+
+    class NetherBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                if kwargs["params"]["since"] or scene == "no_hurt":
+                    return {"events": []}
+                hurt = {"seq": 1, "type": "hurt", "source": "arrow" if scene == "other_damage" else "mob_attack"}
+                if scene == "unattributed_mob":
+                    hurt["source_entity"] = {"id": 2, "name": "piglin"}
+                return {"events": [hurt]}
+            if action == "inventory":
+                return {"items": [], "offhand": shield}
+            if action == "get_entities":
+                return {"entities": [first]}
+            if action == "look" and status["pos"] == landing:
+                post_retreat_looks.append(body["entity_id"])
+                if scene == "face_failed":
+                    raise ApiError("no_such_entity", "target left")
+            if action == "posture":
+                if status["pos"] == landing:
+                    post_retreat_postures.append(body)
+                status["blocking"] = bool(body.get("shield"))
+                return {"blocking": status["blocking"]}
+            assert action not in {"attack", "move_to", "dig", "place"}
+            return {"ok": True}
+
+    def flee(*_args, **_kwargs):
+        status.update(pos=landing, nearest_hostile=target, on_ground=scene != "airborne")
+        if scene == "new_life":
+            status["last_death"] = {"t": 2}
+        return {"ok": True, "mode": "flee", "pos_after": landing, "moved_dist": 7.11}
+
+    events = []
+    guard = GenerationGuard(NetherBot(), EventSink(events.append), checkpoint=lambda: None)
+    monkeypatch.setattr(guard.combat_env, "arena_snapshot", lambda _pos: {"enclosure": "surface"})
+    monkeypatch.setattr(guard.combat_env, "flee", flee)
+    guard.stabilize_after_tools()
+
+    reactions = [event["result"] for event in events if event["type"] == "guardian.action.completed"
+                 and event["action"] == "boundary_subcortical_combat"]
+    if scene == "no_hurt":
+        assert reactions == []
+        return
+    result, = reactions
+    followups = [action for action in result["actions"] if action["action"] == "guard_zombified_piglin_pursuit"]
+    attempted = scene in {"pursuit", "face_failed"}
+    assert post_retreat_looks == ([target["id"]] if attempted else [])
+    assert bool(followups) is attempted
+    if attempted:
+        assert followups[0]["ok"] is (scene == "pursuit")
+    assert result["latched_guard"] is (scene == "pursuit")
+    if scene == "pursuit":
+        assert post_retreat_postures == [{"shield": True, "sneak": False, "jump": False}]
+

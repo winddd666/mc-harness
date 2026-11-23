@@ -1192,8 +1192,7 @@ class SubcorticalInstinctController:
         # 3) Ranged shooter / swarm / low-HP / unarmed -> seal shaft, close-rush with shield, bunker, or cover/flee
         else:
             self._equip_best_weapon_and_shield(env, counts, has_shield, held_name)
-            snap = env.arena_snapshot(pos)
-            enclosure = snap["enclosure"]
+            enclosure = env.arena_snapshot(pos)["enclosure"]
             has_weapon = any(counts.get(w, 0) > 0 or held_name == w for w in MELEE_WEAPON_ORDER)
             pursuer_id = None
             if (
@@ -1316,7 +1315,7 @@ class SubcorticalInstinctController:
                     and not (primary or {}).get("blocked_by_wall")
                 )
                 if (
-                    snap["enclosure"] in {"open_cave", "carved_shaft"}
+                    enclosure in {"open_cave", "carved_shaft"}
                     and env.skills is not None
                     and not exposed_melee
                     and mob_name not in {"blaze", "ghast"}
@@ -1335,7 +1334,7 @@ class SubcorticalInstinctController:
                     self._recent_flee_streak = 0
                 # A vertical bunker takes several digs while a surface attacker can close in.
                 exposed_to_lethal_melee = (
-                    snap["enclosure"] == "surface"
+                    enclosure == "surface"
                     and hp <= 4.0
                     and not has_shield
                     and exposed_melee
@@ -1859,6 +1858,9 @@ class SubcorticalInstinctController:
             latched_guard = False
             if mode != "creeper_evade" and _combat_status_unavailable(st_post):
                 mode = "life_unavailable"
+        elif not latched_guard and mode == "cover_or_flee" and (guard := env.guard_zombified_piglin_pursuit(st_post, trigger, retreats)):
+            actions.append(guard)
+            latched_guard = guard["ok"]
         final_health = st_post.get("health")
         release_unready_shield = (
             st_post.get("ready") is False and st_post.get("alive") is True and st_post.get("blocking") is True
@@ -1956,4 +1958,3 @@ class CombatControllerSlot:
                 except Exception as error:
                     if _is_control_signal(error):
                         raise
-
