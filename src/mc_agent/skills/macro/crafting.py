@@ -114,6 +114,10 @@ from mc_agent.skills.macro._base import (
 )
 
 
+_CRAFT_DEATH_CODES = ("death", "dead")
+_CRAFT_INTERRUPTION_CODES = (*_CRAFT_DEATH_CODES, "hurt", "interrupted", "not_connected", "action_quarantined")
+
+
 class _CraftingMixin:
     def craft_gear(
         self,
@@ -177,10 +181,14 @@ class _CraftingMixin:
             released = session.stop_pending()
             if temporary_tables and (not pending or released):
                 session.timed_out = False
-        interruptions = ("death", "hurt", "interrupted", "not_connected", "action_quarantined")
+        interruption = result.get("error")
+        if result.get("interrupted_by") in _CRAFT_DEATH_CODES:
+            interruption = result["interrupted_by"]
+        if interruption not in _CRAFT_INTERRUPTION_CODES:
+            interruption = None
         cleanup = []
         if temporary_tables:
-            blocked = result.get("error") if result.get("error") in interruptions else None
+            blocked = interruption
             if session is not None and session.timed_out:
                 blocked = blocked or "cleanup_deadline_or_pending"
             if blocked:
@@ -196,14 +204,25 @@ class _CraftingMixin:
             if not slot and (not already_owned or equip_item == "golden_boots"):
                 slot = DEFAULT_EQUIP_SLOTS.get(equip_item)
             result["equipped_slot"] = None
-            blocked = next((row["error"] for row in cleanup if row.get("error") in interruptions), None)
+            interruption = next(
+                (row["error"] for row in cleanup if row.get("error") in _CRAFT_INTERRUPTION_CODES), interruption,
+            )
             if slot:
-                if blocked:
-                    result["equip_error"] = {"code": blocked, "message": "装备请求因动作中断而未执行。"}
+                if interruption:
+                    result["equip_error"] = {"code": interruption, "message": "装备请求因动作中断而未执行。"}
                 else:
                     result.update(scoped._equip_crafted_gear(equip_item, slot, already_owned=already_owned))
                 if already_owned and result.get("equip_error"):
                     result.update(ok=False, requires_replan=True)
+            equip_error = (result.get("equip_error") or {}).get("code")
+            if interruption in _CRAFT_DEATH_CODES or equip_error in _CRAFT_DEATH_CODES:
+                if "inventory" in result:
+                    result["inventory_before_interrupt"] = result.pop("inventory")
+                result.update(
+                    ok=False, error="life_changed", stop_reason="life_changed", requires_replan=True,
+                    craft_completed=not already_owned,
+                    message="动作因死亡中断。请在复活就绪后重查背包，再决定下一步。",
+                )
         if session is not None and owns_budget:
             if session.timed_out:
                 session.stop_pending()
@@ -227,7 +246,9 @@ class _CraftingMixin:
         try:
             observed = equipped_item() if already_owned else {}
             if _clean_block(observed.get("name")) != item:
-                self.bot.call("equip", {"item": item, "slot": slot})
+                equipped = self.bot.call("equip", {"item": item, "slot": slot})
+                if equipped.get("interrupted_by") in _CRAFT_DEATH_CODES:
+                    return {"equip_error": {"code": equipped["interrupted_by"], "message": "装备因死亡中断。"}}
                 observed = equipped_item()
         except (ApiError, _SkillDeadline, httpx.HTTPError) as err:
             code = "time_budget" if isinstance(err, (_SkillDeadline, httpx.TimeoutException)) else getattr(err, "code", type(err).__name__)
@@ -263,9 +284,12 @@ class _CraftingMixin:
                 dug = self.bot.call("dig", {"pos": pos, "collect": True, "stop_on": ["death"]})
                 row["removed"] = _clean_block(dug.get("dug")) == "crafting_table"
                 row["recovered"] = int((dug.get("gained") or {}).get("crafting_table", 0))
+                if dug.get("interrupted_by") in _CRAFT_DEATH_CODES:
+                    row["error"] = dug["interrupted_by"]
+                    break
             except ApiError as err:
                 row["error"] = err.code
-                if err.code in ("death", "hurt", "interrupted", "not_connected", "action_quarantined"):
+                if err.code in _CRAFT_INTERRUPTION_CODES:
                     break
             except (_SkillDeadline, httpx.HTTPError):
                 row["error"] = "cleanup_unconfirmed"

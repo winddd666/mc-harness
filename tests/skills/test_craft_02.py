@@ -83,6 +83,79 @@ def test_craft_gear_clears_its_own_table_from_a_narrow_mine(monkeypatch, placeme
     assert clock[0] <= 26.0
 
 
+@pytest.mark.parametrize("phase", [
+    "alive", "craft", "cleanup_dead", "cleanup_death", "cleanup_partial", "equip", "equip_partial",
+])
+def test_craft_gear_separates_completed_furnace_from_life_loss(phase):
+    from mc_agent.harness.mc_tools import McToolset
+
+    table = [1, 15, 0]
+    bag = {"cobblestone": 8, "crafting_table": 1}
+    writes = []
+    equip_interrupted = phase in {"equip", "equip_partial"}
+
+    def handle(request):
+        route = request.url.path.rsplit("/", 1)[-1]
+        if route in {"place", "craft", "dig", "equip"}:
+            writes.append(route)
+        if route == "status":
+            result = {"pos": [0.5, 15, 0.5], "dimension": "overworld", "alive": True, "health": 20}
+        elif route == "inventory":
+            result = {"items": [{"name": item, "count": n} for item, n in bag.items()]}
+        elif route == "find_blocks":
+            result = {"blocks": []}
+        elif route == "place":
+            del bag["crafting_table"]
+            result = {"placed": "crafting_table", "pos": table}
+        elif route == "craft":
+            del bag["cobblestone"]
+            bag["furnace"] = 1
+            result = {"crafted": "furnace", "gained": 1, "inventory": bag.copy()}
+            if phase == "craft":
+                result["interrupted_by"] = "death"
+                bag.clear()
+        elif route == "get_block":
+            result = {"name": "crafting_table"}
+        elif route == "dig" and (phase in {"alive", "cleanup_partial"} or equip_interrupted):
+            result = {"dug": "crafting_table", "gained": {"crafting_table": 1}}
+            if phase == "cleanup_partial":
+                result["interrupted_by"] = "death"
+                bag.clear()
+        elif route == "equip" and phase == "equip_partial":
+            bag.clear()
+            result = {"interrupted_by": "death"}
+        elif route in {"dig", "equip"}:
+            bag.clear()
+            code = "death" if phase == "cleanup_death" else "dead"
+            return httpx.Response(200, json={"ok": False, "error": {"code": code, "message": "arrow"}})
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handle)) as bot:
+        result = json.loads(McToolset(bot).mc_skill_craft_gear(
+            "furnace", equip_slot="hand" if phase == "cleanup_death" or equip_interrupted else None,
+        ))
+
+    assert result["gained"] == 1 and result["crafted"] == "furnace"
+    if phase == "alive":
+        assert result["ok"] and result["inventory"] == {"furnace": 1}
+        assert result["crafting_table_cleanup"] == [{"pos": table, "removed": True, "recovered": 1}]
+        assert writes == ["place", "craft", "dig"]
+    else:
+        assert not result["ok"] and result["requires_replan"] and result["craft_completed"]
+        assert result["stop_reason"] == "life_changed"
+        assert result["inventory_before_interrupt"] == {"furnace": 1}
+        assert "inventory" not in result and not bag
+        if not equip_interrupted:
+            cleanup, = result["crafting_table_cleanup"]
+            assert cleanup["error"] == ("dead" if phase == "cleanup_dead" else "death")
+            assert cleanup["removed"] is (phase == "cleanup_partial")
+        assert writes == ["place", "craft"] + ([] if phase == "craft" else ["dig"]) + (
+            ["equip"] if equip_interrupted else []
+        )
+
+
 @pytest.mark.parametrize("bag,table,count,shortage", [
     ({"oak_log": 2}, "absent", 1, (9, 8)),
     ({"oak_planks": 6, "stick": 4}, "absent", 1, (7, 6)),
