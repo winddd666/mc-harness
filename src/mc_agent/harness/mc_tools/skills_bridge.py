@@ -855,6 +855,7 @@ class _SkillsBridgeMixin:
         max_duration_s: float = 32.0,
     ) -> str:
         norm_target = str(target or "").strip().lower().removeprefix("minecraft:")
+        norm_action = str(action or "").strip().lower()
         eff_target_y = target_y
         clamped_from: int | None = None
         if norm_target in {"diamond", "diamond_ore", "deepslate_diamond_ore"} and target_y is not None:
@@ -884,7 +885,7 @@ class _SkillsBridgeMixin:
             recovered = None
             pickup = None
             duration_s = eff_duration_s
-            if str(action or "").strip().lower() == "explore":
+            if norm_action == "explore":
                 pickup = self._collect_observed_mining_drops(target, min(6.0, duration_s - 6.0))
                 if pickup is not None:
                     gained = pickup["gained"]
@@ -928,7 +929,8 @@ class _SkillsBridgeMixin:
                 # call _ensure_free_slots; enforce retention caps here.
                 cleanup_budget = min(8.0, started + eff_duration_s + 3.0 - time.monotonic())
                 if cleanup_budget > 0:
-                    cleaned, cleanup = self.skills.clean_mining_inventory(cleanup_budget)
+                    return_route_active = norm_action == "return_collar" and res.get("collar_reached") is not True
+                    cleaned, cleanup = self.skills.clean_mining_inventory(cleanup_budget, allow_drop=not return_route_active)
                     if cleaned:
                         res["inventory_cleaned"] = cleaned
                     if cleanup is not None:

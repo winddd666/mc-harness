@@ -461,7 +461,9 @@ class _InventoryStationMixin(_WorkbenchMixin):
         return latest if isinstance(latest, dict) else inv, stored
 
 
-    def clean_mining_inventory(self, max_duration_s: float) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    def clean_mining_inventory(
+        self, max_duration_s: float, *, allow_drop: bool = True,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
         session = _SkillBudgetSession(self.bot, max_duration_s, single_attempt=True)
         scoped = copy(self)
         scoped.bot = session
@@ -475,6 +477,9 @@ class _InventoryStationMixin(_WorkbenchMixin):
             stored, detail = scoped._stash_mining_clutter(inv, 3, status=status)
             if not over_cap or stored or detail.get("method") != "no_safe_storage" or detail.get("error"):
                 return stored, detail
+            if not allow_drop:
+                return [], {**detail, "error": "cleanup_return_route_active",
+                            "message": "仍在沿矿道回撤。可先箱存超量方块，抵达井口并确认能安全离开掉落范围后再丢弃。"}
             yaw = status.get("yaw")
             origin = status.get("pos")
             if (
