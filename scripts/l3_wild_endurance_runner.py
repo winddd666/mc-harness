@@ -998,6 +998,7 @@ def prepare_scene_ground(
         cmds.append(f"execute in minecraft:overworld run setblock {ix} {iy - 1} {iz} minecraft:{RESPAWN_SUPPORT_BLOCK}")
         if stage == "bare":
             return cmds
+        cmds.append(f"execute in minecraft:overworld run fill {ix} {iy} {iz} {ix} {iy + 1} {iz} minecraft:air")
     if dim == "the_nether":
         # Lava-proof ledge with a lit shelter and a charged anchor for in-Nether respawns.
         # Every command MUST be prefixed with `execute in minecraft:the_nether run` — bare RCON
