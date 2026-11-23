@@ -172,16 +172,21 @@ def test_arrow_interrupt_with_close_melee_checks_retreat_before_digging(monkeypa
         assert action["action"] == "cover_pocket" and action["ok"]
 
 
-@pytest.mark.parametrize("scene", ["pursuit", "cleared_by_short_step", "respawned", "different_enemy", "no_safe_route"])
-def test_ob3_night_retreat_continues_when_short_step_does_not_gain_clearance(monkeypatch, scene):
+@pytest.mark.parametrize("scene", [
+    "pursuit", "cleared_by_short_step", "respawned", "different_enemy", "no_safe_route", "small_gain", "switched_before_step",
+])
+def test_night_retreat_continues_when_the_short_step_leaves_a_pursuer_in_reach(monkeypatch, scene):
     from mc_agent.skills.combat_env._base import yaw_to_unit_xz
 
     origin = [403831.2, 80, 356971.4]
     landing = [403826.6, 80, 356971.4]
-    zombie = {"id": 2758782, "name": "zombie", "dist": 3.0, "pos": [origin[0] + 3, *origin[1:]]}
+    small_gain = scene in {"small_gain", "switched_before_step"}
+    distance = 2.5 if small_gain else 3.0
+    zombie = {"id": 2758782, "name": "zombie", "dist": distance, "pos": [origin[0] + distance, *origin[1:]]}
+    attacker = {**zombie, "id": 2969048} if scene == "switched_before_step" else zombie
     status = {
         "pos": origin, "dimension": "overworld", "last_death": {"t": 1}, "health": 11.1667, "food": 20,
-        "ready": True, "alive": True, "on_ground": True, "is_day": False, "nearest_hostile": zombie,
+        "ready": True, "alive": True, "on_ground": True, "is_day": False, "nearest_hostile": attacker,
     }
     controls = []
     yaw = 0.0
@@ -200,7 +205,7 @@ def test_ob3_night_retreat_continues_when_short_step_does_not_gain_clearance(mon
                         status["nearest_hostile"] = {**status["nearest_hostile"], "id": 2}
                 return snapshot
             if action == "events":
-                event = {"seq": 1, "type": "hurt", "source": "mob_attack", "source_entity": zombie}
+                event = {"seq": 1, "type": "hurt", "source": "mob_attack", "source_entity": attacker}
                 return {"events": [] if kwargs["params"]["since"] else [event]}
             if action == "inventory":
                 return {"items": []}
@@ -220,7 +225,7 @@ def test_ob3_night_retreat_continues_when_short_step_does_not_gain_clearance(mon
                 point = [x + travel * dx, y, z + travel * dz]
                 target = status["nearest_hostile"]["pos"]
                 if len(controls) == 1 and scene != "cleared_by_short_step":
-                    target = [point[0] + 3.0, *point[1:]]
+                    target = [point[0] + (2.7 if small_gain else 3.0), *point[1:]]
                 status.update(pos=point, nearest_hostile={**zombie, "pos": target, "dist": math.dist(point, target)})
             assert action not in {"move_to", "dig", "place", "attack"}
             return {"ok": True}
@@ -228,7 +233,8 @@ def test_ob3_night_retreat_continues_when_short_step_does_not_gain_clearance(mon
     guard = GenerationGuard(FieldBot(), EventSink(lambda _: None), checkpoint=lambda: None)
 
     def flee(*_args, **_kwargs):
-        status.update(pos=landing, health=6.1667, nearest_hostile={**zombie, "pos": [landing[0] + 3.0, *landing[1:]]})
+        status.update(pos=landing, health=8.6667 if small_gain else 6.1667,
+                      nearest_hostile={**zombie, "pos": [landing[0] + distance, *landing[1:]]})
         return {"ok": True, "mode": "flee", "moved_dist": 4.6, "pos_after": landing}
 
     monkeypatch.setattr(guard, "_defend_or_flee", flee)
@@ -236,18 +242,25 @@ def test_ob3_night_retreat_continues_when_short_step_does_not_gain_clearance(mon
 
     followups = [action["result"] for action in incident["actions"] if action["action"] == "followup_melee_retreat"]
     assert followups[0]["moved_dist"] == 0.6
-    if scene in {"pursuit", "no_safe_route"}:
+    continued = scene == "pursuit" or small_gain
+    if continued or scene == "no_safe_route":
         short, ranked = followups
-        assert short["reason"] == "melee_clearance_unconfirmed"
-        assert ranked["ok"] is (scene == "pursuit")
-        if scene == "pursuit":
+        assert short["target_in_melee_range"] is True
+        if small_gain:
+            assert short["ok"] is True
+            assert short["target_distance_after"] == pytest.approx(2.7)
+        else:
+            assert short["reason"] == "melee_clearance_unconfirmed"
+        assert ranked["ok"] is continued
+        if continued:
             assert controls[1]["sprint"] is True
+            assert ranked["entity_id"] == zombie["id"]
             assert ranked["target_distance_after"] > 3.5
         else:
             assert ranked["reason"] == "no_safe_retreat"
     else:
         assert len(followups) == 1
-    assert len(controls) == (2 if scene == "pursuit" else 1)
+    assert len(controls) == (2 if continued else 1)
 
 
 @pytest.mark.parametrize("scene", ["pursuit", "distant", "airborne", "new_life", "other_damage", "unattributed_mob", "no_hurt", "face_failed"])

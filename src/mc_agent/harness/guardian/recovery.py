@@ -1058,7 +1058,7 @@ class _RecoveryMixin:
 
     def _disengage_landed_pursuer(
         self, before: dict[str, Any], landed_pos: Sequence[float], attacker_id: int | None,
-        *, wait_for_shore: bool = False,
+        *, wait_for_shore: bool = False, max_health: float = 8.0,
     ) -> dict[str, Any] | None:
         controller = self.combat_slot.controller
         if not isinstance(controller, SubcorticalInstinctController):
@@ -1076,7 +1076,7 @@ class _RecoveryMixin:
                 and self._same_observed_melee_position(
                     landed_pos, current.get("pos"), max_distance=1.25 if wait_for_shore else 0.25,
                 )
-                and isinstance(health, (int, float)) and 0 < health <= 8.0
+                and isinstance(health, (int, float)) and 0 < health <= max_health
                 and name in PRE_HURT_MELEE_MOBS and 0 <= distance <= 3.5 and target_id is not None and target_id == expected_id
             )
 

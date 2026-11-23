@@ -1568,12 +1568,15 @@ class _PollLoopMixin:
                                         )
                                         actions.append(step)
                                         step_result = step.get("result") or {}
+                                        # A completed short step can leave the observed pursuer in reach.
                                         if (
                                             follow_unarmed_retreat and dimension == "overworld" and hurt_src == "mob_attack"
-                                            and target_id == nh_id and step_result.get("reason") == "melee_clearance_unconfirmed"
                                             and step_result.get("target_in_melee_range") is True and step_result.get("pos_after")
                                         ):
-                                            followup = self._disengage_landed_pursuer(landing, step_result["pos_after"], target_id)
+                                            followup = self._disengage_landed_pursuer(
+                                                landing, step_result["pos_after"], target_id,
+                                                max_health=LOW_HP_BUNKER_MAX if step.get("ok") else 8.0,
+                                            )
                                             if followup is not None:
                                                 actions.append(followup)
                                             elif stalled_cover:
