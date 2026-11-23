@@ -677,8 +677,8 @@ class _VeinExtractMixin:
             ):
                 return blocked
             if _floor_pos(stance["pos"]) != from_cell:
-                if step_pt[1] == from_cell[1] - 1 and stance.get("on_ground") is True:
-                    return self._rejoin_excavated_descent(step_pt, from_cell, stance, deadline=deadline, min_hp=min_hp)
+                if step_pt[1] in (from_cell[1], from_cell[1] - 1) and stance.get("on_ground") is True:
+                    return self._rejoin_overshot_step(step_pt, from_cell, stance, deadline=deadline, min_hp=min_hp)
                 return blocked
 
             clearance = tuple(dict.fromkeys((*head_cells, step_pt)))
@@ -703,7 +703,7 @@ class _VeinExtractMixin:
         return blocked
 
 
-    def _rejoin_excavated_descent(
+    def _rejoin_overshot_step(
         self,
         step: tuple[int, int, int],
         start: tuple[int, int, int],
@@ -712,13 +712,13 @@ class _VeinExtractMixin:
         deadline: float,
         min_hp: float,
     ) -> str | None:
-        """Return to the excavated step after overshooting onto a short dry stair."""
+        """Return to an excavated step along a short route with verified footing."""
         blocked = "movement_not_confirmed"
         current = _floor_pos(stance["pos"])
         dx, dz = step[0] - start[0], step[2] - start[2]
         overshoot = (current[0] - step[0], current[2] - step[2])
         rise = step[1] - current[1]
-        if overshoot not in {(dx, dz), (2 * dx, 2 * dz)} or rise not in {0, 1}:
+        if overshoot not in {(dx, dz), (2 * dx, 2 * dz)} or not 0 <= rise <= start[1] - step[1]:
             return blocked
         cache: dict[tuple[int, int, int], str] = {}
         if rise == 1 and overshoot != (dx, dz):

@@ -2,6 +2,53 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("landing", ["dry", "missing_support", "lower", "retry_blocked"])
+def test_level_excavation_rejoins_after_overshooting_a_step(monkeypatch, landing) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    start, step, ore = (0, 20, 0), (1, 20, 0), (3, 20, 0)
+    world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=64)
+    for x in (0, 2):
+        world.blocks[(x, 20, 0)] = world.blocks[(x, 21, 0)] = "air"
+    missed_step = [2.5, 19.0 if landing == "lower" else 20.0, 0.5]
+    step_attempts = []
+
+    def handler(request):
+        if request.url.path.endswith("/move_to"):
+            move = json.loads(request.content)
+            if (move.get("x"), move.get("y"), move.get("z")) == (1.5, 20.0, 0.5):
+                step_attempts.append(move)
+                if len(step_attempts) == 2:
+                    world.pos[:] = missed_step
+                    if landing in ("missing_support", "lower"):
+                        world.blocks[(2, 19, 0)] = "air"
+                if len(step_attempts) <= 2 or landing == "retry_blocked":
+                    return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+                if len(step_attempts) == 3:
+                    world.blocks[ore] = "iron_ore"
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="RecoverLevelStep", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        branch = BranchSpec("spine_forward", "east", 4)
+        collar = engine._create_node(kind="collar", anchor=start, parent_id=None, edge_from_parent=None, branches=[branch])
+        engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, start[1]
+        result = engine.run(target="iron", target_y=start[1], goal_count=1, max_duration_s=20, strategy="fishbone")
+
+    rejoin_attempts = [move for move in step_attempts if move["timeout"] == 1500]
+    assert len(rejoin_attempts) == (1 if landing in ("dry", "retry_blocked") else 0)
+    if landing == "dry":
+        assert world.visited_blocks[0] == step
+        assert branch.status == "completed"
+        assert result["stop_reason"] == "quota_reached" and result["target_gained"] == world._count("raw_iron") == 1
+    else:
+        assert len(step_attempts) == 2 + len(rejoin_attempts)
+        assert result["stop_reason"] == "movement_not_confirmed" and result["pos_after"] == missed_step
+        assert branch.status == "pending" and engine.active_node_id == collar.node_id
+        assert step not in engine.known_corridor_positions and not world.visited_blocks
+
+
 @pytest.mark.parametrize("floor", ["stone", "air", "water", "wet_stance"])
 def test_walk_resumes_a_recorded_descent_from_above_its_intermediate_step(monkeypatch, floor) -> None:
     start, step, destination = (0, 33, 0), (1, 32, 0), (2, 31, 0)
