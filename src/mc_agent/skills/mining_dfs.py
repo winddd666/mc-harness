@@ -112,6 +112,7 @@ from mc_agent.skills.mining.collar_radar import _CollarRadarMixin
 from mc_agent.skills.mining.climb_drops import _ClimbDropsMixin
 from mc_agent.skills.mining.vein_extract import _VeinExtractMixin
 from mc_agent.skills.mining.edges_branches import _EdgesBranchesMixin
+from mc_agent.skills.mining.layer_replan import _LayerReplanMixin
 from mc_agent.skills.mining.runner import _RunnerMixin
 
 class MiningDFSEngine(
@@ -120,6 +121,7 @@ class MiningDFSEngine(
     _ClimbDropsMixin,
     _VeinExtractMixin,
     _EdgesBranchesMixin,
+    _LayerReplanMixin,
     _RunnerMixin,
 ):
     """Stateful path-compressed underground mining tree supporting 'fishbone' and 'radar' strategies."""
@@ -676,7 +678,7 @@ class MiningDFSEngine(
 
     def _recover_collar_side_step(
         self, pos: tuple[int, int, int], blockers: dict[str, dict[str, Any]], *,
-        geofence: Any, deadline: float, min_hp_ref: list[float],
+        geofence: Any, deadline: float, min_hp_ref: list[float], keep_return_step: bool = False,
     ) -> tuple[tuple[int, int, int], list[str], dict[str, Any] | None]:
         failure = {"stop_reason": "no_viable_collar_direction", "collar_blockers": blockers}
         candidates = [_floor_pos(row["safe_side_step"]) for row in blockers.values() if "safe_side_step" in row]
@@ -694,7 +696,9 @@ class MiningDFSEngine(
             try:
                 if not self._level_walk_is_clear(pos, stand):
                     continue
-                directions = self._probe_collar_dirs(stand, geofence=geofence, dry_only=True)
+                outward = tuple(d for d, (dx, dz) in DIRECTIONS.items()
+                                if not keep_return_step or dx * (stand[0] - pos[0]) + dz * (stand[2] - pos[2]) >= 0)
+                directions = self._probe_collar_dirs(stand, geofence=geofence, dry_only=True, directions=outward)
             except ApiError:
                 continue
             if not directions:

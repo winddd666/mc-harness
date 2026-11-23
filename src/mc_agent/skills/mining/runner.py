@@ -12,17 +12,12 @@ from mc_agent.skills.mining._budget import (
 from mc_agent.skills.mining._base import (
     copy,
     math,
-    os,
-    pathlib,
-    re,
     time,
     Any,
     httpx,
     ApiError,
     assess_world_target,
     normalize_dimension,
-    BLOCK_MIN_PICKAXE_TIER,
-    EXPECTED_BLOCK_DROPS,
     PICKAXE_TIERS,
     SHAFT_SEAL_BLOCKS,
     _best_pickaxe_in_inv,
@@ -879,11 +874,15 @@ class _RunnerMixin:
         needs_layer_plan = replan_layer or self._has_stale_descent(
             requested_y, observed_layers={point[1] for point in self.radar_targets},
         )
-        if needs_layer_plan and not self._replan_shallower_layer(
-            st0, cur_pos, target_y=requested_y, target_blocks=target_blocks if replan_layer else (),
-            max_tier=max_tier0, geofence=geofence,
-        ):
-            return self._layer_switch_refusal(st0)
+        if needs_layer_plan:
+            replanned = self._replan_shallower_layer(
+                st0, cur_pos, target_y=requested_y, target_blocks=target_blocks if replan_layer else (),
+                max_tier=max_tier0, geofence=geofence, side_step_deadline=deadline,
+            )
+            latest = self._budget_session.last_status if self._budget_session is not None else st0
+            if not replanned:
+                return dict(self._layer_switch_refusal(st0), pos_after=latest.get("raw_pos", latest.get("pos")))
+            cur_pos = _floor_pos(latest["pos"])
 
         # Tree initialization, WorldLedger shaft restoration, or resume from Collar / current node
         if self.collar_node_id is None or self.collar_node_id not in self.nodes:
