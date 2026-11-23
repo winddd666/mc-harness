@@ -1818,10 +1818,18 @@ def restock_scene(
         cmds.extend(stage_loadout_cmds(bot_name, scene.stage, scene.x, scene.y, scene.z))
     if revoke_advancement is not None:
         cmds.append(f"advancement revoke {bot_name} only {revoke_advancement}")
-    rcon_batch(cmds, timeout=60)
+    replies = rcon_batch(cmds, timeout=60)
+    return_diagnostics = ""
+    if scene.dim == "overworld" and scene.stage in SUPPORTED_SPAWN_STAGES and scene.stage != "bare":
+        return_replies = {}
+        for row in replies or []:
+            action = row.get("cmd", "").rsplit(" run ", 1)[-1].partition(" ")[0]
+            if action in {"setblock", "fill", "tp", "spawnpoint"}:
+                return_replies[action] = row.get("reply", "")[:160]
+        return_diagnostics = f" rcon_replies={json.dumps(return_replies, ensure_ascii=False)}"
     print(
         f"[Scene Restock] {bot_name} stage={scene.stage} reason={reason} restock={clear_inventory} "
-        f"-> ({scene.x:.1f}, {scene.y:.1f}, {scene.z:.1f})",
+        f"-> ({scene.x:.1f}, {scene.y:.1f}, {scene.z:.1f}){return_diagnostics}",
         flush=True,
     )
 
