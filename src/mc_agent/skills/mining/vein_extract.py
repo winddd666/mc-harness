@@ -673,11 +673,15 @@ class _VeinExtractMixin:
             if isinstance(hp, (int, float)) and hp < min_hp:
                 return "hurt"
             if (
-                not stance.get("on_ground", True)
+                not stance.get("pos") or not stance.get("on_ground", True)
                 or stance.get("in_water") or stance.get("in_lava")
             ):
                 return blocked
-            if _floor_pos(stance["pos"]) != from_cell:
+            landed = _floor_pos(stance["pos"])
+            if landed == step_pt and stance.get("on_ground") is True:
+                self._record_corridor(step_pt)
+                return None
+            if landed != from_cell:
                 if step_pt[1] in (from_cell[1], from_cell[1] - 1) and stance.get("on_ground") is True:
                     return self._rejoin_overshot_step(step_pt, from_cell, stance, deadline=deadline, min_hp=min_hp)
                 return blocked
