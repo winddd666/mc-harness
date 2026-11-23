@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
@@ -204,6 +206,54 @@ def test_interrupted_sidestep_only_promotes_a_confirmed_offset(monkeypatch, step
             assert tip.kind == "switchback" and tip.parent_id == junction.node_id
             assert tip.edge_from_parent == ShaftEdge("offset_sidestep", "east", [anchor, (1, 54, 0), (2, 54, 0)])
             assert tip.branches == [BranchSpec("stair_down", "north", 39, offset_tried=True, branch_target_y=15)]
+
+
+@pytest.mark.parametrize(("queued", "old_x"), [(False, 0), (True, 0), (True, 1)])
+def test_offset_does_not_repeat_a_descent_from_a_known_stand(monkeypatch, queued: bool, old_x: int) -> None:
+    from mc_agent.skills.mining_dfs import BranchSpec
+
+    old, start, fresh = (old_x, -18, 0), (3, -18, 0), (6, -18, 0)
+    world = _MockMineWorld(start_pos=(3.5, -18.0, 0.5), surface_y=64,
+                           inventory_items=[{"name": "diamond_pickaxe", "count": 1, "slot": 9}])
+    for x in range(7):
+        world.blocks[(x, -18, 0)] = world.blocks[(x, -17, 0)] = "air"
+
+    with BotSession("tok", bot_username="OffsetCycle", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine.target_y = -54
+        collar = engine._create_node(kind="collar", anchor=(0, 64, 82), parent_id=None,
+                                     edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        cave = BranchSpec("stair_down", "north", 36, status="pruned", prune_reason="cave_or_drop_ahead",
+                          branch_target_y=-54)
+        previous = engine._create_node(kind="switchback", anchor=old, parent_id=collar.node_id,
+                                       edge_from_parent=ShaftEdge("stair_down", "north", [collar.anchor, old]),
+                                       branches=[cave])
+        current = engine._create_node(kind="switchback", anchor=start, parent_id=previous.node_id,
+                                      edge_from_parent=ShaftEdge("offset_sidestep", "east", [old, start]),
+                                      branches=[replace(cave)])
+        if queued:
+            for side in ("west", "east"):
+                current.branches.append(BranchSpec("offset_retry", "north", 36, sidestep_dir=side,
+                                                   resume_kind="stair_down", offset_tried=True, branch_target_y=-54))
+        else:
+            assert engine._enqueue_offset_retry_if_eligible(current, current.branches[0], "cave_or_drop_ahead", None)
+        visited = []
+
+        def finish_offset(*, direction, **kwargs):
+            visited.append(direction)
+            end = fresh if direction == "east" else old
+            world.pos[0] = end[0] + 0.5
+            return {"steps_done": abs(end[0] - start[0]), "end_anchor": end,
+                    "stop_reason": "time_slice", "waypoints": [start, end],
+                    "breaches_sealed": 0, "catch_placed": 0, "deferred_added": 0, "mined_ores": []}
+
+        monkeypatch.setattr(engine, "_dig_level_edge", finish_offset)
+        result = engine.run(target="diamond", target_y=-54, goal_count=1, max_duration_s=6, strategy="fishbone")
+        assert visited == (["west"] if old_x else ["east"])
+        assert engine.nodes[engine.active_node_id].anchor == (old if old_x else fresh)
+        assert sum(node.anchor == old for node in engine.nodes.values()) == 1
+        assert result["stop_reason"] == "time_slice_progress"
 
 
 def test_repeated_walk_to_same_mining_stance_counts_as_dry_after_first_approach(monkeypatch) -> None:

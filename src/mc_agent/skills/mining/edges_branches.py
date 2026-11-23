@@ -1073,6 +1073,20 @@ class _EdgesBranchesMixin:
         return False
 
 
+    def _offset_continuation_at(self, anchor: tuple[int, int, int], branch: BranchSpec) -> ShaftNode | None:
+        kind = branch.resume_kind or "stair_down"
+        target_y = self.target_y if branch.branch_target_y is None else branch.branch_target_y
+        return next((
+            node for node in self.nodes.values() if node.anchor == anchor and any(
+                known.kind == kind and known.direction == branch.direction
+                and (kind != "stair_down" or (
+                    self.target_y if known.branch_target_y is None else known.branch_target_y
+                ) == target_y)
+                for known in node.branches
+            )
+        ), None)
+
+
     def _enqueue_offset_retry_if_eligible(
         self,
         node: ShaftNode,
@@ -1097,11 +1111,12 @@ class _EdgesBranchesMixin:
         for lat_d in (left_d, right_d):
             if self._cuts_incoming_stair(node.anchor, node.edge_from_parent, lat_d):
                 continue
+            x, y, z = node.anchor
             lx, lz = DIRECTIONS[lat_d]
-            if self._geofence_blocked(
-                geofence, node.anchor[0] + lx * OFFSET_RETRY_STEPS,
-                node.anchor[2] + lz * OFFSET_RETRY_STEPS, action="mine_dfs_offset",
-            ) is not None:
+            end = (x + lx * OFFSET_RETRY_STEPS, y, z + lz * OFFSET_RETRY_STEPS)
+            if self._offset_continuation_at(end, failed_branch) is not None:
+                continue
+            if self._geofence_blocked(geofence, end[0], end[2], action="mine_dfs_offset") is not None:
                 continue
             already = any(
                 b.kind == "offset_retry" and b.direction == failed_branch.direction and b.sidestep_dir == lat_d
@@ -1318,6 +1333,11 @@ class _EdgesBranchesMixin:
     ) -> ShaftNode:
         resume_kind = branch.resume_kind or "stair_down"
         branch.status = "completed"
+        # A short offset can reach a known stand even when its full planned endpoint was new.
+        existing = self._offset_continuation_at(route[-1], branch)
+        if existing is not None:
+            self.active_node_id = existing.node_id
+            return existing
         return self._create_node(
             kind="spine" if resume_kind == "spine_forward" else "switchback",
             anchor=route[-1], parent_id=node.node_id,
