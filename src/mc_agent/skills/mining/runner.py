@@ -171,6 +171,7 @@ class _RunnerMixin:
                 result["ore_breaks"] = scoped.ore_breaks
             return result
         except _MiningLifeChanged:
+            self._explore_backtrack_stop = None
             result = {
                 "ok": False,
                 "requires_replan": True,
@@ -1401,11 +1402,7 @@ class _RunnerMixin:
                     # to unfinished work below it before walking up the shaft.
                     if self._resume_deepest_branch(node, min_hp_ref=min_hp_ref, descendants_only=True):
                         continue
-                ascent_ceiling = self._explore_backtrack_ceiling(min(cur_pos[1], node.anchor[1]))
-                if (
-                    (parent is not None and parent.anchor[1] > ascent_ceiling)
-                    or any(waypoint[1] > ascent_ceiling for waypoint in edge.waypoints)
-                ):
+                if self._backtrack_exceeds_explore_limit(edge, parent, min(cur_pos[1], node.anchor[1])):
                     if self._resume_local_branch(node.node_id, min_hp_ref=min_hp_ref):
                         continue
                     stop_reason = "shaft_rejoin_blocked"

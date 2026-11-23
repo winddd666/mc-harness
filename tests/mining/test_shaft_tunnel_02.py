@@ -71,11 +71,14 @@ def test_exhausted_descent_stops_before_compounding_short_backtracks(monkeypatch
                 branches=[BranchSpec("stair_down", d, 20, status="pruned", offset_tried=True) for d in DIRECTIONS],
             )
         result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=6)
+        world.pos[2] += 0.3
+        retry = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=6)
         explore_steps = list(world.visited_blocks)
         retreat = engine.run(action="return_collar", max_duration_s=10)
 
     assert result["stop_reason"] == "shaft_rejoin_blocked"
     assert result["pos_after"][1] == 45
+    assert retry["stop_reason"] == "shaft_rejoin_blocked" and retry["pos_after"][1] == 45
     assert min(y for _, y, _ in explore_steps) <= 39
     assert max(y for _, y, _ in explore_steps) == 45
     assert engine.collar_node_id == collar.node_id

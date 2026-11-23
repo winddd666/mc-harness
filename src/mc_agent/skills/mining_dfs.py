@@ -177,6 +177,7 @@ class MiningDFSEngine(
         self._active_geofence: Any = None
         self._deadline: float | None = None
         self._budget_session: _BudgetSession | None = None
+        self._explore_backtrack_stop: tuple[ShaftNode, int, list[float], int] | None = None
         self._water_interrupted_shaft: _WaterInterruptedShaft | None = None
         # Remember failed escape primitives at each cell across time slices. Otherwise
         # a slow blocked north stair consumes every call and south is never attempted.
@@ -207,6 +208,7 @@ class MiningDFSEngine(
         self.next_node_id = 1
         self.collar_node_id = None
         self.active_node_id = None
+        self._explore_backtrack_stop = None
         self.sealed_positions.clear()
         self._last_radar_anchor = None
 

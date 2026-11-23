@@ -1016,6 +1016,34 @@ class _VeinExtractMixin:
         return True
 
 
+    def _backtrack_exceeds_explore_limit(self, edge: ShaftEdge, parent: ShaftNode | None, floor_y: int) -> bool:
+        scoped = self._budget_session
+        collar = self.nodes.get(self.collar_node_id)
+        planned_ascent = 0
+        if scoped is not None:
+            visited = (pos[1] for pos in scoped.positions if pos in self.known_corridor_positions)
+            floor_y = min(floor_y, min(visited, default=floor_y))
+            if self._explore_backtrack_stop is not None:
+                saved_collar, saved_target, saved_pos, saved_floor = self._explore_backtrack_stop
+                if (collar is saved_collar and self.target_y == saved_target and scoped.first_pos
+                        and math.dist(scoped.first_pos, saved_pos) < 1.0):
+                    # A retry from the same landing must not grant another block of ascent budget.
+                    floor_y = min(floor_y, saved_floor)
+                else:
+                    self._explore_backtrack_stop = None
+            planned_ascent = sum(y > max(floor_y, self.target_y) for y in scoped.confirmed_ascent_levels)
+
+        ceiling = max(floor_y, self.target_y) + planned_ascent + DEPTH_RESET_THRESHOLD
+        if (parent is None or parent.anchor[1] <= ceiling) and all(wp[1] <= ceiling for wp in edge.waypoints):
+            return False
+        if scoped is not None and collar is not None:
+            status = scoped.last_status
+            pos = status.get("raw_pos", status.get("pos"))
+            if pos and status.get("on_ground") is True:
+                self._explore_backtrack_stop = (collar, self.target_y, list(pos), floor_y)
+        return True
+
+
     def _note_fluid_abort(self, reason: str) -> bool:
         """Count aquifer/hazard aborts; True once this shaft looks like a water/cave trap."""
         if reason in FLUID_ABORT_REASONS:
