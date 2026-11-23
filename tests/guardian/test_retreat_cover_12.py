@@ -1,4 +1,69 @@
 from tests.guardian._common import *  # noqa: F401,F403
+
+
+@pytest.mark.parametrize("landing", ["clear", "second_shooter", "unsupported", "airborne", "new_life", "one_block"])
+def test_w27_critical_arrow_knockback_places_verified_cover_before_digging(monkeypatch, landing):
+    origin = [516975.1, 80, 516715.3]
+    shooter = {"id": 41, "name": "skeleton", "dist": 8, "pos": [516983.1, 80, 516715.3]}
+    status = {
+        "pos": [origin[0], 80.3, origin[2]], "dimension": "overworld", "health": 3.0, "food": 16,
+        "ready": True, "alive": True, "on_ground": False, "nearest_hostile": shooter, "last_death": {"t": 1},
+    }
+    cells = {}
+    writes = []
+
+    class ShoreBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                event = {"seq": 1, "type": "hurt", "source": "arrow", "source_entity": shooter}
+                return {"events": [] if kwargs["params"]["since"] else [event]}
+            if action == "inventory":
+                return {"items": [{"name": "cobblestone", "count": 1 if landing == "one_block" else 60}], "offhand": None}
+            if action == "get_entities":
+                other = {"id": 42, "name": "skeleton", "dist": 7, "pos": [516975.1, 80, 516722.3]}
+                return {"entities": [shooter, other] if landing == "second_shooter" else [shooter]}
+            if action == "get_block":
+                cell = tuple(body["pos"])
+                return {"name": cells.get(cell, "stone" if cell[1] == 79 and landing != "unsupported" else "air")}
+            if action == "place":
+                cell = tuple(body["pos"])
+                writes.append(cell)
+                cells[cell] = body["item"]
+                return {"ok": True}
+            raise AssertionError(action)
+
+    guard = GenerationGuard(ShoreBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    from time import monotonic
+
+    guard._last_ranged_hurt_at = monotonic() - 3
+
+    def stalled(*_args, **kwargs):
+        assert not kwargs.get("cover_only")
+        if landing != "airborne":
+            status.update(pos=origin, on_ground=True)
+        if landing == "new_life":
+            status["last_death"] = {"t": 2}
+        return {"ok": False, "mode": "flee", "reason": "no_safe_retreat", "moved_dist": 0, "pos_after": status["pos"]}
+
+    monkeypatch.setattr(guard, "_defend_or_flee", stalled)
+    monkeypatch.setattr(guard.combat_env, "dig_cover_pocket", lambda _: {"ok": True, "mode": "cover_pocket"})
+    actions = guard.poll()["actions"]
+    names = [action["action"] for action in actions]
+
+    if landing == "clear":
+        assert names == ["combat_or_flee", "place_arrow_cover"] and actions[-1]["ok"]
+        assert writes == [(516976, 80, 516715), (516976, 81, 516715)]
+    else:
+        assert writes == []
+        expected = ["combat_or_flee"]
+        if landing in {"second_shooter", "unsupported"}:
+            expected.append("place_arrow_cover")
+            assert not actions[1]["ok"]
+        if landing not in {"airborne", "new_life"}:
+            expected.append("dig_cover")
+        assert names == expected
 from tests.guardian._common import _goal_bot
 
 @pytest.mark.parametrize("melee", ["far", "near", "unknown_distance", "scan_failed"])

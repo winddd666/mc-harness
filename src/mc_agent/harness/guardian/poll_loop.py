@@ -1190,7 +1190,7 @@ class _PollLoopMixin:
                                 and (hurt_src == "arrow" or trident_attacker_id is not None)
                                 and (0 < hp_val <= 6.0 or repeated_arrow_damage)
                             )
-                            natural_cover = None
+                            natural_cover = placed_cover = None
                             overworld_landing = str(status.get("dimension") or "").removeprefix("minecraft:") == "overworld"
                             if (
                                 shore is None and not cf_result.get("respawned")
@@ -1214,17 +1214,22 @@ class _PollLoopMixin:
                                     and all(landing.get(key) == status.get(key) for key in ("last_death", "dimension"))
                                     and isinstance(landing_hp, (int, float))
                                     and 0 < landing_hp <= (6.0 if stalled_under_trident else cover_hp_limit)
-                                    and (not retry_pocket_after_knockback or pocket_already_tried)
                                 ):
-                                    natural_cover = self._action(
-                                        "natural_cover_after_retreat",
-                                        lambda: confirm_trident_landing(landing) if stalled_under_trident else self._defend_or_flee(
-                                            landing, None, counts, ranged=True, prefer_cover=True, cover_only=True,
-                                            trident_attacker_id=trident_attacker_id,
-                                            verify_live_shooters=hurt_src == "arrow" and not has_shield,
-                                        ),
-                                    )
-                            if retry_pocket_after_knockback and natural_cover is None:
+                                    if not retry_pocket_after_knockback or pocket_already_tried:
+                                        natural_cover = self._action(
+                                            "natural_cover_after_retreat",
+                                            lambda: confirm_trident_landing(landing) if stalled_under_trident else self._defend_or_flee(
+                                                landing, None, counts, ranged=True, prefer_cover=True, cover_only=True,
+                                                trident_attacker_id=trident_attacker_id,
+                                                verify_live_shooters=hurt_src == "arrow" and not has_shield,
+                                            ),
+                                        )
+                                    elif repeated_arrow_damage and full_cover_stack and landing_hp <= 4.0 and not landing.get("submerged"):
+                                        placed_cover = self._action("place_arrow_cover", lambda: self._place_arrow_cover(landing, counts, att_id_r))
+                                        actions.append(placed_cover)
+                                        if placed_cover.get("ok"):
+                                            self._mark_ranged_engagement(time.monotonic(), attacker=att_obj, in_cover=True)
+                            if retry_pocket_after_knockback and natural_cover is None and not (placed_cover or {}).get("ok"):
                                 # The retreat waited out knockback but found no route.
                                 landing = self.combat_env._safe_status({"ready": False})
                                 landing_block = cover_block(landing.get("pos"))
@@ -1270,7 +1275,7 @@ class _PollLoopMixin:
                                         in_cover=True,
                                     )
                                 elif (
-                                    overworld_landing and cover_material is not None and not landing.get("blocking")
+                                    placed_cover is None and overworld_landing and cover_material is not None and not landing.get("blocking")
                                     and isinstance(landing_hp, (int, float)) and 0 < landing_hp <= cover_hp_limit
                                     and not (natural_cover.get("result") or {}).get("respawned")
                                 ):
