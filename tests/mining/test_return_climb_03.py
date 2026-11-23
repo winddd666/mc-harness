@@ -590,11 +590,11 @@ def test_climb_out_reports_position_when_hurt_at_the_target_height(monkeypatch) 
 @pytest.mark.parametrize(
     "face, iron_durability, stone_durability, expected_digs, reason",
     [
-        ("stone", 15, [88, 11], ["stone_pickaxe", "stone_pickaxe"], "surface_reached"),
-        ("diamond_ore", 15, [88, 11], ["stone_pickaxe", "iron_pickaxe"], "surface_reached"),
+        ("stone", 15, [88, 11], ["stone_pickaxe", "stone_pickaxe"], "climb_target_reached"),
+        ("diamond_ore", 15, [88, 11], ["stone_pickaxe", "iron_pickaxe"], "climb_target_reached"),
         ("diamond_ore", 0, [88, 11], [], "climb_blocked"),
-        ("stone", 15, [], ["iron_pickaxe", "iron_pickaxe"], "surface_reached"),
-        ("stone", 15, [1, 88], ["stone_pickaxe", "stone_pickaxe"], "surface_reached"),
+        ("stone", 15, [], ["iron_pickaxe", "iron_pickaxe"], "climb_target_reached"),
+        ("stone", 15, [1, 88], ["stone_pickaxe", "stone_pickaxe"], "climb_target_reached"),
         ("water", 15, [88, 11], [], "climb_blocked"),
     ],
 )

@@ -326,6 +326,52 @@ class MiningDFSEngine(
             return route
         return [*connection[:-1], *route]
 
+    def _climb_arrival(self, climb: dict[str, Any]) -> dict[str, Any]:
+        collar_y = climb["recorded_collar_y"]
+        at_collar_height = collar_y is not None and climb["end_y"] >= collar_y
+        climb["recorded_collar_height_reached"] = at_collar_height
+        evidence = self._climb_surface_evidence(climb["end_y"]) if collar_y is None or at_collar_height else None
+        climb["surface_confirmed"] = evidence is not None
+        if evidence is not None:
+            return {
+                "stop_reason": "surface_reached",
+                "message": f"已在地表落脚，当前位置为 {evidence['pos']}。",
+                "surface_evidence": evidence,
+            }
+        return {"stop_reason": "climb_target_reached", "message": self._climb_arrival_message(climb)}
+
+    def _climb_surface_evidence(self, end_y: int) -> dict[str, Any] | None:
+        scoped = self._budget_session
+        now = time.monotonic()
+        if scoped is None or scoped.deadline - now < 0.25:
+            return None
+        status = scoped.last_status
+        if (
+            status.get("on_ground") is not True or not status.get("dimension")
+            or normalize_dimension(status["dimension"]) != "overworld"
+            or not self._climb_target_reached(status, end_y)
+        ):
+            return None
+        x, y, z = _floor_pos(status["pos"])
+        if y != end_y:
+            return None
+
+        # Use the same surface materials as staircase, with a clear column
+        # above the actual landing. This probe cannot consume the whole slice.
+        previous_deadline, previous_timeout = scoped.deadline, scoped.timeout_path
+        scoped.deadline = min(previous_deadline, now + 1.5)
+        try:
+            floor = self._get_block_name((x, y - 1, z))
+            if floor not in {"grass_block", "podzol", "mycelium", "sand", "red_sand", "snow_block"}:
+                return None
+            if all(self._get_block_name((x, y + offset, z)) in AIR_BLOCKS for offset in range(14)):
+                return {"floor": floor, "pos": status.get("raw_pos", status["pos"]), "basis": "surface_ground_and_clear_column"}
+        except (ApiError, _MiningDeadline):
+            pass
+        finally:
+            scoped.deadline, scoped.timeout_path = previous_deadline, previous_timeout
+        return None
+
     def _recorded_walk_interruption(self, status: dict[str, Any], min_hp: float | None = None) -> str | None:
         if not status.get("pos") or status.get("alive") is False or status.get("ready") is False:
             return "not_ready"

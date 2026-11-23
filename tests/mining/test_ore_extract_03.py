@@ -2,6 +2,36 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("terrain", ["open", "covered", "unobserved"])
+def test_climb_receipt_requires_ground_and_open_column_to_confirm_the_surface(terrain) -> None:
+    pos = [0.5, 60.0, 0.5]
+    world = _MockMineWorld(start_pos=tuple(pos), surface_y=60, dimension="overworld")
+    world.blocks[(0, 59, 0)] = "grass_block"
+    if terrain == "covered":
+        world.blocks[(0, 66, 0)] = "stone"
+
+    def handler(request):
+        if terrain == "unobserved" and request.url.path.endswith("/get_block"):
+            if json.loads(request.content)["pos"] == [0, 66, 0]:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "chunk_not_loaded"}})
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="ClimbSurfaceEvidence", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine.collar_ceiling_y = 60
+        result = engine.run(action="climb_out", max_duration_s=10)
+
+    assert result["ok"] and result["climb"]["reached"]
+    assert result["climb"]["recorded_collar_height_reached"] is True
+    assert result["climb"]["climbed"] == 0 and result["pos_before"] == result["pos_after"] == pos
+    if terrain == "open":
+        assert result["stop_reason"] == "surface_reached" and result["climb"]["surface_confirmed"] is True
+        assert result["surface_evidence"]["floor"] == "grass_block"
+    else:
+        assert result["stop_reason"] == "climb_target_reached" and result["climb"]["surface_confirmed"] is False
+        assert "surface_evidence" not in result
+
+
 @pytest.mark.parametrize("upward", [False, True])
 @pytest.mark.parametrize("landing_state", ["dry", "wet", "airborne"])
 def test_dfs_return_stops_after_losing_a_dry_landing(monkeypatch, upward, landing_state) -> None:
@@ -198,7 +228,7 @@ def test_explore_after_fluid_abandonment_leaves_ascent_to_explicit_climb(monkeyp
 
         retreat = engine.run(action="climb_out", max_duration_s=20)
 
-    assert retreat["stop_reason"] == "surface_reached"
+    assert retreat["stop_reason"] == "climb_target_reached"
     assert retreat["climb"]["method"] == "walk" and retreat["climb"]["attempts"] == 0
     assert retreat["pos_after"][1] == collar_pos[1]
     assert not world.dig_log and not world.place_log
