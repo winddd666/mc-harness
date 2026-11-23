@@ -132,6 +132,46 @@ def test_climb_timeout_with_confirmed_ascent_can_resume(monkeypatch) -> None:
     assert first["next_action"] == "climb_out"
     assert first["climb"]["end_y"] == second["climb"]["start_y"] == 21
     assert second["stop_reason"] == "surface_reached"
+    assert second["budget_effective_s"] == 5.0
+
+
+def test_climb_progress_reports_budget_clamped_by_episode_deadline(monkeypatch) -> None:
+    import mc_agent.skills.mining_dfs as mining
+
+    clock = _MiningClock()
+    monkeypatch.setattr(mining.time, "monotonic", clock.monotonic)
+    world = _MockMineWorld(start_pos=(0.5, 32.0, 0.5), surface_y=64)
+
+    def handler(request):
+        assert not request.url.path.endswith("/control")
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="EpisodeTailClimb", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot, episode_deadline_mono=clock.now + 7.8588)
+        engine = tools.skills.mining_dfs
+        engine.collar_ceiling_y = 64
+
+        def climb_step(**kwargs):
+            world.pos[1] += 1
+            engine.bot.status()
+            clock.now += 0.99
+            engine.bot.call("control", {"forward": True, "ms": 300})
+            pytest.fail("the next movement should exceed the remaining request allowance")
+
+        monkeypatch.setattr(tools.skills, "dig_staircase", climb_step)
+        result = json.loads(tools.mc_skill_mine_dfs(action="climb_out", max_duration_s=55))
+
+    assert result["ok"] is True
+    assert result["requires_replan"] is True
+    assert result["stop_reason"] == "climb_progress"
+    assert result["next_action"] == "climb_out"
+    assert result["climb"]["start_y"] == 32
+    assert result["climb"]["end_y"] == 33
+    assert result["climb"]["interrupted_by"] == "time_slice"
+    assert result["budget_effective_s"] == pytest.approx(3.8588)
+    assert "3.9 秒" in result["message"]
+    assert "时间限制" in result["message"]
+    assert "suggested_next" not in result
 
 
 @pytest.mark.parametrize("landing", ["waypoint", "off_route", "stationary"])

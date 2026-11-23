@@ -121,6 +121,7 @@ class _RunnerMixin:
         budget = max(0.0, min(90.0, float(max_duration_s)))
         deadline = time.monotonic() + budget
         act = str(action or "explore").strip().lower()
+        is_climb = act in {"climb_out", "climb"}
         original_bot, original_skills = self.bot, self.skills
         previous_deadline = self._deadline
         previous_budget_session = self._budget_session
@@ -141,8 +142,10 @@ class _RunnerMixin:
             result = self._run(target=target, goal_count=goal_count, target_y=target_y,
                                action=action, geofence=geofence,
                                strategy=strategy, deadline=scoped.deadline)
-            if act in {"climb_out", "climb"} and result.get("stop_reason") == "surface_reached":
-                result.update(pos_before=scoped.first_pos, pos_after=scoped.last_status.get("pos"))
+            if is_climb:
+                result["budget_effective_s"] = budget
+                if result.get("stop_reason") == "surface_reached":
+                    result.update(pos_before=scoped.first_pos, pos_after=scoped.last_status.get("pos"))
             self._confirm_climb_slice_progress(result, scoped)
             if act == "explore":
                 requested = max(1, min(64, int(goal_count)))
@@ -198,6 +201,8 @@ class _RunnerMixin:
                 "pos_before": scoped.first_pos, "pos_after": scoped.last_status.get("pos"),
                 "tree": self.snapshot(),
             }
+            if is_climb:
+                result["budget_effective_s"] = budget
             if scoped.timeout_path is not None:
                 result["timeout_path"] = scoped.timeout_path
             if scoped.timeout_dig_pos is not None:
@@ -259,19 +264,21 @@ class _RunnerMixin:
                         result, target_y=int(profile["target_y"]), budget=budget,
                         ascent_levels=scoped.confirmed_ascent_levels,
                     )
-            if act in {"climb_out", "climb"} and scoped.positions:
+            if is_climb and scoped.positions:
                 start_y, end_y = scoped.positions[0][1], scoped.positions[-1][1]
                 target_height = int(self.collar_ceiling_y) - 16 if self.collar_ceiling_y is not None else start_y
                 minimum_y = max(start_y, target_height - CLIMB_HEIGHT_TOLERANCE)
                 status = scoped.last_status
                 in_fluid = status.get("in_water") or status.get("in_lava")
                 reached = self._climb_target_reached(status, minimum_y)
+                request_interrupted = scoped.timeout_path is not None
                 result["climb"] = {
                     "start_y": start_y, "end_y": end_y, "climbed": end_y - start_y,
                     "target_y": target_height, "reached": reached,
                     "minimum_y": minimum_y,
                     "recorded_collar_y": self.collar_ceiling_y,
                     "method": "interrupted",
+                    "interrupted_by": "request_interrupted" if request_interrupted else "time_slice",
                 }
                 progressed_inward = self._climb_fence_progress(result["climb"])
                 progressed_on_route = self._climb_recorded_route_progress(result["climb"])
@@ -283,9 +290,11 @@ class _RunnerMixin:
                         tree=self.snapshot(),
                     )
                 elif (end_y > start_y or progressed_inward or progressed_on_route) and not in_fluid:
+                    cause = "动作或状态请求提前中断" if request_interrupted else "因时间限制提前结束"
                     result.update(
                         stop_reason="climb_progress", next_action="climb_out",
-                        message=self._climb_progress_message(result["climb"]),
+                        message=self._climb_progress_message(result["climb"])
+                        + f"本轮回撤的有效预算为 {budget:.1f} 秒，{cause}。",
                     )
                     remaining_height = result["climb"]["minimum_y"] - end_y
                     if 20 <= budget < 55 and remaining_height > end_y - start_y:
