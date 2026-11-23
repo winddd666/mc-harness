@@ -1033,6 +1033,7 @@ class _VeinExtractMixin:
         *,
         geofence: Any,
         min_hp_ref: list[float],
+        retain_blocked: bool,
     ) -> bool:
         """Keep the verified descent and queue dry side branches when available."""
         end = waypoints[-1]
@@ -1041,7 +1042,7 @@ class _VeinExtractMixin:
         branches = self._probe_dry_descent(
             end, directions=LEFT_RIGHT_DIRS[branch.direction], geofence=geofence, min_hp_ref=min_hp_ref,
         )
-        if branches is None:
+        if branches is None or (not branches and not retain_blocked):
             return False
         self._create_node(
             kind="switchback", anchor=end, parent_id=node.node_id,

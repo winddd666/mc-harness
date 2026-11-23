@@ -1561,13 +1561,16 @@ class _RunnerMixin:
                         break
                 reached_band = (end_anchor[1] >= eff_y - 1) if is_up else (end_anchor[1] <= eff_y + 2)
 
-                if self._note_fluid_abort(er):
-                    detoured = (
-                        not is_up and steps_done > 0 and end_anchor[1] > self.target_y + 12
-                        and self._continue_descent_around_hazard(
-                            node, next_branch, edge_res["waypoints"], geofence=geofence, min_hp_ref=min_hp_ref,
-                        )
+                fluid_trap = self._note_fluid_abort(er)
+                detoured = (
+                    not is_up and steps_done > 0 and end_anchor[1] > self.target_y + 10
+                    and (fluid_trap or er in FLUID_ABORT_REASONS or er == "cave_or_drop_ahead")
+                    and self._continue_descent_around_hazard(
+                        node, next_branch, edge_res["waypoints"], geofence=geofence, min_hp_ref=min_hp_ref,
+                        retain_blocked=fluid_trap,
                     )
+                )
+                if detoured or fluid_trap:
                     next_branch.status = "pruned"
                     next_branch.prune_reason = er
                     if detoured:

@@ -111,8 +111,10 @@ def dig_level_tunnel(bot, direction="north", steps=4, stop_on_ore=True, *, deadl
                     except ApiError as eq_err:
                         if eq_err.code == "missing_item":
                             tried_picks.add(pick)
-                            before = {k: v for k, v in _inventory_counts(bot).items() if k not in tried_picks}
-                            pick, tier = _best_pickaxe_in_inv(before)
+                            retry_inventory = {
+                                item: count for item, count in _inventory_counts(bot).items() if item not in tried_picks
+                            }
+                            pick, tier = _best_pickaxe_in_inv(retry_inventory)
                             if not pick:
                                 reason = "missing_pickaxe"
                                 hint = "背包内没有可用镐，请先合成镐后再水平开矿道。"

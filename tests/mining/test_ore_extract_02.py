@@ -381,6 +381,34 @@ def test_default_dfs_slice_allows_slow_ore_dig_within_budget(monkeypatch) -> Non
     assert 2 * sum(timeouts.values()) + 0.15 <= 1031.5 - started + 1e-9
 
 
+def test_stair_descent_reuses_a_fresh_landing_status_before_the_next_step(monkeypatch) -> None:
+    from mc_agent.skills.mining_dfs import _BudgetSession
+
+    clock = _MiningClock()
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.monotonic", clock.monotonic)
+    world = _MockMineWorld(start_pos=(0.5, 64.0, 0.5), surface_y=64)
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path.rsplit("/", 1)[-1])
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="FreshStairLanding", transport=httpx.MockTransport(handler)) as bot:
+        scoped = _BudgetSession(bot, deadline=clock.now + 90)
+        engine = MacroSkills(scoped.session).mining_dfs
+        engine._budget_session = scoped
+        result = engine._dig_stair_down_edge(
+            direction="east", max_steps=3, target_y=16, target_blocks=("iron_ore",),
+            parent_node_id=0, geofence=None, deadline=scoped.deadline, min_hp_ref=[20.0],
+        )
+
+    assert result["steps_done"] == calls.count("move_to") == 3
+    assert result["end_anchor"] == (3, 61, 0)
+    assert scoped.positions == [(0, 64, 0), (1, 63, 0), (2, 62, 0), (3, 61, 0)]
+    assert calls[calls.index("find_blocks") + 1] == "status"
+    assert calls.count("status") == 5
+
+
 @pytest.mark.parametrize("outcome", ["already_removed", "removed_on_retry", "still_solid"])
 def test_mid_slice_dig_timeout_rechecks_block_before_one_retry(monkeypatch, outcome) -> None:
     from mc_agent.skills.mining_dfs import _BudgetSession

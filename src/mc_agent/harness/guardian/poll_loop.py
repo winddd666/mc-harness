@@ -754,7 +754,7 @@ class _PollLoopMixin:
                         and shore_res.get("in_water") is False and isinstance(shore_pos, (list, tuple))
                     ):
                         attacker_id = (att_w_dict or {}).get("id")
-                        followup = self._disengage_shore_pursuer(
+                        followup = self._disengage_landed_pursuer(
                             status, shore_pos, attacker_id if isinstance(attacker_id, int) else None,
                         )
                         if followup is not None:
@@ -1496,8 +1496,9 @@ class _PollLoopMixin:
                             and not landing.get("in_lava") and not landing.get("in_water")
                             and landing.get("last_death") == status.get("last_death")
                             and landing.get("dimension") == status.get("dimension")
-                            and isinstance(current_hp, (int, float)) and 0 < current_hp <= LOW_HP_BUNKER_MAX
-                            and mob in PRE_HURT_MELEE_MOBS and target_id is not None and dist <= 3.5
+                            and isinstance(current_hp, (int, float)) and current_hp > 0
+                            and (current_hp <= LOW_HP_BUNKER_MAX or retry_after_knockback)
+                            and mob in PRE_HURT_MELEE_MOBS and target_id is not None and 0 <= dist <= 3.5
                         ):
                             if landing.get("blocking") and (
                                 face_after_melee_retreat or (check_critical_surface_landing and current_hp <= 4.0)
@@ -1545,12 +1546,22 @@ class _PollLoopMixin:
                                         target_pos and all(isinstance(coord, (int, float)) and math.isfinite(coord) for coord in target_pos[:3])
                                         and math.dist(landing["pos"][:3], target_pos[:3]) <= 3.5
                                     ):
-                                        actions.append(self._action(
+                                        step = self._action(
                                             "followup_melee_retreat",
                                             lambda: self.combat_env.step_away_from_melee(
                                                 landing, target_pos, deadline=time.monotonic() + 1.5, target_id=target_id,
                                             ),
-                                        ))
+                                        )
+                                        actions.append(step)
+                                        step_result = step.get("result") or {}
+                                        if (
+                                            follow_unarmed_retreat and dimension == "overworld" and hurt_src == "mob_attack"
+                                            and target_id == nh_id and step_result.get("reason") == "melee_clearance_unconfirmed"
+                                            and step_result.get("target_in_melee_range") is True and step_result.get("pos_after")
+                                        ):
+                                            followup = self._disengage_landed_pursuer(landing, step_result["pos_after"], target_id)
+                                            if followup is not None:
+                                                actions.append(followup)
 
                 if blaze_burn_only and held_cover is None and cf and not cf.get("ok"):
                     retreat = cf.get("result") or {}
