@@ -745,22 +745,25 @@ class _PollLoopMixin:
 
                 if shore_succeeded:
                     self._water_hurt_streak = 0
-                    self._last_water_escape_failed = False
-                    shore_pos = shore_res.get("pos_after")
-                    if (
-                        (melee_shore or close_drowned_hit) and hurt_src_w in MELEE_HURT_SOURCES
-                        and not (has_shield or has_melee_weapon)
-                        and isinstance(inv, dict) and isinstance(inv.get("items"), list)
-                        and shore_res.get("in_water") is False and isinstance(shore_pos, (list, tuple))
-                    ):
-                        attacker_id = (att_w_dict or {}).get("id")
-                        followup = self._disengage_landed_pursuer(
-                            status, shore_pos, attacker_id if isinstance(attacker_id, int) else None,
-                        )
-                        if followup is not None:
-                            actions.append(followup)
-                else:
-                    self._last_water_escape_failed = True
+                self._last_water_escape_failed = not shore_succeeded
+                jump_pending = (
+                    not shore_succeeded and shore_res.get("mode") == "move_to_shore" and shore_res.get("in_water") is True
+                    and "shore_lip_jump" in (shore_res.get("actions") or [])
+                )
+                shore_pos = shore_res.get("shore_target" if jump_pending else "pos_after")
+                if (
+                    (melee_shore or close_drowned_hit) and hurt_src_w in MELEE_HURT_SOURCES
+                    and not (has_shield or has_melee_weapon)
+                    and isinstance(inv, dict) and isinstance(inv.get("items"), list)
+                    and (jump_pending or (shore_succeeded and shore_res.get("in_water") is False))
+                    and isinstance(shore_pos, (list, tuple))
+                ):
+                    attacker_id = (att_w_dict or {}).get("id")
+                    followup = self._disengage_landed_pursuer(
+                        status, shore_pos, attacker_id if isinstance(attacker_id, int) else None, wait_for_shore=True,
+                    )
+                    if followup is not None:
+                        actions.append(followup)
                 self._last_water_escape_at = time.monotonic()
                 if (
                     not shore_succeeded

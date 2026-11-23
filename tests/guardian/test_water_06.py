@@ -73,6 +73,86 @@ def test_w20_hy8_water_melee_checks_the_pursuer_immediately_after_landing(monkey
         assert not followups
 
 
+@pytest.mark.parametrize("reported_dry", [True, False])
+@pytest.mark.parametrize("landing", ["dry", "still_airborne", "wet_again", "new_life", "other_enemy", "far_drift", "unsupported"])
+def test_w27_hy2_rechecks_airborne_knockback_after_a_shore_retreat(monkeypatch, landing, reported_dry):
+    from mc_agent.skills.combat_env import yaw_to_unit_xz
+
+    monkeypatch.setattr("mc_agent.harness.guardian.time.sleep", lambda _: None)
+    bank = [522786.5, 63, 535946.6]
+    airborne = [522786.7, 63.4, 535946.8] if reported_dry else [522787.1, 63.1, 535947.3]
+    settled = [522786.9, 63, 535946.8]
+    source = {"id": 77, "name": "zombie", "dist": 2.5, "pos": [522784.4, 63, 535946.8]}
+    status = {
+        "pos": [522787.1, 62.5, 535947.3], "health": 8.0, "food": 20, "oxygen": 20,
+        "dimension": "overworld", "last_death": {"t": 1}, "in_water": True, "submerged": False,
+        "on_ground": False, "alive": True, "ready": True, "nearest_hostile": source,
+    }
+    shore_returned = False
+    samples = 0
+    controls = []
+
+    class ShoreBot:
+        def call(self, action, body=None, **kwargs):
+            nonlocal samples
+            if action == "status":
+                if shore_returned:
+                    samples += 1
+                    if samples == 2 and landing != "still_airborne":
+                        status.update(pos=settled, on_ground=True, in_water=landing == "wet_again")
+                        if landing == "new_life":
+                            status.update(last_death={"t": 2})
+                        if landing == "other_enemy":
+                            status["nearest_hostile"] = {**source, "id": 78}
+                        if landing == "far_drift":
+                            status["pos"] = [522788.2, 63, 535946.8]
+                return dict(status)
+            if action == "events":
+                hurt = {"seq": 1, "type": "hurt", "source": "mob_attack", "source_entity": source}
+                return {"events": [] if kwargs["params"]["since"] else [hurt]}
+            if action == "inventory":
+                return {"items": []}
+            if action == "get_entities":
+                return {"entities": [source]}
+            if action == "get_block":
+                support = body["pos"][1] == 62 and landing != "unsupported"
+                return {"name": "stone" if support else "air"}
+            if action == "look":
+                status["yaw"] = body["yaw"]
+            if action == "control" and body.get("forward"):
+                controls.append(body)
+                dx, dz = yaw_to_unit_xz(status["yaw"])
+                pos = [settled[0] + 2.3 * dx, settled[1], settled[2] + 2.3 * dz]
+                status.update(pos=pos, nearest_hostile={**source, "dist": math.dist(pos, source["pos"])})
+            assert action not in {"move_to", "attack", "dig"}
+            return {"ok": True}
+
+    def reach_shore(*_args, **_options):
+        nonlocal shore_returned
+        shore_returned = True
+        status.update(pos=airborne, health=3.1667, in_water=False)
+        return {
+            "ok": reported_dry, "mode": "move_to_shore", "in_water": not reported_dry, "shore_target": bank,
+            "pos_after": bank if reported_dry else [522787.1, 62.5, 535947.3],
+            "actions": ["move_to_shore"] if reported_dry else ["move_to_shore_failed", "shore_lip_jump"],
+        }
+
+    guard = GenerationGuard(ShoreBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard.combat_env, "escape_deep_water_to_shore", reach_shore)
+    result = guard.poll()
+
+    assert result["actions"][0]["action"] == "escape_to_shore" and result["actions"][0]["ok"] is reported_dry
+    followups = [action for action in result["actions"] if action["action"] == "followup_melee_retreat"]
+    if landing in {"dry", "unsupported"}:
+        followup, = followups
+        assert followup["ok"] is (landing == "dry")
+        if landing == "dry":
+            assert followup["result"]["target_distance_after"] > 3.5
+    else:
+        assert not followups
+    assert len(controls) == (1 if landing == "dry" else 0)
+
+
 @pytest.mark.parametrize(("entry", "pressure"), [
     ("poll", "low_hp"), ("poll", "fresh_health"), ("poll", "burst"),
     ("boundary", "low_hp"), ("boundary", "burst"), ("tool", "low_hp"),

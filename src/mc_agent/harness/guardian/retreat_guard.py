@@ -103,12 +103,12 @@ class _RetreatGuardMixin:
 
 
     @staticmethod
-    def _same_observed_melee_position(start: Any, end: Any) -> bool:
+    def _same_observed_melee_position(start: Any, end: Any, *, max_distance: float = 0.25) -> bool:
         return all(
             isinstance(pos, (list, tuple)) and len(pos) >= 3
             and all(isinstance(coord, (int, float)) and math.isfinite(coord) for coord in pos[:3])
             for pos in (start, end)
-        ) and math.dist(start[:3], end[:3]) <= 0.25
+        ) and math.dist(start[:3], end[:3]) <= max_distance
 
 
     def _same_stationary_melee_timeout_state(self, before: dict[str, Any], after: dict[str, Any]) -> bool:
