@@ -1047,9 +1047,11 @@ class _RecoveryMixin:
     ) -> dict[str, Any]:
         try:
             with self.bot.limit_until(time.monotonic() + 2.2):
-                retreat, _ = controller.ranked_melee_retreat(
+                retreat, after = controller.ranked_melee_retreat(
                     self.combat_env, landing, target_id, critical=True, verify_melee_clearance=True,
                 )
+                if retreat.get("reason") == "retreat_position_changed" and self._can_reprobe_melee_retreat(landing, after, target_id):
+                    retreat, _ = controller.ranked_melee_retreat(self.combat_env, after, target_id, critical=True, verify_melee_clearance=True)
                 return {"entity_id": target_id, **retreat}
         except _RecoveryBudgetExceeded:
             self._stop_after_recovery_timeout()

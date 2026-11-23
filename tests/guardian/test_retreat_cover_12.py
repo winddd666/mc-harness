@@ -263,6 +263,91 @@ def test_night_retreat_continues_when_the_short_step_leaves_a_pursuer_in_reach(m
     assert len(controls) == (2 if continued else 1)
 
 
+@pytest.mark.parametrize("scene", [
+    "steady", "airborne", "new_enemy", "new_life", "unsupported", "drifts_twice", "far_drift", "new_level", "no_budget",
+])
+def test_w27_hy3_reprobes_a_critical_retreat_from_a_new_grounded_position(monkeypatch, scene):
+    from mc_agent.skills.combat_env._base import yaw_to_unit_xz
+
+    original_landing = [545395.3, 75, 545576.2]
+    new_landing = [545394.5, 75, 545574.9]
+    if scene == "far_drift":
+        new_landing[2] -= 1.0
+    elif scene == "new_level":
+        new_landing[1] -= 1
+    clock = [1000.0]
+    if scene == "no_budget":
+        monkeypatch.setattr("mc_agent.harness.guardian.time.monotonic", lambda: clock[0])
+    zombie = {"id": 2964722, "name": "zombie", "dist": 2.7, "pos": [545398, 75, 545576.2]}
+    status = {
+        "pos": [545397, 75, 545577.5], "dimension": "overworld", "last_death": {"t": 1},
+        "health": 14.0, "food": 20, "ready": True, "alive": True, "is_day": False, "on_ground": True,
+        "nearest_hostile": zombie,
+    }
+    scans, steps = [], []
+    probes_started = set()
+    yaw = 0.0
+
+    class RidgeBot:
+        def call(self, action, body=None, **kwargs):
+            nonlocal yaw
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                hit = {"seq": 1, "type": "hurt", "source": "mob_attack", "source_entity": zombie}
+                return {"events": [] if kwargs["params"]["since"] else [hit]}
+            if action == "inventory":
+                return {"items": []}
+            if action == "get_entities":
+                scans.append(status["pos"])
+                return {"entities": [status["nearest_hostile"]]}
+            if action == "get_block":
+                if len(scans) == 1 and 1 not in probes_started:
+                    probes_started.add(1)
+                    if scene == "no_budget":
+                        clock[0] += 1.4
+                    status.update(pos=new_landing, on_ground=scene != "airborne")
+                    status["nearest_hostile"] = {
+                        **zombie, "id": 2 if scene == "new_enemy" else zombie["id"],
+                        "pos": [new_landing[0], 75, new_landing[2] - 2.7],
+                    }
+                    if scene == "new_life":
+                        status["last_death"] = {"t": 2}
+                if scene == "drifts_twice" and len(scans) == 2:
+                    status["pos"] = [new_landing[0], 75, new_landing[2] + 0.6]
+                support = body["pos"][1] == 74 and not (scene == "unsupported" and len(scans) == 2)
+                return {"name": "stone" if support else "air"}
+            if action == "look":
+                yaw = body["yaw"]
+            if action == "control" and body.get("forward"):
+                dx, dz = yaw_to_unit_xz(yaw)
+                point = [new_landing[0] + 2.3 * dx, 75, new_landing[2] + 2.3 * dz]
+                steps.append(point)
+                status.update(pos=point, nearest_hostile={**status["nearest_hostile"], "dist": 5.0})
+            assert action not in {"attack", "move_to", "dig", "place"}
+            return {"ok": True}
+
+    def first_retreat(*_args, **_kwargs):
+        status.update(health=3.1667, pos=original_landing)
+        return {"ok": True, "mode": "flee", "moved_dist": 2.5, "pos_after": original_landing}
+
+    guard = GenerationGuard(RidgeBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard, "_defend_or_flee", first_retreat)
+    outcome = guard.poll()
+
+    action, = [item["result"] for item in outcome["actions"] if item["action"] == "followup_melee_retreat"]
+    if scene in {"steady", "unsupported", "drifts_twice"}:
+        assert scans == [original_landing, new_landing]
+    else:
+        assert scans == [original_landing]
+    assert action["ok"] is (scene == "steady")
+    if scene == "steady":
+        end, = steps
+        assert end[2] > new_landing[2] + 2.0 and abs(end[0] - new_landing[0]) < 0.1
+    else:
+        assert steps == []
+
+
 @pytest.mark.parametrize("scene", ["pursuit", "distant", "airborne", "new_life", "other_damage", "unattributed_mob", "no_hurt", "face_failed"])
 def test_nether_boundary_refaces_a_zombified_piglin_after_melee_and_retreat(monkeypatch, scene):
     first = {"id": 2888836, "name": "zombified_piglin", "dist": 1.2, "pos": [61739.4, 66, 62646.5]}
