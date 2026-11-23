@@ -50,6 +50,56 @@ def test_descent_cooldown_requires_time_to_dig(monkeypatch, first_slice_budget) 
     assert engine.collar_node_id == collar.node_id
 
 
+@pytest.mark.parametrize("obstruction,self_placed", [("stone", False), ("stone", True), ("gravel", False)])
+def test_rejoin_respects_the_cooldown_after_a_route_dig_times_out(monkeypatch, obstruction, self_placed) -> None:
+    import mc_agent.skills.mining_dfs as mining
+
+    clock = _MiningClock()
+    monkeypatch.setattr(mining.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mining.time, "sleep", clock.sleep)
+    route = [(0, 51, 0), (0, 50, 1), (0, 49, 2)]
+    world = _MockMineWorld(start_pos=(0.5, 50.0, 1.5), surface_y=75)
+    for x, y, z in route:
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    stalled = (0, 50, 2)
+    world.blocks[stalled] = obstruction
+    attempts = []
+
+    def handler(request):
+        if request.url.path.endswith("/dig") and tuple(json.loads(request.content)["pos"]) == stalled:
+            attempts.append(clock.now)
+            clock.now += request.extensions["timeout"]["read"]
+            raise httpx.ReadTimeout("recorded corridor repair stalled", request=request)
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="RouteDigTimeout", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=route[0], parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        engine.collar_ceiling_y = 75
+        tip = engine._create_node(
+            kind="switchback", anchor=route[-1], parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "south", route),
+            branches=[mining.BranchSpec("stair_down", "west", 33, branch_target_y=16)],
+        )
+        if self_placed:
+            engine.sealed_positions.add(stalled)
+        args = dict(target="iron", target_y=16, goal_count=8, max_duration_s=60)
+        first = engine.run(**args)
+        assert first["dig_target"] == list(stalled)
+        assert engine.skills._is_block_avoided(stalled)
+        second = engine.run(**args)
+        assert engine.active_node_id == tip.node_id
+        assert len(attempts) == 1
+        clock.sleep(mining.DIG_TIMEOUT_COOLDOWN_S + 1)
+        third = engine.run(**args)
+
+    assert second["stop_reason"] == "needs_surface_climb"
+    assert third["dig_target"] == list(stalled)
+    assert len(attempts) == 2
+    assert world.block_at(stalled) == obstruction
+
+
 def test_resuming_a_completed_descent_opens_branches_at_the_target_layer(monkeypatch) -> None:
     from mc_agent.skills.mining_dfs import BranchSpec
 
