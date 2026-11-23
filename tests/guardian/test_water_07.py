@@ -1,12 +1,14 @@
 from tests.guardian._common import *  # noqa: F401,F403
 from tests.guardian._common import _goal_bot
 
-@pytest.mark.parametrize("low_bank", ["grass_block", "stone", "blocked", "scan_timeout"])
+@pytest.mark.parametrize("low_bank", ["grass_block", "stone", "blocked", "scan_timeout", "unlisted", "unknown_floor", "blocked_local"])
 def test_shore_escape_prefers_an_accessible_low_bank_over_a_closer_high_lip(low_bank):
     from mc_agent.skills.combat_env import CombatEnv
 
     high = [1, 64, 0]
     low = [3, 62, 0]
+    nearby = [0, 62, 1]
+    unlisted = low_bank in {"unlisted", "unknown_floor", "blocked_local"}
     status = {"pos": [0.5, 62.4, 0.5], "in_water": True, "on_ground": False, "alive": True, "ready": True}
     moves = []
     retry_options = []
@@ -24,10 +26,14 @@ def test_shore_escape_prefers_an_accessible_low_bank_over_a_closer_high_lip(low_
                     raise httpx.ReadTimeout("low-bank scan stalled")
                 rows = [{"name": "grass_block", "pos": high}]
                 material = "stone" if low_bank in {"stone", "scan_timeout"} else "grass_block"
-                if material in body["types"]:
+                if material in body["types"] and not unlisted:
                     rows.append({"name": material, "pos": low})
                 return {"blocks": rows}
             if action == "get_block":
+                if unlisted and body["pos"] == nearby:
+                    return {"name": None if low_bank == "unknown_floor" else "stone"}
+                if low_bank == "blocked_local" and body["pos"] == [0, 64, 1]:
+                    return {"name": "stone"}
                 return {"name": "stone" if low_bank == "blocked" and body["pos"] == [3, 64, 0] else "air"}
             if action == "move_to":
                 target = [body[axis] for axis in ("x", "y", "z")]
@@ -38,7 +44,12 @@ def test_shore_escape_prefers_an_accessible_low_bank_over_a_closer_high_lip(low_
     result = CombatEnv(PoolBot()).escape_deep_water_to_shore()
 
     assert result["ok"] is True
-    assert moves == [[1.5, 65.0, 0.5] if low_bank in {"blocked", "scan_timeout"} else [3.5, 63.0, 0.5]]
+    if low_bank == "unlisted":
+        assert moves == [[0.5, 63.0, 1.5]]
+    elif low_bank in {"blocked", "scan_timeout", "unknown_floor", "blocked_local"}:
+        assert moves == [[1.5, 65.0, 0.5]]
+    else:
+        assert moves == [[3.5, 63.0, 0.5]]
     if low_bank == "scan_timeout":
         options, = retry_options
         assert 0 < options["timeout_s"] <= 0.65 and options["allow_reauth"] is False

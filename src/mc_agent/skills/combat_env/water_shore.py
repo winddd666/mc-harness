@@ -161,6 +161,27 @@ class _WaterShoreMixin:
             surface = _pick_from_query(SURFACE_SHORE_PRIORITY_BLOCKS, q_limit=48)
             if surface is not None and (not prefer_shallow or not shore_rank(*surface)[0]):
                 return surface
+        if prefer_shallow:
+            # A capped scan can omit a climbable bank directly beside the bot.
+            local_deadline = min(time.monotonic() + 0.35, deadline if deadline is not None else math.inf)
+            bx, by, bz = math.floor(start_x), math.floor(start_y + 0.05), math.floor(start_z)
+            self.invalidate_block_cache()
+            try:
+                for dx, dz in CARDINAL_VECTORS.values():
+                    cx, cz = bx + dx, bz + dz
+                    for cy in (by - 1, by):
+                        bank = (cx + 0.5, float(cy + 1), cz + 0.5)
+                        if (
+                            cy < min_y or (max_y is not None and cy > max_y) or bank in excluded_shores or shore_rank(*bank)[0]
+                            or not self._point_allowed(bank[0], bank[2], action="water_shore")
+                            or (avoid_close_threat and has_threat and self._crosses_near_water_threat(pos0, bank[0], bank[2], threat_pos))
+                        ):
+                            continue
+                        blocks = (self._get_block_name(cx, cy + dy, cz, strict=True, deadline=local_deadline) for dy in (0, 1, 2))
+                        if next(blocks) in block_types and all(_is_passable(block) for block in blocks):
+                            return list(bank)
+            except _TerrainProbeExpired:
+                pass
         if surface is None:
             return _pick_from_query(block_types, q_limit=120)
         # A broader scan can find a low bank made of stone or another non-priority block.
