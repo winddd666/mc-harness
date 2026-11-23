@@ -865,6 +865,19 @@ def _descending_waypoint_prefix(
     return waypoints
 
 
+def _confirmed_descent_prefix(
+    route: list[tuple[int, int, int]],
+    corridor: set[tuple[int, int, int]],
+    *,
+    started_beside_anchor: bool,
+) -> list[tuple[int, int, int]]:
+    for index, (previous, point) in enumerate(zip(route, route[1:]), 1):
+        known_start = started_beside_anchor and index == 1
+        if point not in corridor or point[1] > previous[1] or (not known_start and math.dist(previous, point) > math.sqrt(2)):
+            return route[:index]
+    return route
+
+
 def _omitted_waypoint_index(
     waypoints: list[tuple[int, int, int]], pos: tuple[int, int, int], edge_kind: str | None,
 ) -> int | None:

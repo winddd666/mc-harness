@@ -100,7 +100,7 @@ from mc_agent.skills.mining._base import (
     _is_two_step_stair,
     _is_two_block_vertical_gap,
     _descent_start_beside_anchor,
-    _descending_waypoint_prefix,
+    _confirmed_descent_prefix,
     _omitted_waypoint_index,
     _interpolate_cells,
     _floor_pos,
@@ -1241,6 +1241,7 @@ class _EdgesBranchesMixin:
             # Give the other branches a first step before retrying an unconfirmed dig.
             node.branches.append(node.branches.pop(index))
         route = scoped.positions
+        started_beside_anchor = False
         if node.anchor in route:
             route = route[len(route) - 1 - list(reversed(route)).index(node.anchor):]
             steps_taken = len(route) - 1
@@ -1250,10 +1251,9 @@ class _EdgesBranchesMixin:
             and _descent_start_beside_anchor(route[0], node.anchor, branch.direction)
             and route[-1][1] < node.anchor[1]
             and not (scoped.last_status.get("in_water") or scoped.last_status.get("in_lava"))
-            and all(math.dist(a, b) <= math.sqrt(2) and b[1] <= a[1] for a, b in zip(route, route[1:]))
         ):
             # Connect a descent that began one cell away from the saved node.
-            steps_taken = node.anchor[1] - route[-1][1]
+            started_beside_anchor = True
             route = [node.anchor, *route]
         elif branch.kind == "stair_down" and len(route) > 1:
             # The previous slice can finish two confirmed steps below its saved node.
@@ -1272,17 +1272,14 @@ class _EdgesBranchesMixin:
             ):
                 return True
             connected = self._confirmed_straight_descent(node.anchor, branch.direction, [skipped_step, *route])
-            if connected[-1] != route[-1]:
+            if route[0] not in connected:
                 return True
             route = connected
-            steps_taken = node.anchor[1] - route[-1][1]
         else:
             return True
         if branch.kind == "stair_down":
-            verified_route = _descending_waypoint_prefix(route, node.anchor[1])
+            verified_route = _confirmed_descent_prefix(route, self.known_corridor_positions, started_beside_anchor=started_beside_anchor)
             if len(verified_route) < len(route):
-                if not verified_route:
-                    return True
                 status = scoped.last_status
                 if deadline_failure is not None and status.get("on_ground") and not (
                     status.get("in_water") or status.get("in_lava")
@@ -1294,7 +1291,7 @@ class _EdgesBranchesMixin:
                     if connected[-1] == route[-1] and connected[-1][1] < verified_route[-1][1]:
                         verified_route = connected
                 route = verified_route
-                steps_taken = node.anchor[1] - route[-1][1]
+            steps_taken = node.anchor[1] - route[-1][1]
         elif branch.kind != "stair_up" and any(pt[1] != node.anchor[1] for pt in route):
             return True
         if steps_taken <= 0 or route[-1] == node.anchor:

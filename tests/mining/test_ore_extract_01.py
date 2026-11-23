@@ -113,6 +113,7 @@ def test_deep_explore_skips_travel_for_deferred_ore_outside_pickup_range(monkeyp
         def descend(**kwargs):
             world.pos = [1.5, -21.0, 0.5]
             engine.bot.status()
+            engine._record_corridor((1, -21, 0))
             clock.now = engine._deadline
             engine.bot.status()
 
@@ -157,6 +158,7 @@ def test_deep_explore_keeps_pending_descent_before_shallow_deferred_ore(monkeypa
         def descend(**kwargs):
             world.pos = [0.5, 30.0, -0.5]
             engine.bot.status()
+            engine._record_corridor((0, 30, -1))
             clock.now = engine._deadline
             engine.bot.status()
 

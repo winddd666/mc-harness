@@ -345,6 +345,7 @@ def test_descent_keeps_confirmed_steps_when_the_bot_moves_upward(monkeypatch, de
                 world.pos = [x + 0.5, y, z + 0.5]
                 engine.bot.status()
             if deadline_expires:
+                engine.known_corridor_positions.update(descent[1:])
                 raise mining._MiningDeadline
             return {
                 "steps_done": 2, "stop_reason": "fluid_or_bedrock",

@@ -219,6 +219,46 @@ def test_mid_slice_dig_timeout_requires_confirmed_action_release(monkeypatch, re
     assert budget.dug_count == 1
 
 
+@pytest.mark.parametrize("displaced", [(6, 8, 1), (2, 21, 0)], ids=["deep_drop", "unconfirmed_adjacent"])
+def test_descent_deadline_only_preserves_confirmed_waypoints(monkeypatch, displaced) -> None:
+    import mc_agent.skills.mining_dfs as mining
+
+    clock = _MiningClock()
+    monkeypatch.setattr(mining.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mining.time, "sleep", clock.sleep)
+    start = (0, 24, 0)
+    confirmed = (2, 22, 0)
+    landing = [displaced[0] + 0.5, float(displaced[1]), displaced[2] + 0.5]
+    world = _MockMineWorld(start_pos=(0.5, 24.0, 0.5), surface_y=64)
+    world.blocks[start] = world.blocks[(0, 25, 0)] = "air"
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "move_to":
+            body = json.loads(request.content)
+            if (body.get("x"), body.get("y"), body.get("z")) == (3.5, 21.0, 0.5):
+                world.pos[:] = landing
+                world.blocks[displaced] = "air"
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        if endpoint == "status" and world.pos == landing:
+            clock.now = engine._deadline
+        return world.handler(request)
+
+    with BotSession("tok", bot_username="TimedStairLanding", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine._init_collar(start, target_y=16, geofence=None, viable_dirs=["east"])
+        if displaced[1] == 8:
+            engine._record_corridor(displaced)  # Older corridor, disconnected from this stair.
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20, strategy="fishbone")
+
+    assert result["pos_after"] == landing and result["dug_count"] > 0
+    assert result["stop_reason"] == "time_slice_progress"
+    tip = engine.nodes[engine.active_node_id]
+    assert tip.anchor == confirmed
+    assert tip.edge_from_parent.waypoints == [start, (1, 23, 0), confirmed]
+    assert tip.branches[0].status == "pending" and tip.branches[0].steps == 6
+
+
 @pytest.mark.parametrize("movement", ["move_to", "control"])
 @pytest.mark.parametrize(("reply", "reason"), [
     ({"ok": False, "error": {"code": "interrupted", "cause": "hurt"}}, "hurt"),
@@ -555,6 +595,8 @@ def test_budget_cutoff_preserves_partial_edge_for_the_next_call(monkeypatch, sta
             eng._record_corridor((0, 20, start_z))
             world.pos = [1.5, float(landing_y), start_z + 0.5]
             eng.bot.status()
+            if resumable:
+                eng._record_corridor((1, landing_y, start_z))
             clock.now = kwargs["deadline"]
             eng.bot.call("dig", {"pos": [2, 18, 0]})
 
