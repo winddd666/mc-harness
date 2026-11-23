@@ -410,8 +410,11 @@ def test_flee_reports_respawn_instead_of_fake_success(monkeypatch) -> None:
     assert "死亡重生" in res["note"]
 
 
-@pytest.mark.parametrize("dry_detour", [True, False])
-def test_deep_descent_can_turn_away_from_a_fluid_abort(monkeypatch, dry_detour) -> None:
+@pytest.mark.parametrize(
+    "obstacle,at_limit,dry_detour",
+    [("water", False, True), ("cave", False, True), ("water", True, True), ("water", True, False)],
+)
+def test_deep_descent_can_turn_away_from_a_hazard(monkeypatch, obstacle, at_limit, dry_detour) -> None:
     import mc_agent.skills.mining_dfs as mining
 
     clock = _MiningClock()
@@ -419,8 +422,8 @@ def test_deep_descent_can_turn_away_from_a_fluid_abort(monkeypatch, dry_detour) 
     monkeypatch.setattr(mining.time, "sleep", clock.sleep)
     world = _MockMineWorld(start_pos=(0.5, 55.0, 0.5), surface_y=80)
     world.blocks[(0, 55, 0)] = world.blocks[(0, 56, 0)] = "air"
-    water = (2, 53, 0)
-    world.blocks[water] = "water"
+    hazard = {(2, 53, 0): "water"} if obstacle == "water" else {(2, 52, 0): "air", (2, 51, 0): "air"}
+    world.blocks.update(hazard)
     ore = (1, 53, -1)
     if dry_detour:
         world.blocks[ore] = "iron_ore"
@@ -439,11 +442,17 @@ def test_deep_descent_can_turn_away_from_a_fluid_abort(monkeypatch, dry_detour) 
             edge_from_parent=ShaftEdge("stair_down", "south", route),
             branches=[mining.BranchSpec("stair_down", "east", 40, branch_target_y=16)],
         )
-        eng.fluid_aborts = mining.FLUID_ABORT_LIMIT - 1
+        if at_limit:
+            eng.fluid_aborts = mining.FLUID_ABORT_LIMIT - 1
+        if dry_detour:
+            def unexpected_backtrack(*args, **kwargs):
+                pytest.fail("backtracked uphill before trying the dry turn at the landing")
+
+            monkeypatch.setattr(eng, "_walk_waypoints", unexpected_backtrack)
         result = eng.run(target="iron", target_y=16, goal_count=1, max_duration_s=20.0)
 
-    assert world.blocks[water] == "water"
-    assert not any(pos == water for pos, _, _ in world.dig_log)
+    assert all(world.blocks[pos] == name for pos, name in hazard.items())
+    assert not any(pos in hazard for pos, _, _ in world.dig_log)
     if dry_detour:
         assert result["stop_reason"] == "quota_reached"
         assert result["target_gained"] == 1
