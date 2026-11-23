@@ -333,6 +333,13 @@ def normalize_dfs_strategy(raw: str | None = None) -> str:
 
 
 @dataclasses.dataclass
+class _CorridorPickaxe:
+    """Known remaining uses of the rock pickaxe until the held item may change."""
+
+    remaining: int
+
+
+@dataclasses.dataclass
 class BranchSpec:
     kind: str  # "stair_down" | "stair_up" | "spine_forward" | "branch_leaf" | "offset_retry"
     direction: str

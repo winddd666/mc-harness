@@ -6,14 +6,7 @@ from mc_agent.skills.mining._budget import _MiningDeadline
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
-    copy,
-    dataclasses,
-    inspect,
-    json,
     math,
-    os,
-    pathlib,
-    re,
     time,
     Any,
     httpx,
@@ -75,6 +68,7 @@ from mc_agent.skills.mining._base import (
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
     normalize_dfs_strategy,
+    _CorridorPickaxe,
     BranchSpec,
     ShaftEdge,
     ShaftNode,
@@ -496,7 +490,7 @@ class _NavigationMixin:
         collect_rock: bool,
         parent_node_id: int,
         cache: dict[tuple[int, int, int], str],
-        verify_pickaxe: bool = False,
+        pickaxe: _CorridorPickaxe | None = None,
     ) -> tuple[bool, str | None, bool, int]:
         """Dig one corridor cell safely; if it is a tracked ore, verify real drop pickup."""
         deferred_added = 0
@@ -525,6 +519,8 @@ class _NavigationMixin:
         for _ in range(5):
             req_t = int(BLOCK_MIN_PICKAXE_TIER.get(bname, 1))
             if req_t > 1:
+                if pickaxe is not None:
+                    pickaxe.remaining = 0
                 chosen_o, _, max_t, _ = self._equip_for_block_tier(req_t, for_ore=(bname in TRACKED_ORES))
                 if chosen_o is None or max_t < req_t:
                     if bname in TRACKED_ORES and dpos not in self.deferred_ores:
@@ -532,10 +528,11 @@ class _NavigationMixin:
                         self.ledger.record_ore(dpos, bname, req_t)
                         deferred_added += 1
                     return False, "insufficient_pickaxe_tier", mined_ore, deferred_added
-            elif verify_pickaxe:
+            elif pickaxe is not None and pickaxe.remaining == 0:
                 chosen, held, _, _ = self._equip_for_block_tier(1)
                 if chosen is None or held not in PICKAXE_TIERS:
                     return False, "pickaxe_low", mined_ore, deferred_added
+                pickaxe.remaining = int(chosen["remaining"])
 
             is_tracked = bname in TRACKED_ORES
             should_collect = bool(is_tracked or collect_rock)
@@ -543,6 +540,8 @@ class _NavigationMixin:
             while True:
                 try:
                     self.bot.call("dig", {"pos": [dpos[0], dpos[1], dpos[2]], "collect": should_collect, "stop_on": ["hurt", "death"]})
+                    if pickaxe is not None and pickaxe.remaining:
+                        pickaxe.remaining -= 1
                     cache[dpos] = "air"
                     self._record_excavated(dpos)
                     if is_tracked:
@@ -570,6 +569,8 @@ class _NavigationMixin:
                         return False, ("hurt" if err.code in {"hurt", "death"} else err.code), mined_ore, deferred_added
                     if not retried_tool:
                         retried_tool = True
+                        if pickaxe is not None:
+                            pickaxe.remaining = 0
                         st = self.bot.status()
                         if st.get("alive") is False:
                             return False, "not_ready", mined_ore, deferred_added
