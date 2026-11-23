@@ -651,6 +651,61 @@ def test_craft_gear_missing_materials_fail_before_any_mutation(item, counts, mis
     assert calls == ["inventory"]
 
 
+@pytest.mark.parametrize("planks,logs", [(3, 0), (4, 0), (3, 1)])
+def test_crafting_table_checks_wood_before_retention_discard(planks, logs):
+    from mc_agent.harness.mc_tools import McToolset
+
+    bag = {"oak_planks": planks, "oak_log": logs, "cobblestone": 251, "raw_iron": 4,
+           "iron_ingot": 1, "coal": 9, "stick": 4}
+    writes = []
+    discarded = 0
+
+    def handler(request):
+        nonlocal discarded
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "inventory":
+            result = {"items": [{"name": item, "count": min(64, count - i)}
+                                for item, count in bag.items() for i in range(0, count, 64)]}
+        elif route == "drop":
+            assert body["item"] == "cobblestone"
+            writes.append("drop")
+            discarded += body["count"]
+            bag["cobblestone"] -= body["count"]
+            result = {}
+        elif route == "craft":
+            item, count = body["item"], body["count"]
+            writes.append(item)
+            if item == "oak_planks":
+                assert count == 4 and bag["oak_log"] == 1
+                bag["oak_log"] -= 1
+                bag[item] += count
+            else:
+                assert item == "crafting_table" and count == 1 and bag["oak_planks"] >= 4
+                bag["oak_planks"] -= 4
+                bag[item] = 1
+            result = {"crafted": item, "gained": count}
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot)
+        result = json.loads(tools.mc_skill_craft_gear("crafting_table"))
+        if planks == 3 and not logs:
+            bag["cobblestone"] += discarded  # Model a discard picked up after the failure receipt.
+            inventory = json.loads(tools.mc_inventory())
+            checked = sum(row["count"] for row in inventory["result"]["items"] if row["name"] == "cobblestone")
+            assert result["error"] == "missing_ingredients" and result["requires_replan"]
+            assert result["missing_materials"] == {"any_planks": 1}
+            assert result["inventory"]["cobblestone"] == checked == 251
+            assert writes == []
+        else:
+            assert result["ok"] and bag["crafting_table"] == 1
+            assert ("oak_planks" in writes) is bool(logs)
+    assert bag["stick"] == 4 and bag["raw_iron"] == 4
+
+
 def test_recipe_preflight_handles_stone_alternatives_and_batch_yield() -> None:
     from mc_agent.skills.library import craft_material_shortage
 
