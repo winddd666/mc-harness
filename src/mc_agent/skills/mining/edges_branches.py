@@ -131,8 +131,8 @@ class _EdgesBranchesMixin:
         deferred_added = 0
         mined_ores: list[list[int]] = []
 
-        st0 = self.bot.status()
-        start_anchor = _floor_pos(st0["pos"])
+        next_stance = self.bot.status()
+        start_anchor = _floor_pos(next_stance["pos"])
         self._record_corridor(start_anchor)
         waypoints.append(start_anchor)
 
@@ -140,7 +140,8 @@ class _EdgesBranchesMixin:
             if time.monotonic() >= deadline:
                 stop_reason = "time_slice"
                 break
-            st = self.bot.status()
+            st = next_stance if next_stance is not None else self.bot.status()
+            next_stance = None
             if st.get("alive") is False or st.get("ready") is False:
                 stop_reason = "not_ready"
                 break
@@ -318,8 +319,13 @@ class _EdgesBranchesMixin:
                 if hook["mined_coords"] and quota_met is not None and quota_met():
                     stop_reason = "quota_reached"
                     break
+            elif self._budget_session is not None:
+                # The move just read a settled stance. An ore hook can move the bot, so only reuse it on steps without one.
+                landing = self._budget_session.last_status
+                if landing.get("on_ground") is True and landing.get("pos") and _floor_pos(landing["pos"]) == step_pt:
+                    next_stance = landing
 
-        st_end = self.bot.status()
+        st_end = next_stance if next_stance is not None else self.bot.status()
         end_anchor = _floor_pos(st_end["pos"])
         self._record_corridor(end_anchor)
         if waypoints[-1] != end_anchor:
