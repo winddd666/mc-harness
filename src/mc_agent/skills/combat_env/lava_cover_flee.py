@@ -1083,6 +1083,7 @@ class _LavaCoverFleeMixin:
         allow_second_leg: bool = True,
         expected_life: tuple[Any, Any] | None = None,
         terrain_deadline: float | None = None,
+        verify_live_shooters: bool = False,
     ) -> dict[str, Any]:
         """Disengage from `threat_pos` along verified ground or seal a carved shaft."""
         def respawned_since(before: dict[str, Any], after: dict[str, Any]) -> bool:
@@ -1146,13 +1147,14 @@ class _LavaCoverFleeMixin:
             if isinstance(nh, dict) and isinstance(nh.get("pos"), list):
                 threat_pos = nh["pos"]
 
+        seal = {}
         if allow_shaft_seal:
             snap = self.arena_snapshot(pos0)
             if snap["enclosure"] == "carved_shaft":
-                seal = self.fortify(st0, lambda: self.build_tactical("full_seal", threat_pos=threat_pos))
+                seal_options = {"verify_live_shooters": True} if verify_live_shooters else {}
+                seal = self.fortify(st0, lambda: self.build_tactical("full_seal", threat_pos=threat_pos, **seal_options))
                 if seal.get("ok"):
-                    pos_s = seal.get("pos_after") or pos0
-                    return {"ok": True, "mode": "sealed", "moved_dist": 0.0, "pos_after": pos_s, "seal": seal}
+                    return {"ok": True, "mode": "sealed", "moved_dist": 0.0, "pos_after": seal.get("pos_after") or pos0, "seal": seal}
 
         if threat_pos is not None and len(threat_pos) >= 3:
             away_dx = float(pos0[0]) - float(threat_pos[0])
@@ -1298,7 +1300,10 @@ class _LavaCoverFleeMixin:
                                 short_step = True
                                 break
             if not short_step:
-                return {"ok": False, "mode": "flee", "reason": "no_safe_retreat", "moved_dist": 0.0, "pos_after": pos0}
+                return {
+                    "ok": False, "mode": "flee", "reason": "no_safe_retreat", "moved_dist": 0.0, "pos_after": pos0,
+                    **({"seal": seal} if verify_live_shooters and seal else {}),
+                }
 
         landing_y, needs_jump = route
         short_climb = short_step and needs_jump

@@ -675,8 +675,10 @@ def test_low_health_surface_retreat_accounts_for_nearby_shooters(monkeypatch, sc
         plans.append(("cover", pos, list(other_shooters)))
         return None
 
-    def flee(pos, *, wait_for_ground, other_shooters=()):
+    def flee(pos, *, wait_for_ground, other_shooters=(), verify_live_shooters=False, expected_life=None):
         assert wait_for_ground
+        assert verify_live_shooters is (not shielded)
+        assert expected_life == (None if shielded else ("overworld", None))
         plans.append(("flee", pos, list(other_shooters)))
         return {"ok": True, "mode": "flee"}
 

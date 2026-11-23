@@ -738,7 +738,6 @@ class _RecoveryMixin:
             and now - self._last_ranged_hurt_at < self.NETHER_BURN_RANGED_WINDOW_S
         )
 
-
     def _defend_or_flee(
         self, status: dict[str, Any], attacker: dict[str, Any] | None, counts: dict[str, int],
         *, ranged: bool = False, prefer_cover: bool = False, allow_stationary_cover: bool = True, cover_only: bool = False,
@@ -940,6 +939,8 @@ class _RecoveryMixin:
                         **({"other_shooters": other_shooters} if other_shooters else {}),
                         **({"other_melee": other_melee} if other_melee else {}),
                         **({"use_nearest_hostile": False} if resolve_melee and pos is None else {}),
+                        **({"verify_live_shooters": True, "expected_life": (status.get("dimension"), status.get("last_death"))}
+                           if ranged and verify_live_shooters else {}),
                     )
             except _RecoveryBudgetExceeded:
                 self._stop_after_recovery_timeout()
@@ -955,7 +956,6 @@ class _RecoveryMixin:
             recovery = self._action("escape_lava", self.combat_env.escape_lava)
             return {**result, "lava_recovery": recovery}
         return result
-
 
     def _recover_water_landing_after_retreat(
         self, before: dict[str, Any], landing: dict[str, Any], *,

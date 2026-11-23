@@ -859,6 +859,7 @@ class _TerrainTacticsMixin:
         height: int = 2,
         threat_pos: Sequence[float] | None = None,
         seal_life: tuple[Any, Any] | None = None,
+        verify_live_shooters: bool = False,
     ) -> dict[str, Any]:
         """Execute tactical block micro-fortifications (`pillar`, `half_seal`, `full_seal`, `cover_pocket`, `place_water_feet`)."""
         norm_mode = str(mode or "").strip().lower()
@@ -1027,6 +1028,18 @@ class _TerrainTacticsMixin:
                             pass
                         if ok:
                             reason = "already_sealed"
+                if ok and verify_live_shooters:
+                    deadline = time.monotonic() + 0.8
+                    try:
+                        ok = self._on_same_footing(st, st_end) and self._blocks_live_shots(st_end["pos"], deadline=deadline)
+                        if ok:
+                            current = self._safe_status(timeout_s=0.2)
+                            ok = self._on_same_footing(st_end, current)
+                            st_end = current or st_end
+                    except _TerrainProbeExpired:
+                        ok = False
+                    if not ok:
+                        reason = "projectile_seal_unconfirmed"
             return {
                 "ok": ok,
                 "mode": norm_mode,
