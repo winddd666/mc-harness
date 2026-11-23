@@ -1,4 +1,4 @@
-"""Replace stale descent work while retaining the known way back."""
+"""Replan stale mining branches while retaining the known way back."""
 
 from __future__ import annotations
 
@@ -7,10 +7,46 @@ from typing import Any
 
 from mc_agent.errors import ApiError
 
-from ._base import DIRECTIONS, SCAN_BAND, ShaftEdge, ShaftNode, _interpolate_cells
+from ._base import DIRECTIONS, LAYER_SWITCH_MIN_DELTA, SCAN_BAND, ShaftEdge, ShaftNode, _interpolate_cells
 
 
 class _LayerReplanMixin:
+    def _scan_for_explore_target(
+        self, anchor: tuple[int, int, int], *, target_y: int, target_blocks: tuple[str, ...],
+        max_tier: int, geofence: Any,
+    ) -> bool:
+        previous_y = self.target_y
+        try:
+            self.target_y = target_y
+            self._scan_ore_radar(anchor, target_blocks=target_blocks, max_tier=max_tier, geofence=geofence, force=True)
+        finally:
+            self.target_y = previous_y
+
+        self.target_y = target_y
+        return previous_y - target_y >= LAYER_SWITCH_MIN_DELTA and self._prune_stale_ascents(target_y)
+
+    def _prune_stale_ascents(self, target_y: int) -> bool:
+        pruned = False
+        for node in self.nodes.values():
+            ore = self._best_radar_target_for_anchor(node.anchor, at_spine=True)
+            for branch in node.branches:
+                if (
+                    branch.kind != "stair_up" or branch.status not in {"pending", "active"}
+                    or branch.branch_target_y is None or branch.branch_target_y <= target_y + SCAN_BAND
+                ):
+                    continue
+                dx, dz = DIRECTIONS.get(branch.direction, (0, 0))
+                x, y, z = node.anchor
+                if (
+                    ore is not None and ore[1] > y and abs(ore[1] - branch.branch_target_y) <= SCAN_BAND
+                    and (ore[0] - x) * dx + (ore[2] - z) * dz > 0
+                ):
+                    continue
+                branch.status = "pruned"
+                branch.prune_reason = "stale_ascent_for_target_layer"
+                pruned = True
+        return pruned
+
     def _shaft_anchor_at(
         self, pos: tuple[int, int, int],
     ) -> tuple[ShaftNode | None, int | None, ShaftEdge | None]:

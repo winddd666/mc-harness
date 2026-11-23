@@ -713,8 +713,9 @@ class _RunnerMixin:
             self._has_stale_descent(requested_y)
             or active is not None and active.anchor[1] < requested_y - SCAN_BAND
         )
-        if act == "explore" and not replan_layer:
-            self.target_y = requested_y
+        planned_y = requested_y if act == "explore" and not replan_layer else self.target_y
+        if self.target_y - planned_y < LAYER_SWITCH_MIN_DELTA:
+            self.target_y = planned_y
         target_blocks = profile["target_blocks"]
         expected_items = profile["expected_items"]
         goal_count = max(1, min(64, int(goal_count)))
@@ -735,8 +736,8 @@ class _RunnerMixin:
                     try:
                         wet_y = _floor_pos(st_w["pos"])[1]
                     except (KeyError, TypeError, ValueError):
-                        wet_y = self.target_y
-                    if wet_y > int(self.target_y) + 12:
+                        wet_y = planned_y
+                    if wet_y > planned_y + 12:
                         return {
                             "ok": False,
                             "requires_replan": True,
@@ -866,8 +867,9 @@ class _RunnerMixin:
                 "tree": self.snapshot(),
             }
 
-        if not replan_layer:
-            self._scan_ore_radar(cur_pos, target_blocks=target_blocks, max_tier=max_tier0, geofence=geofence, force=True)
+        pruned_stale_ascent = not replan_layer and self._scan_for_explore_target(
+            cur_pos, target_y=requested_y, target_blocks=target_blocks, max_tier=max_tier0, geofence=geofence,
+        )
 
         if not self._switch_to_dry_collar_after_preemption(st0, cur_pos, geofence=geofence):
             return self._water_reentry_refusal(act, st0)
@@ -947,7 +949,7 @@ class _RunnerMixin:
             if st0.get("on_ground") and not st0.get("in_water") and not st0.get("in_lava"):
                 self._resume_pending_ancestor_after_retreat(cur_pos)
             active = self.nodes.get(self.active_node_id or -1)
-            if not self._tree_has_pending_branches():
+            if not pruned_stale_ascent and not self._tree_has_pending_branches():
                 self._archive_current_shaft_to_ledger(mark_exhausted=True)
                 self._clear_active_tree_only()
                 solid_pos, viable_dirs, anchor_err = self._ensure_solid_collar_anchor(
