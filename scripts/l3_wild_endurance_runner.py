@@ -425,7 +425,8 @@ def _dry_wild_slot(start_idx: int) -> tuple[int, int]:
 
 
 def select_dry_isolated_wild_site(
-    bot: Any, bot_name: str, start_idx: int = 0, *, day1: bool = False, stable_bare_floor: bool = False,
+    bot: Any, bot_name: str, start_idx: int = 0, *, day1: bool = False,
+    stable_bare_floor: bool = False, diagonal_fallback: bool = False,
 ) -> tuple[float, float, float, str]:
     """Find a dry, wooded Overworld landing for the configured slot."""
     slot_idx, ring_shift = _dry_wild_slot(start_idx)
@@ -442,9 +443,8 @@ def select_dry_isolated_wild_site(
     offsets = ((0, 0), (160, 0), (-160, 0), (0, 160), (0, -160),
                (360, 0), (-360, 0), (0, 360), (0, -360))
     searches = (("cardinal", offsets),)
-    if stable_bare_floor and not day1:
-        # Check the gaps between the four axes after the original search, still
-        # inside each slot's existing 360-block radius and isolation envelope.
+    if not day1 and (stable_bare_floor or diagonal_fallback):
+        # Keep the extra centers inside each slot's existing 360-block radius.
         searches += (("diagonal", ((240, 240), (240, -240), (-240, 240), (-240, -240))),)
     candidates = (
         (search, region_idx, x + rx + dx, z + rz + dz)
@@ -3647,7 +3647,8 @@ def _run_live(args: argparse.Namespace) -> int:
                 starting_site = select_deep_water_site(bot, bot_name, start_idx=args.site_index)
             else:
                 starting_site = select_dry_isolated_wild_site(
-                    bot, bot_name, start_idx=args.site_index, day1=args.day1, stable_bare_floor=args.stage == "bare",
+                    bot, bot_name, start_idx=args.site_index, day1=args.day1,
+                    stable_bare_floor=args.stage == "bare", diagonal_fallback=args.stage in ("nether", "cave_combat"),
                 )
         except Exception as exc:
             msg = str(exc) or exc.__class__.__name__
