@@ -93,7 +93,7 @@ class _PollLoopMixin:
             return None
         self.last_poll = now
         self.stats["polls"] += 1
-        previous_ranged_hurt_at = self._last_ranged_hurt_at
+        previous_ranged_hurt_at, previous_melee_hurt_at = self._last_ranged_hurt_at, self._last_melee_hurt_at
         try:
             status = self.bot.status()
             fresh = self._drain_events_pages()
@@ -1428,12 +1428,12 @@ class _PollLoopMixin:
                         cover = self._try_stalled_melee_cover(status, cf_result.get("pos_after"), nh_id, counts)
                         if cover is not None:
                             actions.append(cover)
-                    mixed_surface_retreat = (
-                        dimension == "overworld" and melee_retreat and 0.0 < hp_val <= 4.0
-                        and recent_ranged_hurt
+                    surface_shield_retreat = (
+                        dimension == "overworld" and melee_retreat
+                        and ((0.0 < hp_val <= 4.0 and recent_ranged_hurt) or (not deaths and now - previous_melee_hurt_at < 8.0))
                     )
                     face_after_melee_retreat = (
-                        already_blocking and (nether_melee_retreat or mixed_surface_retreat)
+                        already_blocking and not cf_result.get("respawned") and (nether_melee_retreat or surface_shield_retreat)
                         and cf_result.get("reason") in {None, "no_safe_retreat", "unsafe_landing"}
                     )
                     check_critical_surface_landing = (
@@ -1523,9 +1523,9 @@ class _PollLoopMixin:
                             and (current_hp <= LOW_HP_BUNKER_MAX or retry_after_knockback)
                             and mob in PRE_HURT_MELEE_MOBS and target_id is not None and 0 <= dist <= 3.5
                         ):
-                            if landing.get("blocking") and (
+                            if landing.get("blocking") and not landing.get("busy") and (
                                 face_after_melee_retreat or (check_critical_surface_landing and current_hp <= 4.0)
-                            ):
+                            ) and not landing["nearest_hostile"].get("blocked_by_wall"):
                                 face = self._action(
                                     "face_attacker_after_retreat",
                                     lambda: self.bot.call("look", {"entity_id": target_id}, timeout_s=0.9),

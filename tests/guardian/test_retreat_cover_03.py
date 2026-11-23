@@ -562,6 +562,65 @@ def test_poll_checks_shield_after_surface_melee_retreat(
     )
 
 
+@pytest.mark.parametrize("landing", ["pursued", "blocked", "clear", "airborne", "busy", "respawned", "stale_hit"])
+def test_poll_refaces_pursuing_melee_after_repeated_damage_with_shield(monkeypatch, landing):
+    clock = [100.0]
+    monkeypatch.setattr("mc_agent.harness.guardian.time.monotonic", lambda: clock[0])
+    attacker = {"id": 77, "name": "zombie", "dist": 2.5, "pos": [3.0, 64, 0.5]}
+    status = {
+        "pos": [0.5, 64, 0.5], "health": 7.5, "food": 20, "dimension": "overworld",
+        "ready": True, "alive": True, "on_ground": True, "blocking": True, "last_death": {"t": 1},
+        "nearest_hostile": attacker,
+    }
+    hits = [{"seq": 1, "type": "hurt", "source": "mob_attack", "source_entity": attacker}]
+    looks = []
+
+    class SurfaceBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                return {"events": [hit for hit in hits if hit["seq"] > kwargs["params"]["since"]]}
+            if action == "inventory":
+                return {"items": [{"name": "iron_sword", "count": 1}], "offhand": {"name": "shield"}}
+            if action == "look":
+                looks.append(body)
+                return {"ok": True}
+            pytest.fail(f"Unexpected action {action}")
+
+    guard = GenerationGuard(SurfaceBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard, "_detect_pre_hurt_trigger", lambda _status: None)
+
+    def retreat(*_args, **_kwargs):
+        if len(hits) == 1:
+            status.update(health=6.2, pos=[-2.5, 64, 0.5])
+        else:
+            pursuer = {"id": 88, "name": "zombie", "dist": 2.0, "pos": [-3.5, 64, 0.5]}
+            if landing == "blocked":
+                pursuer["blocked_by_wall"] = True
+            if landing == "clear":
+                pursuer.update(dist=5.0, pos=[-0.5, 64, 0.5])
+            status.update(health=2.5, pos=[-5.5, 64, 0.5], nearest_hostile=pursuer)
+            if landing == "airborne":
+                status["on_ground"] = False
+            if landing == "busy":
+                status["busy"] = "move_to"
+            if landing == "respawned":
+                status["last_death"] = {"t": 2}
+        return {"ok": True, "mode": "flee", "moved_dist": 3.0}
+
+    monkeypatch.setattr(guard, "_defend_or_flee", retreat)
+    assert [action["action"] for action in guard.poll()["actions"]] == ["combat_or_flee"]
+    clock[0] += 1.0
+    assert guard.poll() is None
+    clock[0] += 8.0 if landing == "stale_hit" else 3.0
+    status["health"] = 3.5
+    hits.append({**hits[0], "seq": 2})
+    actions = [action["action"] for action in guard.poll()["actions"]]
+    assert actions == (["combat_or_flee", "face_attacker_after_retreat"] if landing == "pursued" else ["combat_or_flee"])
+    assert looks == ([{"entity_id": 88}] if landing == "pursued" else [])
+
+
 @pytest.mark.parametrize("complete", [True, False])
 @pytest.mark.parametrize("nearby", [False, True])
 def test_poll_follows_unarmed_retreat_when_close_melee_threat_remains(monkeypatch, nearby, complete):
