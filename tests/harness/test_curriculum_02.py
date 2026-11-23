@@ -394,18 +394,26 @@ def test_bug042_150_cross_process_slot_gate_and_bug088_lodestone_threshold(tmp_p
     from mc_agent.harness.curriculum import CURRICULUM_PLAYBOOKS, _enrich_target_with_world_memory
     from mc_agent.harness.world_memory import WorldMemory
 
-    # 1) BUG-042/150: hy4 defaults to 2 slots; 3rd concurrent waiter blocks until release or cancel
+    # 1) BUG-042/150: nju / nju-aia.com defaults to 2 slots; 3rd concurrent waiter blocks until release or cancel
     res_ep = model_mod.ResolvedQwenEndpoint(
-        endpoint="https://hy4.invalid/v1/chat/completions",
-        base_url="https://hy4.invalid/v1",
-        model="hy4",
+        endpoint="https://api.nju-aia.com/v1/chat/completions",
+        base_url="https://api.nju-aia.com/v1",
+        model="qwen",
         api_key="k",
     )
-    grp, limit = model_mod._resolve_cross_process_concurrency(model_mod.QwenSpec(provider="hy4"), res_ep)
+    grp, limit = model_mod._resolve_cross_process_concurrency(model_mod.QwenSpec(provider="nju"), res_ep)
     assert limit == 2
-    grp_nju, limit_nju = model_mod._resolve_cross_process_concurrency(model_mod.QwenSpec(provider="nju"), res_ep)
-    assert limit_nju == 2
-    assert grp_nju == grp
+    grp_gw, limit_gw = model_mod._resolve_cross_process_concurrency(model_mod.QwenSpec(provider="hy4"), res_ep)
+    assert limit_gw == 2
+    assert grp_gw == grp
+    opencode_ep = model_mod.ResolvedQwenEndpoint(
+        endpoint="https://opencode.ai/inference/go/openai/v1/chat/completions",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+        model="hy4-flash-free",
+        api_key="k",
+    )
+    _, limit_oc = model_mod._resolve_cross_process_concurrency(model_mod.QwenSpec(provider="hy4"), opencode_ep)
+    assert limit_oc == 0
     l1 = model_mod._CrossProcessSlotLease(grp, 2, lock_dir=tmp_path)
     l2 = model_mod._CrossProcessSlotLease(grp, 2, lock_dir=tmp_path)
     l3 = model_mod._CrossProcessSlotLease(grp, 2, lock_dir=tmp_path)
