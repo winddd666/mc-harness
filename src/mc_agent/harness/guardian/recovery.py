@@ -1344,6 +1344,7 @@ class _RecoveryMixin:
                 "error": {"code": "network_uncertain", "message": type(error).__name__},
             }
         self.stats["actions"] += 1
-        self.events.emit("guardian.action.completed", duration=time.monotonic() - started, **outcome, **event_details)
+        outcome.update(event_details)
+        self.events.emit("guardian.action.completed", duration=time.monotonic() - started, **outcome)
         return outcome
 

@@ -466,10 +466,20 @@ class _PreemptionMixin:
                                 rst()
                             except Exception:
                                 pass
+                        shield_restored = False
                         try:
-                            st_after = self.bot.status()
+                            st_after = self.bot.call("status", method="GET", timeout_s=0.6, allow_reauth=False)
                         except (ApiError, httpx.HTTPError):
                             st_after = st_pre
+                        else:
+                            threat = st_after.get("nearest_hostile")
+                            shield_restored = bool(
+                                act.get("endpoint") == "attack" and act["error"].get("message") == "ReadTimeout"
+                                and st_pre.get("dimension") and st_after.get("pos") and st_after.get("on_ground") is True
+                                and not any(st_after.get(key) for key in ("busy", "held_controls", "submerged"))
+                                and isinstance(threat, dict) and not threat.get("blocked_by_wall") and threat.get("alive") is not False
+                                and self._restore_shield_near_threat(st_pre, st_after, self.bot)
+                            )
                         life_unavailable = life_changed(st_after)
                         _, hostile_dist, _, _ = self._extract_hostile_info(st_after)
                         summary = f"执行 {interrupted_name} 途中遇袭，小脑接管超时（{act['error'].get('message')}）"
@@ -480,9 +490,11 @@ class _PreemptionMixin:
                                 f"，敌对生物仍在 {hostile_dist:.1f}m 内。下一步立即调用 mc_skill_flee 撤退，"
                                 "或先在安全位置封堵敌人来路。脱险前禁止继续挖掘或调用 mc_skill_mine_dfs（包括 reset）"
                             )
+                        if shield_restored:
+                            summary += "，已面向当前威胁恢复举盾"
                         outcome = {
                             "handled": False, "mode": "life_unavailable" if life_unavailable else "network_timeout",
-                            "summary": summary, "actions": [act], "status_after": st_after,
+                            "summary": summary, "actions": [act], "status_after": st_after, "shield_restored": shield_restored,
                         }
                     elif isinstance(act.get("error"), dict):
                         try:
@@ -627,10 +639,10 @@ class _PreemptionMixin:
             extra_directive = ""
             # BUG-095: if guardian timed out with a close hostile, force immediate flee directive.
             if mode_now == "network_timeout":
-                nh = st_after.get("nearest_hostile")
-                if isinstance(nh, dict) and float(nh.get("dist", 99.0)) <= 4.5:
+                nh_name, nh_distance, _, _ = self._extract_hostile_info(st_after)
+                if nh_name and 0 <= nh_distance <= 4.5:
                     extra_directive = (
-                        f"【紧急保命】贴脸遇怪({nh.get('name')} d={nh.get('dist')}m)且小脑超时，"
+                        f"【紧急保命】贴脸遇怪({nh_name} d={nh_distance}m)且小脑超时，"
                         "下一轮必须立刻调 mc_skill_flee 或封路撤退，严禁继续挖矿或 reset！"
                     )
             # BUG-098: detect repeated underground water_surface preemption loops.
@@ -721,6 +733,8 @@ class _PreemptionMixin:
                 receipt["status_after"].update({
                     key: st_after.get(key) for key in ("dimension", "last_death")
                 })
+                if outcome.get("shield_restored"):
+                    receipt["status_after"]["blocking"] = True
             if outcome.get("mode") == "falling":
                 receipt["status_after"]["velocity"] = st_after.get("velocity")
             lava_status = {}

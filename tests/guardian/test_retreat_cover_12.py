@@ -1,6 +1,80 @@
 from tests.guardian._common import *  # noqa: F401,F403
 
 
+@pytest.mark.parametrize("landing", [
+    "same_melee", "new_shooter", "airborne", "busy", "respawned", "occluded", "incomplete", "status_failed", "status_timeout",
+])
+def test_tool_combat_attack_timeout_restores_shield_only_after_fresh_safe_readback(monkeypatch, landing):
+    retreat_pos = [540841.6, 67, 562980.6]
+    zombie = {"id": 2957466, "name": "zombie", "dist": 1.8}
+    skeleton = {"id": 2958592, "name": "skeleton", "dist": 7.1}
+    status = {
+        "pos": retreat_pos, "health": 12.0, "food": 17, "dimension": "overworld", "last_death": {"t": 1},
+        "ready": True, "alive": True, "on_ground": True, "blocking": False,
+        "offhand": {"name": "shield", "count": 1}, "nearest_hostile": zombie,
+    }
+    calls = []
+    events = []
+    released = False
+
+    class ArenaBot:
+        def call(self, action, body=None, **kwargs):
+            nonlocal released
+            if action == "status":
+                if released and landing == "status_failed":
+                    raise httpx.ReadTimeout("status unavailable after stop")
+                return dict(status)
+            if action == "events":
+                return {"events": []}
+            calls.append((action, body))
+            if action == "stop":
+                if landing == "respawned":
+                    status["last_death"] = {"t": 2}
+                if landing == "new_shooter":
+                    status["nearest_hostile"] = skeleton
+                if landing == "occluded":
+                    status["nearest_hostile"] = {**skeleton, "blocked_by_wall": True}
+                if landing == "incomplete":
+                    status["nearest_hostile"] = "unavailable"
+                if landing == "busy":
+                    status["busy"] = "attack"
+                if landing == "airborne":
+                    status["on_ground"] = False
+            if action == "posture":
+                released = True
+                status["blocking"] = body.get("shield") is True
+                return {"blocking": status["blocking"]}
+            return {"ok": True}
+
+    guard = GenerationGuard(ArenaBot(), EventSink(events.append), checkpoint=lambda: None)
+
+    def failed_combat(_trigger):
+        endpoint = "status" if landing == "status_timeout" else "attack"
+        request = httpx.Request("POST", f"https://example.invalid/{endpoint}", json={"entity_id": zombie["id"]})
+        raise httpx.ReadTimeout("combat reply timed out", request=request)
+
+    monkeypatch.setattr(guard, "_run_subcortical_combat", failed_combat)
+    receipt = guard.handle_preemption({
+        "source": "tool_interrupted_hurt", "primary_type": "zombie", "primary_entity_id": zombie["id"],
+    }, interrupted_name="pre_ensure")
+
+    shield_recovered = landing in {"same_melee", "new_shooter"}
+    expected = [("stop", {}), ("control", {"wait": False}), ("posture", {})]
+    if shield_recovered:
+        expected.extend([
+            ("look", {"entity_id": status["nearest_hostile"]["id"]}),
+            ("posture", {"shield": True, "jump": False, "sneak": False}),
+        ])
+    assert calls == expected
+    assert receipt["ok"] is False and receipt["requires_replan"] is True
+    assert receipt["reflex_mode"] == ("life_unavailable" if landing == "respawned" else "network_timeout")
+    if shield_recovered:
+        assert receipt["status_after"]["blocking"] is True
+    completed = next(e for e in events if e["type"] == "guardian.action.completed")
+    assert completed["error"]["message"] == "ReadTimeout"
+    assert completed["endpoint"] == ("status" if landing == "status_timeout" else "attack")
+
+
 @pytest.mark.parametrize("landing", ["clear", "second_shooter", "unsupported", "airborne", "new_life", "one_block"])
 def test_w27_critical_arrow_knockback_places_verified_cover_before_digging(monkeypatch, landing):
     origin = [516975.1, 80, 516715.3]
