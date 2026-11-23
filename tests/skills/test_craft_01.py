@@ -660,15 +660,17 @@ def test_craft_gear_reuses_only_after_shortage_and_confirms_equip(mode) -> None:
     ("fresh_table_no_window", 1, 0, ["place", "craft:iron_pickaxe", "craft:iron_pickaxe", "equip"]),
     ("reached", 1, 0, ["move_to", "craft:iron_pickaxe", "equip"]),
     ("above", 0, 3, ["move_to"]),
+    ("no_window_no_wood", 0, 3, ["craft:iron_pickaxe"]),
+    ("wide_scan_failed", 0, 3, []),
 ])
 def test_craft_gear_uses_a_local_table_without_removing_the_old_one(scene, table_count, plank_count, expected_actions) -> None:
     from mc_agent.harness.mc_tools import McToolset
 
     pos = [0.5, 68, 0.5]
     old_table = [4, 68, 0]
-    if scene in {"above", "fresh_table_no_window"}:
+    if scene in {"above", "fresh_table_no_window", "wide_scan_failed"}:
         old_table[1] += 14
-    elif scene == "no_window":
+    elif scene in {"no_window", "no_window_no_wood"}:
         old_table[0] = 1
     bag = {"crafting_table": table_count, "oak_planks": plank_count, "iron_ingot": 3, "stick": 2}
     held = None
@@ -684,6 +686,8 @@ def test_craft_gear_uses_a_local_table_without_removing_the_old_one(scene, table
         elif route == "status":
             result = {"pos": pos, "health": 20, "dimension": "overworld", "held": held}
         elif route == "find_blocks":
+            if scene == "wide_scan_failed" and body["radius"] == 32:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "scan_failed"}})
             distance = math.dist(pos, [coord + 0.5 for coord in old_table])
             result = {"blocks": [{"pos": old_table, "dist": distance}] if distance <= body["radius"] else []}
         elif route == "move_to":
@@ -702,7 +706,7 @@ def test_craft_gear_uses_a_local_table_without_removing_the_old_one(scene, table
             actions.append(f"craft:{item}")
             if item == "crafting_table":
                 bag["oak_planks"] -= 4
-            elif scene == "no_window" and not placed:
+            elif scene in {"no_window", "no_window_no_wood"} and not placed:
                 return httpx.Response(200, json={"ok": False, "error": {"code": "no_window"}})
             elif scene == "fresh_table_no_window" and actions.count("craft:iron_pickaxe") == 1:
                 assert placed
@@ -727,6 +731,13 @@ def test_craft_gear_uses_a_local_table_without_removing_the_old_one(scene, table
     assert actions == expected_actions
     if not table_count and plank_count < 4:
         assert result["error"] == "need_crafting_table" and bag["iron_ingot"] == 3
+        if scene == "above":
+            assert result["nearest_crafting_table"] == old_table
+        elif scene == "no_window_no_wood":
+            assert "未重新查找" in result["message"]
+            assert "32 格内未发现" not in result["message"]
+        else:
+            assert "未能确认" in result["message"]
     else:
         assert result["ok"] is True and result["equipped_slot"] == "hand"
         assert bag["iron_pickaxe"] == 1

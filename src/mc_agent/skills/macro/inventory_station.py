@@ -1450,9 +1450,13 @@ class _InventoryStationMixin:
             if wood_shortage is not None or _total_planks(counts) < 4:
                 # Out of wood to build a new crafting_table: check wider 32-block radius & WorldLedger for an already-placed table!
                 distant_candidates: list[list[int]] = []
-                if not force_recarve:
+                table_search = "未能确认 32 格内的工作台。"
+                if force_recarve:
+                    table_search = "备用造台路径未重新查找现有工作台。"
+                else:
                     try:
                         wide_found = self.bot.call("find_blocks", {"radius": 32, "types": ["crafting_table"], "limit": 8})
+                        table_search = "32 格内未发现已放置的 crafting_table。"
                         for wb in sorted(wide_found.get("blocks") or [], key=lambda b: float(b.get("dist", 999))):
                             wpos = wb.get("pos")
                             if isinstance(wpos, list) and len(wpos) >= 3:
@@ -1519,7 +1523,7 @@ class _InventoryStationMixin:
                         "pos": [px, py, pz],
                         "item": target_item,
                         "message": (
-                            f"合成 {target_item} 的原料已在背包中齐备，但 32 格内未发现已放置的 crafting_table 且包内无 4 块木板新建工作台；"
+                            f"合成 {target_item} 的原料已在背包中齐备，但包内无 4 块木板新建工作台。{table_search}"
                             "请返回之前放有 crafting_table 的井口/基地合成，或补充 1 块原木制作工作台。"
                         ),
                     }
