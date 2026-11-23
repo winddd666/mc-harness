@@ -1607,6 +1607,13 @@ class _PollLoopMixin:
                     ):
                         hold_blaze_cover()
 
+            for action in actions:
+                recovery = action.get("result")
+                if isinstance(recovery, dict) and recovery.get("reason") == "fortification_interrupted":
+                    if recovery["mode"] == "life_unavailable" and "death_or_connection_changed" not in reasons:
+                        reasons.append("death_or_connection_changed")
+                    return self._incident(recovery["status_after"], reasons, actions, fresh)
+
             if should_eat and (
                 not effective_combat_hurt
                 or any(

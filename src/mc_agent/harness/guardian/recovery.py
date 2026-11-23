@@ -231,7 +231,8 @@ class _RecoveryMixin:
         stopped = False
         latest = {}
         try:
-            stopped = self.bot.call("stop", {}, timeout_s=0.5).get("ok") is not False
+            stop = self.bot.call("stop", {}, timeout_s=0.5)
+            stopped = stop.get("ok") is not False and self._reported_action_release(stop) is not False
         except (ApiError, httpx.HTTPError, _RecoveryBudgetExceeded):
             pass
         try:
@@ -242,7 +243,7 @@ class _RecoveryMixin:
             latest.get("ready") is False or latest.get("alive") is False
             or bool(latest and any(latest.get(key) != before.get(key) for key in ("dimension", "last_death")))
         )
-        if life_unavailable or not stopped or not latest.get("pos") or any(
+        if life_unavailable or not stopped or not latest.get("pos") or latest.get("on_ground") is False or any(
             latest.get(key) for key in ("busy", "in_water", "in_lava")
         ):
             raise _CombatFortificationInterrupted(latest, life_unavailable=life_unavailable)
@@ -931,6 +932,15 @@ class _RecoveryMixin:
                         **({"expected_life": (status.get("dimension"), status.get("last_death"))}
                            if airborne_retreat or (ranged and verify_live_shooters) else {}),
                     )
+            except _CombatFortificationInterrupted as interrupted:
+                latest = interrupted.status
+                death = latest.get("last_death")
+                return {
+                    "ok": False, "reason": "fortification_interrupted", "requires_replan": True,
+                    "mode": "life_unavailable" if interrupted.life_unavailable else "combat_timeout",
+                    "status_after": latest or {"ready": False}, "pos_after": latest.get("pos"),
+                    "respawned": latest.get("alive") is True and death is not None and death != status.get("last_death"),
+                }
             except _RecoveryBudgetExceeded:
                 self._stop_after_recovery_timeout()
                 return {"ok": False, "reason": "time_budget", "partial": True}

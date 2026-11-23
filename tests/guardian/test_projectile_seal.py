@@ -1,6 +1,95 @@
 from tests.guardian._common import *  # noqa: F401,F403
 
 
+@pytest.mark.parametrize("after_place", [
+    "respawned", "ready_respawn", "unready", "busy", "water", "airborne", "unknown", "stop_failed", "stop_unreleased", "recovered",
+])
+def test_poll_hands_off_interrupted_direct_shaft_seal(monkeypatch, after_place):
+    from mc_agent.skills.combat_env import CombatEnv
+
+    clock = [1000.0]
+    monkeypatch.setattr("mc_agent.harness.guardian.time.monotonic", lambda: clock[0])
+    start = [401597.6, 77, 401604.6]
+    new_pos = [401597.5, 77, 401613.0]
+    shooter = {"id": 3388306, "name": "skeleton", "dist": 2.0, "pos": [401597.6, 77, 401602.6]}
+    status = {
+        "pos": start, "dimension": "overworld", "last_death": {"t": 1}, "health": 3.1, "food": 20,
+        "on_ground": True, "alive": True, "ready": True, "nearest_hostile": shooter,
+    }
+    writes = []
+    events = []
+
+    class TunnelBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                if "place" in writes and after_place == "unknown":
+                    raise httpx.ReadTimeout("status after placement was unavailable")
+                return dict(status)
+            if action == "events":
+                hit = {"seq": 1, "type": "hurt", "health": 3.1, "source": "arrow"}
+                return {"events": [hit] if kwargs["params"]["since"] < 1 else []}
+            if action == "inventory":
+                return {"items": [{"name": "cobblestone", "count": 8}]}
+            if action == "get_entities":
+                return {"entities": [shooter]}
+            if action == "get_block":
+                return {"name": "stone" if body["pos"][1] < start[1] else "air"}
+            writes.append(action)
+            if action == "place":
+                timeout = kwargs["timeout_s"]
+                assert 0.0 < timeout <= 3.0
+                clock[0] += timeout + 0.001
+                if after_place in {"respawned", "ready_respawn"}:
+                    ready = after_place == "ready_respawn"
+                    status.update(pos=new_pos, last_death={"t": 2}, health=17.83, ready=ready, busy=None if ready else "place")
+                elif after_place == "unready":
+                    status["ready"] = False
+                elif after_place == "busy":
+                    status["busy"] = "place"
+                elif after_place == "water":
+                    status["in_water"] = True
+                elif after_place == "airborne":
+                    status["on_ground"] = False
+                raise httpx.ReadTimeout("shaft placement exceeded budget")
+            if action == "control":
+                status["pos"] = [start[0], start[1], status["pos"][2] + 9.0]
+            if action == "stop":
+                return {"ok": after_place != "stop_failed", "released": after_place != "stop_unreleased"}
+            return {"ok": True}
+
+    guard = GenerationGuard(TunnelBot(), EventSink(events.append), checkpoint=lambda: None)
+
+    def build(mode, **_kwargs):
+        assert mode == "full_seal"
+        return guard.bot.call("place", {"pos": [401597, 77, 401603]})
+
+    monkeypatch.setattr(guard.combat_env, "arena_snapshot", lambda _pos: {"enclosure": "carved_shaft"})
+    monkeypatch.setattr(guard.combat_env, "build_tactical", build)
+    monkeypatch.setattr(guard.combat_env, "dig_cover_pocket", lambda: {"ok": False, "reason": "no_filler_block"})
+    monkeypatch.setattr(CombatEnv, "seek_natural_cover", lambda *_args, **_kwargs: {"ok": False})
+    monkeypatch.setattr(CombatEnv, "probe_retreat", lambda *_args, **_kwargs: (77, False))
+
+    incident = guard.poll()
+
+    retreat, = [a for a in incident["actions"] if a["action"] == "combat_or_flee"]
+    result = retreat["result"]
+    assert incident["requires_replan"]
+    assert any(event["type"] == "guardian.fortification_budget_exceeded" and event["endpoint"] == "place" for event in events)
+    after_timeout = writes[writes.index("place") + 1:]
+    if after_place == "recovered":
+        assert after_timeout == ["stop", "look", "control"]
+        assert result["ok"] and result["mode"] == "flee"
+        return
+    assert after_timeout == ["stop"]
+    assert result["ok"] is False and result["reason"] == "fortification_interrupted"
+    respawned = after_place in {"respawned", "ready_respawn"}
+    life_unavailable = respawned or after_place == "unready"
+    assert result["mode"] == ("life_unavailable" if life_unavailable else "combat_timeout")
+    assert ("death_or_connection_changed" in incident["reasons"]) is life_unavailable
+    assert bool(result.get("respawned")) is respawned
+    assert incident["status"]["pos"] == (None if after_place == "unknown" else status["pos"])
+
+
 @pytest.mark.parametrize("wall", ["placed", "existing"])
 @pytest.mark.parametrize("shooting_lane", ["covered", "flanking", "flanking_with_exit", "missing_position", "scan_timeout", "drifted"])
 def test_arrow_retreat_confirms_shaft_seal_against_live_shooters(monkeypatch, wall, shooting_lane):
