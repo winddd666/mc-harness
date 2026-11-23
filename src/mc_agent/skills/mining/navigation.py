@@ -810,8 +810,8 @@ class _NavigationMixin:
         )
         if jump_first and self._hop_up_to(cell, repair_support=repair_support):
             return True
-        descending = from_cell is not None and cell[1] < from_cell[1]
-        if self._move_exact(cell, verify_runout=descending):
+        verify_runout = from_cell is not None and cell[1] <= from_cell[1]
+        if self._move_exact(cell, verify_runout=verify_runout):
             return True
         if not jump_first and self._hop_up_to(cell):
             return True
@@ -826,8 +826,8 @@ class _NavigationMixin:
             dz = cell[2] + 0.5 - float(pos[2])
             if max(abs(dx), abs(dz)) > 1.6:
                 return False
-            verify_runout = descending or cell[1] < math.floor(pos[1])
-            if verify_runout and not self._control_runout_is_safe(pos, cell, ms=650, jump=jump):
+            check_runout = verify_runout or cell[1] <= math.floor(pos[1])
+            if check_runout and not self._control_runout_is_safe(pos, cell, ms=650, jump=jump):
                 continue
             yaw = math.atan2(-dx, -dz)
             try:
@@ -1168,8 +1168,8 @@ class _NavigationMixin:
                     continue
             if deadline is not None and time.monotonic() >= deadline:
                 return False, "walk_time_slice"
-            descending = wp[1] < cur[1]
-            if self._move_exact(wp, verify_runout=descending):
+            verify_runout = wp[1] <= cur[1]
+            if self._move_exact(wp, verify_runout=verify_runout):
                 continue
             dx_w = wp[0] - cur[0]
             dy_w = wp[1] - cur[1]
@@ -1188,21 +1188,21 @@ class _NavigationMixin:
                     return False, detour_error
             if max(abs(dx_w), abs(dz_w)) == 2 and abs(dy_w) in (0, 2):
                 mid_wp = (cur[0] + dx_w // 2, cur[1] + (dy_w // 2), cur[2] + dz_w // 2)
-                if self._move_exact(mid_wp) and self._move_exact(wp):
+                if self._move_exact(mid_wp, verify_runout=verify_runout) and self._move_exact(wp, verify_runout=verify_runout):
                     continue
             # A failed approach can still land directly below the recorded step.
             if dy_w > 0 and self._pillar_to_recorded_step(wp, deadline=deadline, min_hp=min_hp_ref[0]):
                 continue
             cleared = self._clear_incidental_obstruction_only(wp)
             self.dug_during_return += cleared
-            if cleared > 0 and self._move_exact(wp, verify_runout=descending):
+            if cleared > 0 and self._move_exact(wp, verify_runout=verify_runout):
                 continue
             # A recorded corridor cell that got filled in (collapse / inflow debris) used to end
             # the walk here ("backtrack_blocked") and force a full staircase re-dig (live s12/s15).
             repaired = self._clear_route_obstruction(wp)
             if repaired > 0:
                 self.dug_during_return += repaired
-                if self._move_exact(wp, verify_runout=descending):
+                if self._move_exact(wp, verify_runout=verify_runout):
                     continue
             try:
                 feet = self._get_block_name((wp[0], wp[1], wp[2]))

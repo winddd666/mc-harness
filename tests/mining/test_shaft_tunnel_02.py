@@ -613,6 +613,44 @@ def test_descending_move_never_falls_back_to_unchecked_forward_control(monkeypat
         assert world.pos == [0.5, 83.0, 0.5]
 
 
+@pytest.mark.parametrize("supported_runout", [True, False])
+def test_recorded_level_walk_checks_both_forward_fallbacks(monkeypatch, supported_runout) -> None:
+    start, landing = (0, 20, 0), (1, 20, 0)
+    world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=30)
+    for x in range(6):
+        world.blocks[(x, 20, 0)] = world.blocks[(x, 21, 0)] = "air"
+    if not supported_runout:
+        for y in range(8, 20):
+            world.blocks[(2, y, 0)] = "air"
+    controls = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "move_to":
+            return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        if endpoint == "control":
+            controls.append(json.loads(request.content))
+            if not supported_runout:
+                world.pos[:] = [2.5, 8.0, 0.5]
+            elif "yaw" in controls[-1]:
+                world.pos[:] = [1.5, 20.0, 0.5]
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="RecordedLevelRunout", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        walked, reason = engine._walk_waypoints([start, landing], min_hp_ref=[20.0], resume_edge_kind="branch_leaf")
+
+    assert len(controls) == (2 if supported_runout else 0)
+    assert walked is supported_runout
+    if supported_runout:
+        assert "yaw" not in controls[0] and "yaw" in controls[1]
+        assert world.pos == [1.5, 20.0, 0.5]
+    else:
+        assert reason.startswith("backtrack_blocked@1,20,0")
+        assert world.pos == [0.5, 20.0, 0.5]
+
+
 @pytest.mark.parametrize("runout_drop", [0, 1, 2])
 def test_excavated_level_step_checks_past_its_supported_landing(monkeypatch, runout_drop) -> None:
     world = _MockMineWorld(start_pos=(0.5, 11.0, 0.5), surface_y=20)
