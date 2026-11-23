@@ -1464,6 +1464,8 @@ class _SkillBudgetSession:
             try:
                 return call.__func__(bot, path, body, **kwargs)
             except ApiError as error:
+                if path == "window/act" and error.context.get("done"):
+                    raise
                 if error.code in {"action_timeout", "action_quarantined"}:
                     raise httpx.ReadTimeout(error.message) from error
                 raise

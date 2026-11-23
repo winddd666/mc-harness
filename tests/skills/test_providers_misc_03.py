@@ -155,10 +155,13 @@ def test_free_slots_enforces_retention_cap_even_with_empty_slots(item, initial, 
 
 
 @pytest.mark.parametrize(
-    "episode_budget,cap,slow_action",
-    [(None, 35.0, "move_to"), (13.0, 9.0, "place"), (17.0, 13.0, None)],
+    "episode_budget,cap,slow_action,life_change",
+    [
+        (None, 35.0, "move_to", None), (13.0, 9.0, "place", None), (17.0, 13.0, None, None),
+        (17.0, 13.0, None, "death"), (17.0, 13.0, None, "respawn"), (17.0, 13.0, None, "dimension"),
+    ],
 )
-def test_flee_budget_reaches_shaft_waypoints_and_seals(monkeypatch, episode_budget, cap, slow_action) -> None:
+def test_flee_budget_reaches_shaft_waypoints_and_seals(monkeypatch, episode_budget, cap, slow_action, life_change) -> None:
     from mc_agent.harness.events import EventSink
     from mc_agent.harness.geofence import VoidGeofence
     from mc_agent.harness.guardian import GenerationGuard
@@ -188,7 +191,13 @@ def test_flee_budget_reaches_shaft_waypoints_and_seals(monkeypatch, episode_budg
         assert 0.0 < timeout <= start + cap - clock[0]
         body = json.loads(request.content) if request.content else {}
         if path == "status":
-            result = {"pos": pos[:], "health": 20, "alive": True, "ready": True}
+            result = {"pos": pos[:], "health": 20, "alive": True, "ready": True, "dimension": "overworld"}
+            if moves and life_change == "death":
+                result.update(health=0, alive=False, ready=False)
+            elif moves and life_change == "respawn":
+                result.update(pos=[200.5, 64, 20.5], last_death={"t": 101})
+            elif moves and life_change == "dimension":
+                result.update(pos=[20.5, 70, 20.5], dimension="the_nether")
         elif path == "get_block":
             result = {"name": "stone" if body["pos"][1] < 30 else "air"}
         elif path == "get_entities":
@@ -233,14 +242,22 @@ def test_flee_budget_reaches_shaft_waypoints_and_seals(monkeypatch, episode_budg
         original_call = bot.call
         guard = GenerationGuard(bot, EventSink(on_event=lambda event: None), checkpoint=lambda: None)
         result = json.loads(guard.run_tool_with_reflex("mc_skill_flee", toolset.mc_skill_flee))
-        assert engine.active_node_id == (2 if slow_action else 1)
+        assert engine.active_node_id == (3 if life_change else 2 if slow_action else 1)
         assert engine.sealed_positions == set(placed)
         assert toolset.skills.mining_dfs is engine
         assert engine.bot is bot and bot.call == original_call
 
     assert clock[0] - start <= cap
     assert moves[0] == [0.5, 30, 1.5]
-    if slow_action:
+    if life_change:
+        assert result["ok"] is False and result["requires_replan"] is True
+        assert result["stop_reason"] == result["error"]["code"] == "life_changed"
+        assert result["pos_before"] == [0.5, 30, 2.5]
+        assert result["pos_after"] == {
+            "death": [0.5, 30, 1.5], "respawn": [200.5, 64, 20.5], "dimension": [20.5, 70, 20.5],
+        }[life_change]
+        assert actions == ["move_to"] and not placed
+    elif slow_action:
         assert result["ok"] is False
         assert result["stop_reason"] == "time_budget"
         assert result["timeout_path"] == slow_action

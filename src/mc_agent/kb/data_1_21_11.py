@@ -866,6 +866,27 @@ MOBS_AND_MECHANICS: dict[str, dict[str, Any]] = {
     },
 }
 
+# First stone pickaxe lesson for the bare endurance scene.
+BARE_STONE_BOOTSTRAP_TASK = (
+    "先用 mc_inventory 核对圆石、木棍、木板和已有镐，用 mc_status 核对当前站位。"
+    "首把石镐只要 3 圆石、2 木棍与可用工作台。材料已齐就直接 mc_skill_craft_gear(item='stone_pickaxe', count=1, equip_slot='hand')。"
+    "已有可用木镐时直接用它采缺的圆石。只有缺圆石且没有可用镐才制作 wooden_pickaxe。"
+    "从零做木镐且同时缺工作台、木棍时，先凑齐 9 块木板，只有原木就准备至少 3 根。已有台或木棍时只补实际缺口。"
+    "水中先找干地上岸；人在地下、缺镐又缺木时沿已有安全通道取木。地表只补首镐缺的木板、木棍或工作台。"
+    "回到安全地表后，旧工作台若有高差或已寻路失败，优先用现有木板或就近采一个可达原木，"
+    "凑齐 4 块木板就地做工作台。确认能使用工作台后再重试合成镐。"
+    "缺圆石时扫描 16 格内可达的露出 stone、cobblestone。"
+    "有可采露石时用 mc_skill_mine_blocks(block_types=['stone','cobblestone'], count=<圆石缺口>, radius=16) 采入。"
+    "砍木或采石若报 no_drops_collected，而 nearby_drops 确认 6 格内有安全可达的目标，"
+    "用 mc_skill_collect_drops(radius=6, item_types=['cobblestone']) 拾圆石，原木则按回执中的实际物品 ID 过滤。"
+    "核对实包，未入包时换可达作业面。"
+    "仍缺圆石且 16 格内无可达露石时，在干燥且有支撑的落脚点运行 mc_skill_staircase(vertical='down', steps=6, stop_on_ore=False)，"
+    "穿过表土后停在露石处采圆石。先核对阶梯回执；缺支撑时用有支撑面的垫块或换一个安全方向，"
+    "见水、岩浆或落差时换方向。保留可回走的阶梯。"
+    "首镐进包并装备后即完成石器准备。已有余料才就地补第二把石镐或熔炉，余下准备可在铁器课继续。"
+)
+
+
 # First iron pickaxe lesson for the bare endurance scene.
 BARE_IRON_BOOTSTRAP_TASK = (
     "先用 mc_inventory 盘点实包。已有 3 铁锭、2 木棍和可用工作台时，"
