@@ -152,7 +152,8 @@ def test_explore_rejoins_another_spine_after_a_blocked_step_up(dry_side_route) -
         assert not world.dig_log and not world.visited_blocks
 
 
-def test_nether_descent_preserves_soul_sand_support_and_raw_positions(monkeypatch) -> None:
+@pytest.mark.parametrize(("collar_y", "restore"), [(97, False), (96, False), (96, True)])
+def test_nether_descent_preserves_soul_sand_support_and_raw_positions(monkeypatch, collar_y, restore) -> None:
     from mc_agent.skills.mining_dfs import BranchSpec
 
     start = (0.5, 96.9, 0.5)
@@ -175,12 +176,16 @@ def test_nether_descent_preserves_soul_sand_support_and_raw_positions(monkeypatc
     with BotSession("tok", bot_username="SoulSandDescent", transport=httpx.MockTransport(handler)) as bot:
         engine = MacroSkills(bot).mining_dfs
         collar = engine._create_node(
-            kind="collar", anchor=(0, 97, 0), parent_id=None, edge_from_parent=None,
+            kind="collar", anchor=(0, collar_y, 0), parent_id=None, edge_from_parent=None,
             branches=[BranchSpec("stair_down", "east", 2, branch_target_y=95)],
         )
         engine.collar_node_id = collar.node_id
         engine.target_y = 95
+        if restore:
+            engine._archive_current_shaft_to_ledger()
+            engine._clear_active_tree_only()
         result = engine.run(target="ancient_debris", target_y=95, goal_count=1, max_duration_s=15)
+        assert engine.nodes[engine.collar_node_id].anchor == (0, 97, 0)
         assert engine.nodes[engine.active_node_id].anchor == (2, 95, 0)
         retreat = engine.run(action="return_collar", max_duration_s=15)
 
@@ -189,6 +194,35 @@ def test_nether_descent_preserves_soul_sand_support_and_raw_positions(monkeypatc
     assert result["pos_before"] == list(start) and result["pos_after"] == [2.5, 94.9, 0.5]
     assert supports.isdisjoint(pos for pos, _, _ in world.dig_log)
     assert retreat["collar_reached"] is True and retreat["pos_after"] == list(start)
+
+
+def test_connected_legacy_waypoint_cannot_clear_current_soul_sand_support(monkeypatch) -> None:
+    import time
+
+    from mc_agent.skills.mining_dfs import _BudgetSession
+
+    support, lower = (0, 96, 0), (1, 95, 0)
+    world = _MockMineWorld(start_pos=(0.5, 96.9, 0.5), surface_y=110, dimension="the_nether")
+    world.blocks[support] = "soul_sand"
+    world.blocks[(0, 97, 0)] = world.blocks[(0, 98, 0)] = "air"
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    route = [support, lower]
+
+    with BotSession("tok", bot_username="ConnectedSoulSand", transport=httpx.MockTransport(world.handler)) as bot:
+        scoped = _BudgetSession(bot, deadline=time.monotonic() + 10, normalize_stance=True)
+        engine = MacroSkills(scoped.session).mining_dfs
+        engine._budget_session = scoped
+        collar = engine._create_node(kind="collar", anchor=support, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        tip = engine._create_node(kind="switchback", anchor=lower, parent_id=collar.node_id,
+                                  edge_from_parent=ShaftEdge("stair_down", "east", route), branches=[])
+        engine.sealed_positions.add(support)
+        reached, _ = engine._navigate_to_node(collar.node_id, min_hp_ref=[20.0])
+        repaired, _ = engine._walk_waypoints([support], min_hp_ref=[20.0])
+
+    assert reached is False and repaired is False
+    assert collar.anchor == support and tip.edge_from_parent.waypoints == route
+    assert world.block_at(support) == "soul_sand" and not world.dig_log
 
 
 @pytest.mark.parametrize(("support", "grounded"), [("soul_sand", False), ("air", True)])
@@ -711,6 +745,34 @@ def test_pathfinder_expiry_leaves_time_for_local_movement(monkeypatch) -> None:
     assert clock.now < 1020.0
 
 
+@pytest.mark.parametrize("arrival_attempt", [1, 2, 3], ids=["pathfinder", "local_control", "retry_pathfinder"])
+@pytest.mark.parametrize("landing_x", [0.99, 1.01], ids=["adjacent_cell", "requested_cell"])
+def test_exact_move_records_only_the_reached_cell(monkeypatch, arrival_attempt, landing_x) -> None:
+    world = _MockMineWorld(start_pos=(0.5, 21.0, 0.5), surface_y=20)
+    target = (1, 20, 0)
+    moves = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint in {"move_to", "control"}:
+            moves.append(endpoint)
+            if len(moves) == arrival_attempt:
+                world.pos[:] = [landing_x, 20.0, 0.5]
+            return httpx.Response(200, json={"ok": True, "result": {}})
+        if endpoint == "look":
+            return httpx.Response(200, json={"ok": True, "result": {}})
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="ExactMiningLanding", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        arrived = landing_x >= 1.0
+        assert engine._move_exact(target) is arrived
+        assert (target in engine.known_corridor_positions) is arrived
+
+    assert moves == ["move_to", "control", "move_to"][:arrival_attempt if arrived else 3]
+
+
 @pytest.mark.parametrize(("landing_y", "on_ground"), [(20.0, True), (21.0, False)])
 def test_step_requires_settled_arrival_on_requested_layer(landing_y, on_ground, monkeypatch) -> None:
     world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=20)
@@ -729,7 +791,7 @@ def test_step_requires_settled_arrival_on_requested_layer(landing_y, on_ground, 
     monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
     with BotSession("tok", bot_username="WrongLevelStep", transport=httpx.MockTransport(handler)) as bot:
         engine = MacroSkills(bot).mining_dfs
-        monkeypatch.setattr(engine, "_move_exact", lambda cell: False)
+        monkeypatch.setattr(engine, "_move_exact", lambda cell, **kwargs: False)
         monkeypatch.setattr(engine, "_hop_up_to", lambda cell: False)
         assert engine._step_to((1, 21, 0)) is False
 

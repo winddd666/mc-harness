@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from mc_agent.skills.mining._budget import _MiningDeadline
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
@@ -73,10 +74,6 @@ from mc_agent.skills.mining._base import (
     FLUID_ABORT_REASONS,
     EXHAUSTED_COLLAR_MIN_SEP,
     UNREACHABLE_ORE_COOLDOWN_S,
-    _MiningDeadline,
-    _CollarResupplyDeadline,
-    _MiningLifeChanged,
-    _BudgetSession,
     normalize_dfs_strategy,
     BranchSpec,
     ShaftEdge,
@@ -135,11 +132,14 @@ class _NavigationMixin:
             ref_y = had_collar[1]
         if deep_ceiling is not None:
             ref_y = int(deep_ceiling) if ref_y is None else max(ref_y, int(deep_ceiling))
+        st_chk: dict[str, Any] = {}
+        reset_pos = None
         if ref_y is not None:
             try:
                 st_chk = self.bot.status()
-                if st_chk.get("pos") and _floor_pos(st_chk["pos"])[1] <= ref_y - 20:
-                    now_y = _floor_pos(st_chk["pos"])[1]
+                reset_pos = _floor_pos(st_chk["pos"]) if st_chk.get("pos") else None
+                if reset_pos is not None and reset_pos[1] <= ref_y - 20:
+                    now_y = reset_pos[1]
                     # Underground reset would orphan the tree with no surface anchor and no shaft
                     # to climb; live s01 burned 8 resets at y=-54 and never found ore, and s03
                     # cleared the tree at y=8 then spun on no_progress.
@@ -159,6 +159,9 @@ class _NavigationMixin:
                     }
             except (ApiError, ValueError, KeyError):
                 pass
+        wet_shaft = self._active_water_shaft(st_chk)
+        if wet_shaft is not None and self._dry_shaft_reentry(wet_shaft, st_chk, reset_pos, geofence=geofence) is None:
+            return self._water_reentry_refusal("reset", st_chk)
 
         for node in (collar, active):
             if node is not None:
@@ -182,7 +185,7 @@ class _NavigationMixin:
 
         relocated_from: list[int] | None = None
         relocated_to: list[int] | None = None
-        if had_collar is not None:
+        if had_collar is not None and wet_shaft is None:
             try:
                 st = self.bot.status()
                 if st.get("alive") is not False and st.get("ready") is not False and st.get("pos"):
@@ -703,6 +706,7 @@ class _NavigationMixin:
 
     def _control_runout_is_safe(self, pos: list[float], cell: tuple[int, int, int], *, ms: int, jump: bool) -> bool:
         x, y, z = cell
+        descending = y < math.floor(pos[1])
         dx, dz = x + 0.5 - pos[0], z + 0.5 - pos[2]
         distance = math.hypot(dx, dz)
         if distance < 0.05 or abs(math.floor(pos[1]) - y) > 1:
@@ -726,12 +730,12 @@ class _NavigationMixin:
                     return False
                 floor = (bx, y - 1, bz)
                 if not self._is_solid_floor(floor, cache):
-                    if not (reached and y == cell[1] and cache[floor] in AIR_BLOCKS
+                    if not (descending and reached and y == cell[1] and cache[floor] in AIR_BLOCKS
                             and self._is_solid_floor((bx, y - 2, bz), cache)):
                         return False
                     y -= 1
                 reached |= (bx, bz) == (x, z)
-        except ApiError:
+        except (ApiError, httpx.HTTPError):
             return False
         return reached
 
@@ -745,7 +749,7 @@ class _NavigationMixin:
         cur, on_ground = self._settled_position()
         if not on_ground:
             return False
-        if math.floor(cur[1]) == pt[1] and math.dist((cur[0], cur[2]), (fx, fz)) <= 0.78:
+        if _floor_pos(cur) == pt:
             self._record_corridor(pt)
             return True
 
@@ -770,7 +774,7 @@ class _NavigationMixin:
             cur, on_ground = self._settled_position(cur)
             if not on_ground:
                 return False
-            if math.floor(cur[1]) == pt[1] and math.dist((cur[0], cur[2]), (fx, fz)) <= 0.85:
+            if _floor_pos(cur) == pt:
                 self._record_corridor(pt)
                 return True
 
@@ -780,7 +784,7 @@ class _NavigationMixin:
             except ApiError:
                 pass
             cur, on_ground = self._settled_position(cur)
-            if math.floor(cur[1]) == pt[1] and math.dist((cur[0], cur[2]), (fx, fz)) <= 0.85 and on_ground:
+            if on_ground and _floor_pos(cur) == pt:
                 self._record_corridor(pt)
                 return True
         return False
@@ -806,7 +810,8 @@ class _NavigationMixin:
         )
         if jump_first and self._hop_up_to(cell, repair_support=repair_support):
             return True
-        if self._move_exact(cell):
+        descending = from_cell is not None and cell[1] < from_cell[1]
+        if self._move_exact(cell, verify_runout=descending):
             return True
         if not jump_first and self._hop_up_to(cell):
             return True
@@ -816,12 +821,15 @@ class _NavigationMixin:
             return False
         if not grounded:
             return False
-        dx = cell[0] + 0.5 - float(pos[0])
-        dz = cell[2] + 0.5 - float(pos[2])
-        if max(abs(dx), abs(dz)) > 1.6:
-            return False
-        yaw = math.atan2(-dx, -dz)
         for jump in (True, False):
+            dx = cell[0] + 0.5 - float(pos[0])
+            dz = cell[2] + 0.5 - float(pos[2])
+            if max(abs(dx), abs(dz)) > 1.6:
+                return False
+            verify_runout = descending or cell[1] < math.floor(pos[1])
+            if verify_runout and not self._control_runout_is_safe(pos, cell, ms=650, jump=jump):
+                continue
+            yaw = math.atan2(-dx, -dz)
             try:
                 self.bot.call(
                     "control",
@@ -838,6 +846,7 @@ class _NavigationMixin:
                 return False
             if _floor_pos(position) == cell:
                 return True
+            pos = position
         return False
 
 
@@ -949,6 +958,7 @@ class _NavigationMixin:
             if (
                 stance.get("alive") is False or stance.get("ready") is False
                 or not stance.get("on_ground", True) or stance.get("health", min_hp) < min_hp
+                or stance.get("soul_sand_support") == cell
                 or _floor_pos(stance["pos"]) != (x, y + 1, z)
                 or self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_rejoin") is not None
                 or self.skills._is_block_avoided(cell)
@@ -985,6 +995,7 @@ class _NavigationMixin:
         except ApiError:
             return -1
         if any(name in FLUID_BLOCKS | UTILITY_BLOCKS | {"bedrock"} or self.skills._is_block_avoided(pt)
+               or self._is_current_soul_sand_support(pt)
                for pt, name in zip(cells, names)
                if name not in PASSABLE_BLOCKS):
             return -1
@@ -1009,7 +1020,7 @@ class _NavigationMixin:
             | {tuple(p) for p in self.bridge_blocks_placed}
         )
         for pt in (target_wp, (target_wp[0], target_wp[1] + 1, target_wp[2])):
-            if pt not in self_placed or self.skills._is_block_avoided(pt):
+            if pt not in self_placed or self.skills._is_block_avoided(pt) or self._is_current_soul_sand_support(pt):
                 continue
             try:
                 if self._get_block_name(pt) in UTILITY_BLOCKS:
@@ -1157,7 +1168,8 @@ class _NavigationMixin:
                     continue
             if deadline is not None and time.monotonic() >= deadline:
                 return False, "walk_time_slice"
-            if self._move_exact(wp):
+            descending = wp[1] < cur[1]
+            if self._move_exact(wp, verify_runout=descending):
                 continue
             dx_w = wp[0] - cur[0]
             dy_w = wp[1] - cur[1]
@@ -1183,14 +1195,14 @@ class _NavigationMixin:
                 continue
             cleared = self._clear_incidental_obstruction_only(wp)
             self.dug_during_return += cleared
-            if cleared > 0 and self._move_exact(wp):
+            if cleared > 0 and self._move_exact(wp, verify_runout=descending):
                 continue
             # A recorded corridor cell that got filled in (collapse / inflow debris) used to end
             # the walk here ("backtrack_blocked") and force a full staircase re-dig (live s12/s15).
             repaired = self._clear_route_obstruction(wp)
             if repaired > 0:
                 self.dug_during_return += repaired
-                if self._move_exact(wp):
+                if self._move_exact(wp, verify_runout=descending):
                     continue
             try:
                 feet = self._get_block_name((wp[0], wp[1], wp[2]))
@@ -1297,6 +1309,7 @@ class _NavigationMixin:
         st = self.bot.status()
         if st.get("alive") is False or st.get("ready") is False:
             return False, "not_ready"
+        self._align_legacy_soul_sand_collar(st)
         if st.get("on_ground", True):
             cur_pos = _floor_pos(st["pos"])
         else:
@@ -1478,16 +1491,6 @@ class _NavigationMixin:
             # Keep the mining destination so the next slice continues along the route.
             self.active_node_id = goal_node_id
             raise
-
-
-    def _explore_backtrack_ceiling(self, floor_y: int) -> int:
-        scoped = self._budget_session
-        planned_ascent = 0
-        if scoped is not None:
-            visited = (pos[1] for pos in scoped.positions if pos in self.known_corridor_positions)
-            floor_y = min(floor_y, min(visited, default=floor_y))
-            planned_ascent = sum(y > max(floor_y, self.target_y) for y in scoped.confirmed_ascent_levels)
-        return max(floor_y, self.target_y) + planned_ascent + DEPTH_RESET_THRESHOLD
 
 
     def _should_resume_at_depth(self, node: ShaftNode, pos: tuple[int, int, int]) -> bool:
