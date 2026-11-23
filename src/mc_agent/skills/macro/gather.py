@@ -344,7 +344,7 @@ class _GatherMixin:
                 step_down = dig_pickup and dy < -0.65
                 key = (
                     normalize_dimension(status.get("dimension")), entity_id,
-                    tuple(math.floor(v) for v in origin[:3]),
+                    tuple(math.floor(v * 4) for v in origin[:3]),
                     tuple(math.floor(v * 2) for v in pos),
                 )
                 reason = None
@@ -363,9 +363,8 @@ class _GatherMixin:
                     if route is None or abs(route[0] - pos[1]) > 0.95:
                         reason = "unsafe_route"
                 if reason:
+                    # Recheck geometry next time so newly supported routes can become eligible.
                     skipped.append({**row, "reason": reason})
-                    if reason != "retry_cooldown":
-                        self._drop_retry_after[key] = time.monotonic() + 20.0
                     continue
 
                 attempts.append(row)

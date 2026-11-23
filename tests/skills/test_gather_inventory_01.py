@@ -758,6 +758,6 @@ def test_targeted_drop_recovery_refreshes_each_stack_and_skips_unsafe_routes(mon
         assert moves == [1, 2, 4]
         third = json.loads(toolset.mc_skill_collect_drops(item_types=["diamond"], max_pickups=6))
         assert third["gained"] == {}
-        assert any(row["id"] == 3 and row["reason"] == "retry_cooldown" for row in third["skipped"])
+        assert any(row["id"] == 3 and row["reason"] == "unsafe_route" for row in third["skipped"])
         assert moves == [1, 2, 4]
 
