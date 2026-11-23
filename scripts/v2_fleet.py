@@ -572,19 +572,11 @@ class BotRow:
         return [x.split("/")[-1] for x in self.gained]
 
 
-def _read_crash_tail(bd: pathlib.Path) -> str:
-    log = bd / "stdout.log"
-    if not log.is_file():
-        return ""
+def _read_runner_stdout(bd: pathlib.Path) -> str:
     try:
-        text = log.read_text(encoding="utf-8", errors="ignore")
+        return (bd / "stdout.log").read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return ""
-    if "Traceback (most recent call last)" not in text:
-        return ""
-    tail = text[-2000:]
-    lines = [ln for ln in tail.splitlines() if ln.strip()]
-    return "\n".join(lines[-6:])
 
 
 def _trace_time(event: dict[str, Any]) -> float | None:
@@ -670,8 +662,13 @@ def triage_bot_dir(bd: pathlib.Path) -> BotRow:
     cs = summary.get("curriculum_summary")
     if not isinstance(cs, dict) or not cs:
         cs = summary
+    stdout = _read_runner_stdout(bd)
     scene_meta = summary.get("scene") or {}
     scene_stage = str(scene_meta.get("stage") or "")
+    if not scene_stage and terminal is None:
+        launches = re.findall(r"^\[Wild Run Start\] [^\n]*?\bstage=([a-z0-9_]+)(?=\s|$)", stdout, flags=re.M)
+        if launches and launches[-1] in KNOWN_STAGES:
+            scene_stage = launches[-1]
     stage = scene_stage or _stage_from_dirname(name)
     probe_target = _load_runner_module().PROBE_THROUGHPUT_TARGETS.get(stage) if stage.startswith("probe_") else None
     probe_gains: list[int] = []
@@ -803,7 +800,10 @@ def triage_bot_dir(bd: pathlib.Path) -> BotRow:
         status = "incomplete"
     else:
         status = "empty"
-    crash_tail = _read_crash_tail(bd)
+    crash_tail = ""
+    if "Traceback (most recent call last)" in stdout:
+        lines = [line for line in stdout[-2000:].splitlines() if line.strip()]
+        crash_tail = "\n".join(lines[-6:])
     if crash_tail and terminal is None:
         status = "crash"
     reason = cs.get("stop_reason")
