@@ -1238,15 +1238,22 @@ class _RunnerMixin:
                     # Stuck tree: try one in-slice relocation to a fresh collar before giving up,
                     # otherwise the next LLM round would hit the same dead end again.
                     if auto_relocations_this_slice < 1 and time.monotonic() + 8.0 < deadline:
+                        cur_now = _floor_pos(self.bot.status()["pos"])
+                        if self._below_collar_relocation_height(cur_now[1]):
+                            if self.active_node_id in self.nodes and self._resume_local_branch(
+                                self.active_node_id, min_hp_ref=min_hp_ref,
+                            ):
+                                continue
+                            stop_reason = "shaft_rejoin_blocked"
+                            break
                         auto_relocations_this_slice += 1
                         self._archive_current_shaft_to_ledger(mark_exhausted=True)
-                        self._clear_active_tree_only()
-                        cur_now = _floor_pos(self.bot.status().get("pos") or [0, 64, 0])
                         new_site = self._relocate_to_fresh_collar_site(
                             cur_now, geofence=geofence, deadline=deadline, min_hp_ref=min_hp_ref
                         )
                         new_dirs = self._probe_collar_dirs(new_site, geofence=geofence)
                         if new_site != cur_now and new_dirs:
+                            self._clear_active_tree_only()
                             self._init_collar(new_site, target_y=self.target_y, geofence=geofence, viable_dirs=new_dirs)
                             continue
                     stop_reason = "no_progress"

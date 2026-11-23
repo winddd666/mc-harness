@@ -1,6 +1,83 @@
 from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
+
+@pytest.mark.parametrize("dry_exit", [True, False])
+def test_deep_idle_rejoins_a_local_branch_or_keeps_the_return_route(monkeypatch, dry_exit) -> None:
+    import mc_agent.skills.mining_dfs as mining
+
+    clock = _MiningClock()
+    monkeypatch.setattr(mining.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mining.time, "sleep", clock.sleep)
+    monkeypatch.setattr(mining, "MAX_IDLE_ITERATIONS", 1)
+    route = [(0, 21 - level, level - 23) for level in range(24)]
+    tip, alternate = route[-1], (0, -2, 2)
+    world = _MockMineWorld(
+        start_pos=(0.5, -2.0, 0.5), surface_y=67,
+        inventory_items=[{"name": "diamond_pickaxe", "count": 1, "slot": 9}],
+    )
+    for x, y, z in [*route, (0, -2, 1), alternate]:
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    if not dry_exit:
+        world.blocks[(0, -3, 1)] = "air"
+    world.blocks[(0, -3, 3)] = "deepslate_diamond_ore"
+    relocations = []
+
+    with BotSession("tok", bot_username="DeepIdleSavedRoute", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._create_node(kind="collar", anchor=route[0], parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, 67
+        spent = engine._create_node(
+            kind="switchback", anchor=tip, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "south", route), branches=[],
+        )
+        engine._create_node(
+            kind="switchback", anchor=alternate, parent_id=spent.node_id,
+            edge_from_parent=ShaftEdge("offset_sidestep", "south", [tip, (0, -2, 1), alternate]),
+            branches=[mining.BranchSpec("stair_down", "south", 52, branch_target_y=-54)],
+        )
+        engine.active_node_id = spent.node_id
+
+        def lost_relocation(pos, **kwargs):
+            relocations.append(pos)
+            raise mining._MiningDeadline
+
+        monkeypatch.setattr(engine, "_relocate_to_fresh_collar_site", lost_relocation)
+        result = engine.run(target="diamond", target_y=-54, goal_count=1, max_duration_s=20, strategy="fishbone")
+
+        assert not relocations
+        assert engine.collar_node_id == collar.node_id and collar.anchor not in engine.exhausted_collars
+        assert engine.nodes[spent.node_id].edge_from_parent.waypoints == route
+        if dry_exit:
+            assert result["stop_reason"] == "quota_reached" and result["target_gained"] == 1
+            assert world._count("diamond") == 1
+        else:
+            assert result["stop_reason"] == "shaft_rejoin_blocked"
+            assert world.pos == [0.5, -2.0, 0.5] and not world.dig_log
+            retreat = engine.run(action="return_collar", max_duration_s=20)
+            assert retreat["stop_reason"] == "returned_to_collar"
+            assert retreat["pos_after"][1] == 21 and not world.dig_log
+
+
+def test_interrupted_idle_relocation_leaves_the_old_collar_loaded(monkeypatch) -> None:
+    import mc_agent.skills.mining_dfs as mining
+
+    world = _MockMineWorld(start_pos=(0.5, 64.0, 0.5), surface_y=64)
+    monkeypatch.setattr(mining, "MAX_IDLE_ITERATIONS", 1)
+    with BotSession("tok", bot_username="InterruptedIdleRelocation", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        collar = engine._init_collar((0, 64, 0), target_y=16, geofence=None, viable_dirs=["east"])
+
+        def interrupted(*args, **kwargs):
+            raise mining._MiningDeadline
+
+        monkeypatch.setattr(engine, "_relocate_to_fresh_collar_site", interrupted)
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20)
+
+    assert result["stop_reason"] == "time_slice"
+    assert engine.nodes[engine.collar_node_id] is collar
+    assert result["tree"]["collar_node_id"] == collar.node_id
+
 def test_climb_remembers_all_blocked_primitives_at_the_same_cell(monkeypatch) -> None:
     world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=70)
     attempts: list[tuple[str, str]] = []

@@ -289,16 +289,19 @@ class MiningDFSEngine(
         return False
 
 
-    def _active_deep_branch_pending(self) -> bool:
-        active = self.nodes.get(self.active_node_id)
+    def _below_collar_relocation_height(self, y: int) -> bool:
         collar = self.nodes.get(self.collar_node_id)
-        if active is None or collar is None:
+        if collar is None:
             return False
         ceiling = collar.anchor[1]
         if self.collar_ceiling_y is not None:
             ceiling = max(ceiling, self.collar_ceiling_y)
+        return y <= ceiling - 20
+
+    def _active_deep_branch_pending(self) -> bool:
+        active = self.nodes.get(self.active_node_id)
         return (
-            active.anchor[1] <= ceiling - 20
+            active is not None and self._below_collar_relocation_height(active.anchor[1])
             and any(branch.status == "pending" for branch in active.branches)
         )
 
