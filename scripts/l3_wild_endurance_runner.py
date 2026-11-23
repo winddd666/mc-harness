@@ -69,6 +69,12 @@ PROBE_THROUGHPUT_TARGETS = {"probe_iron_y16": ("raw_iron", 24), "probe_diamond_y
 FOLLOW_ENDER_EYE = "minecraft:story/follow_ender_eye"
 ENTER_END = "minecraft:story/enter_the_end"
 ENTER_NETHER = "minecraft:story/enter_the_nether"
+PORTAL_FRAME_RECOVERY_HINT = (
+    "若上一笔建门回执给出了未完成的 portal_origin，且原门框仍在圈内可安全到达，先回原门前干地。"
+    "排除明确的放置或通路阻断后，调用 mc_skill_build_portal(enter=True) 复读并续建同一门框。"
+    "缺料时只补回执 missing_materials 明细里的材料。旧回执给出 required_obsidian 时，从它扣掉实包 obsidian，并检查是否缺打火石。"
+    "门已点燃时优先检查当前维度和门前安全落脚。回执 contact_seen=true 时先等切维并读 mc_status，避免重复建门或重复走入。"
+)
 IRON_TOOLS = "minecraft:story/iron_tools"
 SMELT_IRON = "minecraft:story/smelt_iron"
 SHINY_GEAR = "minecraft:story/shiny_gear"
@@ -2549,7 +2555,8 @@ SCENE_FOCUS: dict[str, dict[str, Any]] = {
             "干地平台东侧脚边有现成黑曜石片，下方有岩浆。开局背包有钻石镐、打火石、水桶、圆石和 4 块黑曜石。"
             "站在西侧圆石上，用 mc_skill_mine_blocks(block_types=['obsidian'], count=2, radius=8) 分批采，"
             "每批根据实际入包量更新缺口。若某格超时，保留站位安全并换相邻露头，避免原地连续调用 mc_dig。"
-            "有 10 块黑曜石后，在干地调用 mc_skill_build_portal(enter=True) 建门、点火并穿门。"
+            "建全新门需要 10 块黑曜石和打火石，材料齐时在干地调用 mc_skill_build_portal(enter=True) 点火并穿门。"
+            + PORTAL_FRAME_RECOVERY_HINT
         ),
         "extra_tools": ("mc_skill_build_portal", "mc_skill_cast_obsidian", "mc_status", "mc_get_block", "mc_inventory"),
         "advancement_id": ENTER_NETHER,
@@ -2948,6 +2955,22 @@ def _install_bare_diamond_guard(toolset: Any) -> None:
     )
     run_agent = actor.run_mc_agent
 
+    def read_observation(path: str, *, method: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        timeout_s, imminent = toolset._clamp_tool_budget(2.0, max_s=2.0, min_s=0.0)
+        if imminent:
+            return None
+        try:
+            result = toolset.bot.call(path, body, method=method, timeout_s=timeout_s, allow_reauth=False)
+        except Exception:
+            return None
+        return result if isinstance(result, dict) and result.get("ready") is not False else None
+
+    def replan(code: str, message: str, **details: Any) -> str:
+        return json.dumps({
+            "ok": False, "requires_replan": True, "gained": {}, "stop_reason": code,
+            "error": {"code": code, "message": message}, **details,
+        }, ensure_ascii=False)
+
     def run_with_diamond_guard(*args: Any, **kwargs: Any) -> dict:
         if kwargs.get("toolset") is not toolset or kwargs.get("target_advancement") != SHINY_GEAR:
             return run_agent(*args, **kwargs)
@@ -2964,37 +2987,32 @@ def _install_bare_diamond_guard(toolset: Any) -> None:
                 not boots_verified and str(action or "").strip().lower() == "explore"
                 and ore in {"diamond", "diamond_ore", "deepslate_diamond_ore"}
             ):
+                inventory = read_observation("inventory", method="GET")
                 try:
-                    inventory = toolset.bot.inventory()
-                    counts = (
-                        total_owned_counts(inventory)
-                        if isinstance(inventory.get("items"), list) and inventory.get("ready") is not False
-                        else None
-                    )
-                except Exception:
+                    counts = total_owned_counts(inventory) if inventory and isinstance(inventory.get("items"), list) else None
+                except (TypeError, ValueError, OverflowError):
                     counts = None
-                if counts is not None:
-                    deficit = 4 - counts.get("diamond", 0)
-                    has_boots = counts.get("diamond_boots", 0) > 0
-                    if deficit > 0 and not has_boots:
-                        goal_count = max(1, min(int(goal_count), deficit))
-                    else:
-                        try:
-                            progress = toolset.bot.advancements(status="completed")
-                            boots_verified = any(
-                                isinstance(row, dict) and row.get("status") == "completed"
-                                and row.get("id") in {SHINY_GEAR, "story/shiny_gear"}
-                                for row in progress.get("advancements") or ()
-                            )
-                        except Exception:
-                            boots_verified = False
-                        if not boots_verified:
-                            return json.dumps({
-                                "ok": False, "requires_replan": True, "gained": {},
-                                "stop_reason": "shiny_gear_boots_pending",
-                                "diamond_count": counts.get("diamond", 0), "boots_owned": has_boots,
-                                "error": {"code": "shiny_gear_boots_pending", "message": boots_first},
-                            }, ensure_ascii=False)
+                if counts is None:
+                    return replan(
+                        "shiny_gear_inventory_unavailable",
+                        "未能确认当前钻石数量。先复查背包，再决定补矿或穿靴；需要脱险时沿已确认通道撤离。",
+                    )
+                diamonds = counts.get("diamond", 0)
+                has_boots = counts.get("diamond_boots", 0) > 0
+                if diamonds < 4 and not has_boots:
+                    goal_count = max(1, min(int(goal_count), 4 - diamonds))
+                else:
+                    progress = read_observation(
+                        "advancements", method="POST", body={"status": "completed", "include_recipes": False},
+                    )
+                    completed = (progress or {}).get("advancements")
+                    boots_verified = isinstance(completed, list) and any(
+                        isinstance(row, dict) and row.get("status") == "completed"
+                        and row.get("id") in (SHINY_GEAR, "story/shiny_gear")
+                        for row in completed
+                    )
+                    if not boots_verified:
+                        return replan("shiny_gear_boots_pending", boots_first, diamond_count=diamonds, boots_owned=has_boots)
             return mine_dfs(target=target, goal_count=goal_count, target_y=target_y, action=action, max_duration_s=max_duration_s)
 
         toolset.mc_skill_mine_dfs = guarded_diamond_dfs
@@ -3072,14 +3090,15 @@ def _install_wild_portal_guidance() -> None:
 
     playbook = cur.CURRICULUM_PLAYBOOKS[ENTER_NETHER]
     ready_step = (
-        "用 mc_inventory 核对实包。当黑曜石至少 10 块且有打火石时，"
-        "在围栏内就近找干燥、脚下有支撑且有门框净空的位置，立即调用 mc_skill_build_portal(enter=True)。"
+        "用 mc_inventory 核对实包。建全新门时，黑曜石至少 10 块且有打火石便可开工。"
+        "材料够时，在围栏内就近找干燥、脚下有支撑且有门框净空的位置，调用 mc_skill_build_portal(enter=True)。"
         "回执确认实际穿门后，用 mc_status 核对当前维度为 the_nether。"
+        + PORTAL_FRAME_RECOVERY_HINT
     )
     task = (
         "目标是实际进入下界。已知附近激活的传送门时，先确认它位于围栏内且可安全到达，再复用。"
         + ready_step
-        + "黑曜石不足时只补 10 减去实包现有数量的缺口。先调用 mc_find_blocks(types=['obsidian','lava'], radius=32)，"
+        + "缺黑曜石时先算待建门框还需多少。全新门用 10 减实包，续建用同一原门框的缺料回执。先调用 mc_find_blocks(types=['obsidian','lava'], radius=32)，"
           "核对露头黑曜石和岩浆源是否在围栏内且可从实体平台安全到达。"
         + MOBS_AND_MECHANICS["obsidian_cast"]["rule"]
         + "用 mc_skill_mine_blocks(block_types=['obsidian'], count=<缺口>) 采集。"
@@ -3168,7 +3187,7 @@ def install_scene_focus(stage: str, episodes: int = 2, *, scene: SceneAnchor | N
         elif stage == "probe_obsidian_portal":
             from mc_agent.kb.data_1_21_11 import MOBS_AND_MECHANICS
 
-            target_kwargs["task"] += "背包仍不足 10 块时才继续补料。" + MOBS_AND_MECHANICS["obsidian_cast"]["rule"]
+            target_kwargs["task"] += "核对待建门框还缺多少黑曜石，再按实包补正数差额。" + MOBS_AND_MECHANICS["obsidian_cast"]["rule"]
             if scene is not None:
                 x, y, z = math.floor(scene.x), round(scene.y), math.floor(scene.z)
                 target_kwargs["task"] = (
