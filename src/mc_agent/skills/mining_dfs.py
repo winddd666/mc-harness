@@ -288,6 +288,46 @@ class MiningDFSEngine(
                 return True
         return False
 
+    def _next_explore_branch(
+        self, node: ShaftNode, blocked_branches: set[int], *, target_blocks: tuple[str, ...], geofence: Any,
+    ) -> BranchSpec | None:
+        pending = [
+            branch for branch in node.branches if branch.status == "pending" and id(branch) not in blocked_branches
+        ]
+        first = pending[0] if pending else None
+        level_kinds = {"spine_forward", "branch_leaf"}
+        if (
+            first is None or first.kind not in level_kinds or node.kind != "spine" or not self.surgical_enabled
+            or abs(node.anchor[1] - self.target_y) > SCAN_BAND or (self.locked_cluster or {}).get("mob_nearby")
+        ):
+            return first
+        target = self._best_radar_target_for_anchor(node.anchor, at_spine=True)
+        if target is None or abs(target[1] - node.anchor[1]) > 3 or math.dist(target, node.anchor) > VEIN_HOOK_RADAR_RADIUS:
+            return first
+        if self._radar_direction_projection(node.anchor, first.direction, at_spine=True) > 0:
+            return first
+
+        edge = node.edge_from_parent
+        forward = edge.direction if edge is not None else first.direction
+        for candidate in self._spine_branches(forward, node.anchor, geofence):
+            projection = self._radar_direction_projection(node.anchor, candidate.direction, at_spine=True)
+            if candidate.kind not in level_kinds or projection <= 0:
+                continue
+            existing = [branch for branch in node.branches if branch.direction == candidate.direction and branch.kind in level_kinds]
+            saved = next((branch for branch in existing if branch.status == "pending" and id(branch) not in blocked_branches), None)
+            if existing and saved is None:
+                continue
+            try:
+                if self._get_block_name(target) not in target_blocks:
+                    break
+            except ApiError:
+                break
+            if saved is not None:
+                return saved
+            node.branches.insert(node.branches.index(first), candidate)
+            return candidate
+        return first
+
 
     def _below_collar_relocation_height(self, y: int) -> bool:
         collar = self.nodes.get(self.collar_node_id)

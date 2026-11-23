@@ -1305,7 +1305,7 @@ class _RunnerMixin:
                 if plan and plan[0].kind == "stair_down":
                     node.branches.insert(0, plan[0])
 
-            next_branch = next((b for b in node.branches if b.status == "pending" and id(b) not in blocked_branches), None)
+            next_branch = self._next_explore_branch(node, blocked_branches, target_blocks=target_blocks, geofence=geofence)
             if next_branch is None:
                 descending = (
                     edge is not None and node.kind == "switchback" and node.anchor[1] > self.target_y + SCAN_BAND
