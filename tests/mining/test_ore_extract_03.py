@@ -206,6 +206,58 @@ def test_blocked_collar_takes_one_verified_dry_side_step(monkeypatch, approach) 
         assert result["pos_after"] == list(side if approach == "wet_landing" else start)
 
 
+@pytest.mark.parametrize("route", ["dry", "gap", "wet_landing", "no_descent"])
+def test_nether_collar_can_cross_two_supported_cells_to_a_dry_descent(monkeypatch, route) -> None:
+    start, side, landing, ore = (0, 64, 0), (1, 64, 0), (2, 64, 0), (3, 63, 0)
+    world = _MockMineWorld(start_pos=(0.5, 64.0, 0.5), surface_y=70, dimension="the_nether")
+    for x, y, z in (start, side, landing):
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+        world.blocks[(x, y - 1, z)] = "netherrack"
+    for x, z in ((0, 1), (0, -1), (-1, 0), (0, 0), (1, -1), (1, 1), (2, -1), (2, 1)):
+        world.blocks[(x, 62, z)] = "bedrock"
+    for x in (1, 2):
+        world.blocks[(x, 62, 0)] = world.blocks[(x, 61, 0)] = "air"
+    if route == "gap":
+        world.blocks[(1, 63, 0)] = "air"
+    if route == "no_descent":
+        world.blocks[(3, 62, 0)] = "bedrock"
+    world.blocks[ore] = "nether_gold_ore"
+    monkeypatch.setattr(world, "_drop_name_for", lambda name: "gold_nugget" if name == "nether_gold_ore" else name)
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    approaches = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if endpoint == "find_blocks" and "dirt" in body.get("types", []):
+            return httpx.Response(200, json={"ok": True, "result": {"blocks": []}})
+        if endpoint == "move_to" and body.get("y") == 64:
+            approaches.append(tuple(math.floor(body[axis]) for axis in "xyz"))
+            assert body["range"] <= 0.3
+        response = world.handler(request)
+        if route == "wet_landing" and endpoint == "status" and world.pos == [2.5, 64.0, 0.5]:
+            status = response.json()
+            status["result"]["in_water"] = True
+            return httpx.Response(200, json=status)
+        return response
+
+    with BotSession("tok", bot_username="NetherCollarPlatform", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        result = engine.run(target="gold", target_y=34, goal_count=1, max_duration_s=20, strategy="radar")
+
+    assert approaches == ([landing] if route in {"dry", "wet_landing"} else [])
+    if route == "dry":
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == world._count("gold_nugget") == 1
+        assert engine.nodes[engine.collar_node_id].anchor == landing
+    else:
+        assert result["stop_reason"] == "no_viable_collar_direction"
+        assert engine.collar_node_id is None and not world.dig_log and not world.place_log
+        if route == "no_descent":
+            assert result["suggested_recovery_pos"] == [1.5, 64, 0.5]
+            assert "range=0.3" in result["message"]
+
+
 @pytest.mark.parametrize("floor", ["stone", "water", "air"])
 @pytest.mark.parametrize("strategy", ["radar", "fishbone"])
 def test_blocked_shallow_spine_rejoins_from_a_dry_ledge(monkeypatch, floor, strategy) -> None:

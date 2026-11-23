@@ -496,7 +496,7 @@ class _RunnerMixin:
             )
             if offset is not None:
                 details["suggested_recovery_pos"] = offset
-                message = f"当前站位无法安全下挖。可先尝试向同层有支撑的 {offset} 短移，确认落脚后再探查井口。"
+                message = f"当前站位无法安全下挖。可向同层有支撑的 {offset} 短移，带 y 和 range=0.3，确认实际落脚后再探查井口。"
             else:
                 message = "当前站位附近没有可安全开挖的方向，请按方向受阻信息探查另一处实心站位再 explore。"
         else:

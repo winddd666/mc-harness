@@ -446,7 +446,12 @@ class MiningDFSEngine(
         if self._probe_dry_descent(pos, directions=(), geofence=geofence, min_hp_ref=min_hp_ref) is None:
             return pos, [], failure
 
-        for stand in candidates:
+        # A one-block ledge can continue onto a solid shoulder. Check the
+        # neighboring cells first, then one more cell along each verified direction.
+        farther = [(2 * x - pos[0], pos[1], 2 * z - pos[2]) for x, _, z in candidates]
+        for stand in (*candidates, *farther):
+            if deadline - time.monotonic() < 2.0:
+                break
             try:
                 if not self._level_walk_is_clear(pos, stand):
                     continue
