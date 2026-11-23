@@ -1,0 +1,101 @@
+"""Threat retreat along recorded mining routes."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ._base import _floor_pos
+from ._budget import _MiningMovementInterrupted
+
+
+class _RetreatMixin:
+    def retreat_into_shaft(
+        self,
+        *,
+        min_hp_ref: list[float] | None = None,
+        max_hops: int = 3,
+        seal_behind: bool = True,
+        threat_pos: tuple[float, float, float] | None = None,
+    ) -> dict[str, Any]:
+        """Back up the recorded tunnel and optionally seal the choke point.
+
+        An interrupted retreat requires a fresh plan. The active node advances
+        only after an entire recorded edge has been walked.
+        """
+        if not self.nodes or self.collar_node_id is None:
+            return {"ok": False, "mode": "retreat_shaft", "reason": "no_shaft"}
+        st = self.bot.status()
+        pos = _floor_pos(st.get("pos") or [0, 64, 0])
+        if not self.is_inside_shaft(pos):
+            return {"ok": False, "mode": "retreat_shaft", "reason": "not_in_shaft", "pos": list(pos)}
+
+        hp_ref = min_hp_ref if min_hp_ref is not None else [float(st.get("health") or 20.0)]
+        hops = 0
+        sealed = 0
+        sealed_first = 0
+        try:
+            # Break line of sight before retreating from an adjacent mob.
+            if threat_pos is not None:
+                sealed_first = self._seal_toward_threat(pos, threat_pos)
+                sealed += sealed_first
+            cur = self.nodes.get(self.active_node_id)
+            while hops < max(1, int(max_hops)) and cur is not None and cur.node_id != self.collar_node_id:
+                parent = self.nodes.get(cur.parent_id)
+                if parent is None:
+                    break
+                ok_walk, err = self._walk_waypoints(
+                    cur.edge_from_parent.waypoints, reverse=True, min_hp_ref=hp_ref,
+                )
+                if not ok_walk:
+                    if err in {"hurt", "not_ready", "not_grounded"}:
+                        raise _MiningMovementInterrupted(err, None)
+                    if hops == 0:
+                        return {
+                            "ok": False, "mode": "retreat_shaft",
+                            "reason": err or "retreat_blocked", "pos": list(pos),
+                        }
+                    break
+                self.active_node_id = parent.node_id
+                hops += 1
+                if seal_behind:
+                    choke = [(cur.anchor[0], cur.anchor[1] + dy, cur.anchor[2]) for dy in (0, 1, 2)]
+                    sealed += len(self._seal_breach(choke, {}, allow_corridor=True))
+                cur = parent
+        except _MiningMovementInterrupted as exc:
+            scoped = self._budget_session
+            last_status = scoped.last_status if scoped is not None else {}
+            # The position is a movement reply or the last observation. Only
+            # active_node_id records the last fully traversed edge.
+            return {
+                "ok": False,
+                "mode": "retreat_shaft",
+                "structure": "carved_shaft",
+                "reason": exc.stop_reason,
+                "stop_reason": exc.stop_reason,
+                "interrupted_by": exc.stop_reason,
+                "requires_replan": True,
+                "hops": hops,
+                "sealed_first": sealed_first,
+                "sealed": sealed,
+                "pos_before": st.get("raw_pos", st.get("pos")),
+                "pos_after": exc.position or last_status.get("raw_pos", last_status.get("pos")),
+                "active_node_id": self.active_node_id,
+            }
+
+        st_end = self.bot.status()
+        return {
+            "ok": hops > 0,
+            "mode": "retreat_shaft",
+            "structure": "carved_shaft",
+            "hops": hops,
+            "sealed_first": sealed_first,
+            "sealed": sealed,
+            "pos_before": [round(float(v), 1) for v in pos],
+            "pos_after": st_end.get("pos"),
+            "requires_replan": hops > 0,
+            "note": (
+                "沿自建巷道后退并封堵来路：始终留在鱼骨巷道内，不进入未知洞穴。"
+                if hops > 0
+                else "已在井口节点，无需继续后退。"
+            ),
+        }

@@ -111,6 +111,7 @@ from mc_agent.skills.mining.navigation import _NavigationMixin
 from mc_agent.skills.mining.collar_radar import _CollarRadarMixin
 from mc_agent.skills.mining.climb_drops import _ClimbDropsMixin
 from mc_agent.skills.mining.vein_extract import _VeinExtractMixin
+from mc_agent.skills.mining.retreat import _RetreatMixin
 from mc_agent.skills.mining.edges_branches import _EdgesBranchesMixin
 from mc_agent.skills.mining.layer_replan import _LayerReplanMixin
 from mc_agent.skills.mining.runner import _RunnerMixin
@@ -120,6 +121,7 @@ class MiningDFSEngine(
     _CollarRadarMixin,
     _ClimbDropsMixin,
     _VeinExtractMixin,
+    _RetreatMixin,
     _EdgesBranchesMixin,
     _LayerReplanMixin,
     _RunnerMixin,
