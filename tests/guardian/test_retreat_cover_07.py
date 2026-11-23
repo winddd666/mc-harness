@@ -101,12 +101,18 @@ def test_w20_creeper_still_near_after_released_woodcutting_retreat(monkeypatch, 
 
 @pytest.mark.parametrize("scene", [
     "covered", "no_support", "side_gap", "second_creeper", "placement_unconfirmed", "new_life", "target_moved", "target_missing",
+    "paired_creepers", "paired_creeper_moved", "new_creeper_in_status",
 ])
 def test_w21_hy10_creeper_stall_can_place_supported_cover_in_place(scene):
     from mc_agent.skills.combat_env import CombatControllerSlot, CombatEnv
 
     origin = [256017.5, 109, 266793.1]
     target = {"id": 2443833, "name": "creeper", "pos": [256020.1, 109, 266793.65], "dist": 2.66}
+    paired = scene in {"paired_creepers", "paired_creeper_moved", "new_creeper_in_status"}
+    companion = {"id": 2443834, "name": "creeper", "pos": [256022.9, 109, 266793.5], "dist": 5.4}
+    if paired:
+        origin[2] = 266793.5
+        target.update(pos=[256021.6, 109, 266793.5], dist=4.1)
     if scene == "side_gap":
         target["pos"][2] = origin[2]
     status = {
@@ -130,6 +136,8 @@ def test_w21_hy10_creeper_stall_can_place_supported_cover_in_place(scene):
             if name == "get_entities":
                 if len(placements) == 2 and scene == "target_missing":
                     return {"entities": []}
+                if paired:
+                    return {"entities": [target, companion]}
                 if scene == "second_creeper":
                     extra = {"id": 2443834, "name": "creeper", "pos": [256017.5, 109, 266798.5], "dist": 5.4}
                     return {"entities": [target, extra]}
@@ -151,13 +159,17 @@ def test_w21_hy10_creeper_stall_can_place_supported_cover_in_place(scene):
                     status.update(pos=[256016.5, 117.1, 266801.5], last_death={"t": 2})
                 if len(placements) == 2 and scene == "target_moved":
                     target["pos"] = [256017.5, 109, 266795.6]
+                if len(placements) == 2 and scene == "paired_creeper_moved":
+                    companion["pos"] = [256017.5, 109, 266798.5]
+                if len(placements) == 2 and scene == "new_creeper_in_status":
+                    status["nearest_hostile"] = {"id": 2443835, "name": "creeper", "dist": 2.8}
                 return {"ok": True}
             if name in {"move_to", "attack", "dig"} or (name == "control" and body.get("forward")):
                 pytest.fail(f"Unexpected {name} during stationary blast cover")
             return {"ok": True}
 
     outcome = CombatControllerSlot().handle(CombatEnv(SlopeBot()), {
-        "source": "pre_hurt_creeper", "primary_type": "creeper", "primary_entity_id": target["id"], "distance": 2.66,
+        "source": "pre_hurt_creeper", "primary_type": "creeper", "primary_entity_id": target["id"], "distance": target["dist"],
     })
 
     first, *remaining = outcome["actions"]
@@ -166,7 +178,7 @@ def test_w21_hy10_creeper_stall_can_place_supported_cover_in_place(scene):
         assert not placements and all(not step["ok"] for step in remaining)
         return
     cover, = remaining
-    assert cover["action"] == "place_blast_cover" and cover["ok"] is (scene == "covered")
+    assert cover["action"] == "place_blast_cover" and cover["ok"] is (scene in {"covered", "paired_creepers"})
     column = [(256018, 109, 266793), (256018, 110, 266793)]
     partial = scene in {"new_life", "placement_unconfirmed"}
     assert placements == (column[:1] if partial else column)

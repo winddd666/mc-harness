@@ -212,31 +212,53 @@ class SubcorticalInstinctController:
             return {"ok": False, "reason": "creeper_still_close", "creeper_distance": distance}
         return unconfirmed if scan is None else {"ok": True}
 
+    @staticmethod
+    def _creeper_cover_positions(hostiles: Sequence[dict[str, Any]]) -> dict[int, Sequence[float]]:
+        positions = {}
+        for entity in hostiles:
+            if entity.get("alive") is False:
+                continue
+            entity_id, point = entity.get("id"), entity.get("pos")
+            if (
+                _clean_block_name(entity.get("name")) != "creeper" or type(entity_id) is not int
+                or not isinstance(point, (list, tuple)) or len(point) < 3
+                or not all(type(coord) in (int, float) and math.isfinite(coord) for coord in point[:3])
+            ):
+                return {}
+            positions[entity_id] = point
+        return positions
+
     def _place_creeper_cover(
-        self, env: CombatEnv, status: dict[str, Any], creeper_id: int, threat: Sequence[float],
+        self, env: CombatEnv, status: dict[str, Any], creeper_id: int, positions: dict[int, Sequence[float]],
         counts: dict[str, int], *, deadline: float,
     ) -> dict[str, Any]:
         unconfirmed = {"ok": False, "reason": "blast_cover_unconfirmed"}
         try:
-            cover = env._place_stationary_cover(status, threat, counts, creeper_id=creeper_id, deadline=deadline)
+            cover = env._place_stationary_cover(
+                status, positions[creeper_id], counts, creeper_id=creeper_id, deadline=deadline,
+                other_creepers=[point for entity_id, point in positions.items() if entity_id != creeper_id],
+            )
         except _TerrainProbeExpired:
             return unconfirmed
         if not cover.get("ok"):
             return cover
         hostiles = self._scan_live_hostiles(env, radius=8, timeout_s=0.3)
         settled = env._safe_status({"ready": False}, timeout_s=0.25)
-        current = hostiles[0] if hostiles and len(hostiles) == 1 else {}
-        current_pos = current.get("pos")
+        current = self._creeper_cover_positions(hostiles or [])
+        if not env._on_same_footing(status, settled) or not positions.keys() <= current.keys():
+            return {**cover, **unconfirmed}
+        nearest = settled.get("nearest_hostile")
         if (
-            not env._on_same_footing(status, settled) or current.get("id") != creeper_id
-            or _clean_block_name(current.get("name")) != "creeper" or current.get("alive") is False
-            or not isinstance(current_pos, (list, tuple)) or len(current_pos) < 3
-            or not all(isinstance(coord, (int, float)) and math.isfinite(coord) for coord in current_pos[:3])
+            isinstance(nearest, dict) and nearest.get("id") not in current
+            and self._creeper_within_clearance(settled["pos"], nearest, None)
         ):
             return {**cover, **unconfirmed}
         env.invalidate_block_cache()
         try:
-            confirmed = env._creeper_cover_blocks_exposure(settled["pos"], current_pos, cover["cover_cells"], deadline=deadline)
+            confirmed = all(
+                env._creeper_cover_blocks_exposure(settled["pos"], point, cover["cover_cells"], deadline=deadline)
+                for point in current.values()
+            )
         except _TerrainProbeExpired:
             confirmed = False
         return cover if confirmed else {**cover, **unconfirmed}
@@ -953,17 +975,19 @@ class SubcorticalInstinctController:
                     and can_continue and not _combat_status_unavailable(st_chk)
                     and st_chk.get("on_ground") is True and st_chk.get("alive") is True and st_chk.get("ready") is True
                     and not any(st_chk.get(key) for key in ("busy", "in_water", "in_lava", "submerged", "on_fire"))
-                    and len(post_h) == 1 and scanned_creeper is not None and scanned_creeper.get("id") == mob_id == trig_id
+                    and scanned_creeper is not None and scanned_creeper.get("id") == mob_id == trig_id
                     and scanned_creeper.get("alive") is not False and isinstance(mob_id, int)
-                    and close_dist is not None and 1.6 <= close_dist <= 3.5
+                    and close_dist is not None and 1.6 <= close_dist <= 4.5
                     and isinstance(close_pos, (list, tuple)) and len(close_pos) >= 3
                     and all(isinstance(coord, (int, float)) and math.isfinite(coord) for coord in close_pos[:3])
                     and env.arrow_cover_material(counts) is not None and time.monotonic() + 0.9 < deadline
                 ):
-                    cover = self._place_creeper_cover(
-                        env, st_chk, mob_id, close_pos, counts, deadline=min(deadline, time.monotonic() + 1.9),
-                    )
-                    actions.append({"action": "place_blast_cover", **cover})
+                    blast_positions = self._creeper_cover_positions(post_h)
+                    if mob_id in blast_positions:
+                        cover = self._place_creeper_cover(
+                            env, st_chk, mob_id, blast_positions, counts, deadline=min(deadline, time.monotonic() + 1.9),
+                        )
+                        actions.append({"action": "place_blast_cover", **cover})
                 if (
                     (not retreat_ok or not clearance_confirmed)
                     and can_continue
