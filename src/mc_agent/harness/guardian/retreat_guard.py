@@ -890,7 +890,6 @@ class _RetreatGuardMixin:
             }
         return retreat
 
-
     def _cover_and_shooters_after_blocked_flee(
         self, pos: list[float], target_id: int | None, deadline: float, *, allow_stationary: bool,
         require_melee_clearance: bool = False,
@@ -928,29 +927,25 @@ class _RetreatGuardMixin:
             pass
         return None, target, others
 
-
     def _place_arrow_cover(
         self, landing: dict[str, Any], counts: dict[str, int], attacker_id: int | None,
     ) -> dict[str, Any]:
         deadline = time.monotonic() + self.COVER_PLACEMENT_BUDGET_S
         bot = _GuardSession(self.raw_bot, self.bot.checkpoint, deadline=deadline)
+        env = CombatEnv(bot, geofence=self.geofence)
 
-        def live_shooter(pos: Sequence[float], expected_id: int | None) -> tuple[int, Sequence[float]] | None:
+        def live_shooters(pos: Sequence[float]) -> list[tuple[int | None, Sequence[float]]]:
             sighting = bot.call("get_entities", {"radius": 16, "types": ["hostile"]}, timeout_s=0.4)
             entities = sighting.get("entities")
             if not isinstance(entities, list) or not melee_clear_for_projectile_cover(entities):
-                return None
+                return []
             shooters = ranged_retreat_positions(pos, entities, max_distance=16.0)
-            if len(shooters) != 1 or (expected_id is not None and shooters[0][0] != expected_id):
-                return None
-            shooter_id, shooter_pos = shooters[0]
-            if isinstance(shooter_id, int) and any(
-                isinstance(entity, dict) and entity.get("id") == shooter_id
+            archers = {
+                entity["id"] if type(entity.get("id")) is int else None
+                for entity in entities if isinstance(entity, dict)
                 and str(entity.get("name") or "").removeprefix("minecraft:") in {"skeleton", "stray", "bogged", "pillager"}
-                for entity in entities
-            ):
-                return shooter_id, shooter_pos
-            return None
+            }
+            return shooters if archers == {entity_id for entity_id, _ in shooters} and None not in archers else []
 
         try:
             current = bot.call("status", method="GET", timeout_s=0.35)
@@ -962,22 +957,28 @@ class _RetreatGuardMixin:
                 or any(current.get(key) != landing.get(key) for key in ("dimension", "last_death"))
             ):
                 return {"ok": False, "reason": "landing_changed"}
-            shooter = live_shooter(pos, attacker_id)
-            if shooter is None:
+            shooters = live_shooters(pos)
+            exposed = shooters if len(shooters) <= 1 else [
+                (entity_id, point) for entity_id, point in shooters if not env._blocks_shot_across_hitbox(pos, point)
+            ]
+            if len(exposed) != 1 or (attacker_id is not None and all(entity_id != attacker_id for entity_id, _ in shooters)):
                 return {"ok": False, "reason": "projectile_lane_unconfirmed"}
-            env = CombatEnv(bot, geofence=self.geofence)
-            result = env.place_arrow_cover(current, shooter[1], counts)
+            shooter_id, shooter_pos = exposed[0]
+            result = env.place_arrow_cover(current, shooter_pos, counts)
             if result.get("ok"):
                 settled = result["pos_after"]
-                shooter_after = live_shooter(settled, shooter[0])
+                shooters = live_shooters(settled)
                 env.invalidate_block_cache()
-                if shooter_after is None or not env._blocks_shot_across_hitbox(settled, shooter_after[1]):
+                if (
+                    all(entity_id != shooter_id for entity_id, _ in shooters)
+                    or not all(env._blocks_shot_across_hitbox(settled, point) for _, point in shooters)
+                    or not env._on_same_footing({**current, "pos": settled}, env._safe_status(timeout_s=0.2))
+                ):
                     return {**result, "ok": False, "reason": "projectile_lane_unconfirmed"}
             return result
         except _RecoveryBudgetExceeded:
             self._stop_after_recovery_timeout()
             return {"ok": False, "reason": "time_budget"}
-
 
     def _try_stalled_melee_cover(
         self, before: dict[str, Any], pos: Sequence[float] | None, expected_id: int, counts: dict[str, int],

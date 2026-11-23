@@ -60,3 +60,48 @@ def test_arrow_retreat_confirms_shaft_seal_against_live_shooters(monkeypatch, wa
         assert result["reason"] == "no_safe_retreat" and result["seal"]["reason"] == "projectile_seal_unconfirmed"
     if shooting_lane == "drifted":
         assert result["reason"] == "retreat_position_changed"
+
+
+@pytest.mark.parametrize("other_lane", ["covered", "open", "opens_after_placement", "unconfirmed", "unknown_shooter_pos"])
+@pytest.mark.parametrize("attacker", ["exposed", "already_covered"])
+def test_arrow_cover_closes_one_exposed_lane_with_a_second_shooter_nearby(other_lane, attacker):
+    pos = [394023.5, 71, 381000.5]
+    primary = {"id": 3120333, "name": "skeleton", "pos": [pos[0] + 8, 71, pos[2]], "dist": 8}
+    other = {"id": 3120382, "name": "skeleton", "pos": [pos[0], 71, pos[2] - 8], "dist": 8}
+    wall = (394024, 71, 381000)
+    other_wall = {(394023, 71, 380999), (394023, 72, 380999)}
+    blocks = {(wall[0], wall[1] + 1, wall[2]): "stone"}
+    if other_lane != "open":
+        blocks.update(dict.fromkeys(other_wall, "stone"))
+    status = {"pos": pos, "health": 3.33, "dimension": "overworld", "last_death": {"t": 1},
+              "ready": True, "alive": True, "on_ground": True, "in_water": False}
+    writes = []
+
+    class CoverBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "get_entities":
+                return {"entities": [primary, {**other, "pos": None} if other_lane == "unknown_shooter_pos" else other]}
+            if action == "get_block":
+                cell = tuple(body["pos"])
+                if other_lane == "unconfirmed" and cell in other_wall:
+                    return {"name": None}
+                return {"name": blocks.get(cell, "stone" if cell[1] == 70 else "air")}
+            if action == "place":
+                writes.append(tuple(body["pos"]))
+                blocks[writes[-1]] = body["item"]
+                if other_lane == "opens_after_placement":
+                    for cell in other_wall:
+                        del blocks[cell]
+                return {"ok": True}
+            pytest.fail(f"unexpected action {action}")
+
+    guard = GenerationGuard(CoverBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    attacker_id = primary["id"] if attacker == "exposed" else other["id"]
+    result = guard._place_arrow_cover(status.copy(), {"spruce_log": 1}, attacker_id)
+
+    assert result["ok"] is (other_lane == "covered")
+    assert writes == ([wall] if other_lane in {"covered", "opens_after_placement"} else [])
+    if other_lane != "covered":
+        assert result["reason"] == "projectile_lane_unconfirmed"
