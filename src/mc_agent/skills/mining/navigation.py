@@ -17,8 +17,6 @@ from mc_agent.skills.mining._base import (
     _inventory_counts,
     _inventory_snapshot_and_counts,
     DIRECTIONS,
-    OPPOSITE_DIR,
-    LEFT_RIGHT_DIRS,
     AIR_BLOCKS,
     FLUID_BLOCKS,
     LAVA_BLOCKS,
@@ -29,10 +27,7 @@ from mc_agent.skills.mining._base import (
     FLIMSY_FLOOR_SUFFIXES,
     HAZARD_FLOOR_BLOCKS,
     ROCK_BLOCKS,
-    SURFACE_GROUND_BLOCKS,
     TRACKED_ORES,
-    ORE_DFS_PROFILES,
-    DEFAULT_MAX_DURABILITY,
     RADAR_SCAN_RADIUS,
     VEIN_HOOK_RADAR_RADIUS,
     VEIN_HOOK_FISHBONE_RADIUS,
@@ -1412,6 +1407,10 @@ class _NavigationMixin:
                     self._hop_up_to(anchor, repair_support=repair_support)
                     or (best_near_d == 1.0 and self._pillar_to_recorded_step(anchor, deadline=deadline, min_hp=min_hp_ref[0]))
                 )
+                if repair_support and not stepped_up:
+                    stepped_up, rejoin_error = self._rejoin_short_ascent(cur_pos, anchor, deadline=deadline, min_hp=min_hp_ref[0])
+                    if rejoin_error is not None:
+                        return False, rejoin_error
                 if not stepped_up and not self._move_exact(anchor):
                     directly_above = cur_pos == (anchor[0], anchor[1] + 1, anchor[2])
                     if not directly_above or not self._drop_to_recorded_step(anchor, min_hp=min_hp_ref[0]):

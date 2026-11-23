@@ -436,6 +436,95 @@ class MiningDFSEngine(
             return "not_grounded"
         return None
 
+    def _short_walk_stance_error(self, status: dict[str, Any], min_hp: float) -> str | None:
+        error = self._recorded_walk_interruption(status, min_hp)
+        if error is None and (status.get("on_ground") is not True or status.get("submerged")):
+            return "not_grounded"
+        return error
+
+    def _follow_short_walk(
+        self, route: list[tuple[int, int, int]], *, deadline: float, min_hp: float,
+    ) -> tuple[bool, str | None]:
+        for cell in route:
+            try:
+                if not self._move_short_distance(cell, deadline=deadline):
+                    return False, "movement_not_confirmed"
+                stance = self.bot.status()
+            except ApiError as exc:
+                if exc.code in {"hurt", "death", "interrupted"}:
+                    return False, "hurt" if exc.code == "hurt" else "not_ready"
+                return False, "movement_not_confirmed"
+            if (error := self._short_walk_stance_error(stance, min_hp)) is not None:
+                return False, error
+            if _floor_pos(stance["pos"]) != cell:
+                return False, "movement_not_confirmed"
+        return True, None
+
+    def _rejoin_short_ascent(
+        self, start: tuple[int, int, int], goal: tuple[int, int, int], *, deadline: float | None, min_hp: float,
+    ) -> tuple[bool, str | None]:
+        dx, dy, dz = (b - a for a, b in zip(start, goal))
+        if dy != 2 or abs(dx) + abs(dz) != 1:
+            return False, None
+        now = time.monotonic()
+        limit = deadline if deadline is not None else math.inf
+        if limit - now < 3.0:
+            return False, None
+        scoped = self._budget_session
+        if scoped is not None:
+            previous_deadline, previous_timeout = scoped.deadline, scoped.timeout_path
+            scoped.deadline = min(previous_deadline, now + 2.0)
+        try:
+            route = self._plan_short_ascent(start, goal, sideways=(0, 1) if dx else (1, 0))
+            if not route:
+                return False, None
+            stance = self.bot.status()
+            if error := self._short_walk_stance_error(stance, min_hp):
+                return False, error
+            if _floor_pos(stance["pos"]) != start:
+                return False, "movement_not_confirmed"
+        except (ApiError, _MiningDeadline):
+            return False, None
+        finally:
+            if scoped is not None:
+                scoped.deadline, scoped.timeout_path = previous_deadline, previous_timeout
+        return self._follow_short_walk(route, deadline=min(limit, now + 6.0), min_hp=min_hp)
+
+    def _plan_short_ascent(
+        self, start: tuple[int, int, int], goal: tuple[int, int, int], *, sideways: tuple[int, int],
+    ) -> list[tuple[int, int, int]]:
+        """Find a dry side lane with one level step and two supported one-block rises."""
+        cache: dict[tuple[int, int, int], str] = {}
+        step_x, step_z = sideways
+
+        def foothold(point: tuple[int, int, int]) -> bool:
+            x, y, z = point
+            return (
+                self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_rejoin") is None
+                and not self.skills._is_block_avoided(point)
+                and self._is_solid_floor((x, y - 1, z), cache)
+                and all(self._get_block_name((x, y + i, z), cache) in PASSABLE_BLOCKS for i in range(2))
+            )
+
+        if not foothold(start) or not foothold(goal):
+            return []
+        for side in (1, -1):
+            x0, z0 = start[0] + side * step_x, start[2] + side * step_z
+            x1, z1 = goal[0] + side * step_x, goal[2] + side * step_z
+            y = start[1]
+            for level_step in range(3):
+                first = (x0, y + int(level_step != 0), z0)
+                second = (x1, goal[1] - int(level_step != 2), z1)
+                if not foothold(first) or not foothold(second):
+                    continue
+                route = [start, first, second, goal]
+                if all(
+                    self._get_block_name((x, y0 + 2, z), cache) in PASSABLE_BLOCKS
+                    for (x, y0, z), (_, y1, _) in zip(route, route[1:]) if y1 > y0
+                ):
+                    return route[1:]
+        return []
+
     def _pickup_step_is_clear(self, start: tuple[int, int, int], lower: tuple[int, int, int]) -> bool:
         dx, dy, dz = (end - begin for begin, end in zip(start, lower))
         if dy != -1 or dx * dz or not 1 <= abs(dx) + abs(dz) <= 4:
