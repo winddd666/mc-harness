@@ -93,6 +93,7 @@ def combat_drill_ground_cmds(bot_name: str, stage: str, ix: int, iy: int, iz: in
             f"execute positioned {ix} {iy} {iz} run kill @e[type=minecraft:item,distance=..16]",
             f"execute unless entity @e[type=minecraft:zombie,{interior}] run summon minecraft:zombie {ix + 0.5} {iy} {iz + 5.5}",
             f"execute unless entity @e[type=minecraft:skeleton,{interior}] run summon minecraft:skeleton {ix + 0.5} {iy} {iz - 6.5}",
+            f"execute unless entity @e[type=minecraft:creeper,{interior}] run summon minecraft:creeper {ix + 2.5} {iy} {iz + 4.5}",
             f"tp {bot_name} {ix + 0.5} {iy} {iz + 0.5}",
             f"spawnpoint {bot_name} {ix} {iy} {iz}",
         ]
@@ -102,6 +103,8 @@ def combat_drill_ground_cmds(bot_name: str, stage: str, ix: int, iy: int, iz: in
         cmds.extend(
             [
                 f"execute unless entity @e[type=minecraft:zombie,{near}] run summon minecraft:zombie {ix + 6.5} {iy + 1} {iz + 1.5} {_SUN_HELM}",
+                f"execute unless entity @e[type=minecraft:zombie,x={ix - 6},y={iy},z={iz - 4},distance=..10] run summon minecraft:zombie {ix - 6.5} {iy + 1} {iz - 3.5} {_SUN_HELM}",
+                f"execute unless entity @e[type=minecraft:skeleton,{near}] run summon minecraft:skeleton {ix + 1.5} {iy + 1} {iz - 7.5} {_SUN_HELM}",
                 f"execute unless entity @e[type=minecraft:spider,{near}] run summon minecraft:spider {ix - 5.5} {iy + 1} {iz + 4.5}",
             ]
         )
