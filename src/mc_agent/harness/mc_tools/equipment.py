@@ -6,7 +6,7 @@ import httpx
 
 from mc_agent.bot import BotSession
 from mc_agent.errors import ApiError
-from mc_agent.skills.macro._base import _SkillBudgetSession, _SkillDeadline
+from mc_agent.skills.macro._base import STAIR_FILLER_BLOCKS, _SkillBudgetSession, _SkillDeadline
 
 
 def _item_name(row: object) -> str:
@@ -19,18 +19,19 @@ def _main_items(inventory: dict[str, Any]) -> list[dict[str, Any]]:
     return [row for row in inventory.get("items") or [] if isinstance(row, dict) and row.get("slot") != 45]
 
 
-def has_carried_shield(inventory: dict[str, Any]) -> bool:
-    return any(_item_name(row) == "shield" for row in _main_items(inventory))
+def offhand_swap_item(inventory: dict[str, Any]) -> str | None:
+    carried = {_item_name(row) for row in _main_items(inventory)}
+    return next((name for name in ("shield", *STAIR_FILLER_BLOCKS) if name in carried), None)
 
 
-def _same_pickaxe(row: object, original: dict[str, Any], item: str) -> bool:
-    if not isinstance(row, dict) or _item_name(row) != item:
+def _same_item(row: object, original: dict[str, Any]) -> bool:
+    if not isinstance(row, dict) or _item_name(row) != _item_name(original):
         return False
     return all(row.get(key) == original[key] for key in ("count", "durability_used", "durability", "damage") if key in original)
 
 
 def restore_offhand_pickaxe(bot: BotSession, item: str, budget_s: float) -> dict[str, Any] | None:
-    """Put a carried shield back in the offhand, then equip the freed pickaxe."""
+    """Swap a carried shield or block into the offhand, then equip the freed pickaxe."""
     session = _SkillBudgetSession(bot, budget_s, single_attempt=True)
     slot = "off-hand"
 
@@ -54,25 +55,26 @@ def restore_offhand_pickaxe(bot: BotSession, item: str, budget_s: float) -> dict
         origin = session.status()
         inventory = inventory_in_life(origin)
         original = inventory.get("offhand")
-        if (
-            _item_name(original) != item or not has_carried_shield(inventory)
-            or any(_item_name(row) == item for row in _main_items(inventory))
-        ):
+        carried = _main_items(inventory)
+        swap_name = offhand_swap_item(inventory)
+        if _item_name(original) != item or swap_name is None or any(_item_name(row) == item for row in carried):
             return None
+        swap_candidates = [row for row in carried if _item_name(row) == swap_name]
 
-        equip("shield", slot)
+        equip(swap_name, slot)
         inventory = inventory_in_life(origin)
-        if _item_name(inventory.get("offhand")) != "shield" or not any(
-            _same_pickaxe(row, original, item) for row in _main_items(inventory)
+        swapped = inventory.get("offhand")
+        if not any(_same_item(swapped, row) for row in swap_candidates) or not any(
+            _same_item(row, original) for row in _main_items(inventory)
         ):
-            raise ApiError("equip_unconfirmed", "未读回副手盾牌及背包中的原镐。请先盘点背包。")
+            raise ApiError("equip_unconfirmed", "未读回副手换入物品及背包中的原镐。请先盘点背包。")
 
         slot = "hand"
         equipped = equip(item, slot)
         inventory = inventory_in_life(origin)
         held, offhand = inventory.get("held"), inventory.get("offhand")
-        if not _same_pickaxe(held, original, item) or _item_name(offhand) != "shield":
-            raise ApiError("equip_unconfirmed", "未同时读回主手原镐和副手盾牌。请先盘点背包。")
+        if not _same_item(held, original) or not _same_item(offhand, swapped):
+            raise ApiError("equip_unconfirmed", "未同时读回主手原镐和副手换入物品。请先盘点背包。")
         return {"ok": True, "result": {**equipped, "held": held, "offhand": offhand}}
     except ApiError as err:
         code = "life_changed" if err.code in {"dead", "died"} else err.code

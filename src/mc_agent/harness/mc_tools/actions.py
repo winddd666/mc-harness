@@ -76,7 +76,7 @@ from mc_agent.harness.mc_tools._base import (
     _compactify_tool,
     _build_window_target,
 )
-from mc_agent.harness.mc_tools.equipment import has_carried_shield, restore_offhand_pickaxe
+from mc_agent.harness.mc_tools.equipment import offhand_swap_item, restore_offhand_pickaxe
 from mc_agent.skills.macro._base import PICKAXE_TIERS
 
 
@@ -723,7 +723,7 @@ class _ActionsMixin:
                             {"ok": True, "already_equipped": True, "item": norm_item, "slot": "off-hand"},
                             ensure_ascii=False,
                         )
-                    if norm_slot == "hand" and norm_item in PICKAXE_TIERS and has_carried_shield(inv):
+                    if norm_slot == "hand" and norm_item in PICKAXE_TIERS and offhand_swap_item(inv):
                         budget_s, imminent = self._clamp_tool_budget(8.0)
                         if not imminent and (restored := restore_offhand_pickaxe(self.bot, norm_item, budget_s)) is not None:
                             return json.dumps(restored, ensure_ascii=False)
