@@ -6,6 +6,7 @@ from collections import deque
 from collections.abc import Callable
 import copy
 import dataclasses
+import hashlib
 import inspect
 import json
 import math
@@ -624,9 +625,24 @@ def _default_ledger_path_for_bot(bot: Any) -> pathlib.Path | None:
     transport = getattr(client, "_transport", None)
     if transport is not None and type(transport).__name__ == "MockTransport":
         return None
-    raw_user = str(getattr(bot, "bot_username", None) or "default")
-    safe_user = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_user).strip("_") or "default"
-    return pathlib.Path(".state") / f"world_ledger_{safe_user}.json"
+    username = getattr(bot, "bot_username", None)
+    base_url = getattr(bot, "base_url", None)
+    if not username or not base_url:
+        return None
+    try:
+        endpoint = httpx.URL(base_url).copy_with(username=None, password=None, query=None, fragment=None)
+    except httpx.InvalidURL:
+        return None
+    if not endpoint.is_absolute_url or endpoint.scheme not in {"http", "https"}:
+        return None
+
+    # A stable map ID distinguishes replacements behind the same endpoint. Legacy
+    # files lack world provenance and stay outside the scoped directory.
+    world_id = os.environ.get("MC_WORLD_ID", "").strip()
+    identity = (str(endpoint).rstrip("/"), world_id, username)
+    digest = hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()[:24]
+    safe_user = re.sub(r"[^A-Za-z0-9_.-]+", "_", username).strip("_")[:40] or "bot"
+    return pathlib.Path(".state") / "world_ledgers" / f"{safe_user}_{digest}.json"
 
 
 def _should_focus_target_only(
