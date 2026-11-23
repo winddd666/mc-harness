@@ -2,6 +2,66 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("route", ["dry", "water", "gap", "low_ceiling", "wrong_landing", "wrong_landing_error"])
+def test_dfs_pickup_resumes_from_a_verified_one_block_lower_ledge(monkeypatch, route) -> None:
+    origin, ore, landing = (0, -35, 0), (1, -35, 0), (0, -36, 3)
+    world = _MockMineWorld(
+        start_pos=(0.5, -35.0, 0.5), surface_y=64, simulate_realistic_reach_and_pockets=True,
+        inventory_items=[{"name": "iron_pickaxe", "count": 1, "slot": 9, "durability": [190, 250]}],
+    )
+    for z in range(4):
+        for y in range(-36 if z >= 2 else -35, -33):
+            world.blocks[(0, y, z)] = "air"
+    world.blocks[ore] = "deepslate_diamond_ore"
+    world.stuck_pocket_ores.add(ore)
+    if route == "water":
+        world.blocks[(0, -36, 2)] = "water"
+    elif route == "gap":
+        world.blocks[(0, -37, 2)] = "air"
+    elif route == "low_ceiling":
+        world.blocks[(0, -34, 2)] = "deepslate"
+    moves = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "move_to":
+            target = json.loads(request.content)
+            moves.append(tuple(math.floor(target[axis]) for axis in "xyz"))
+            if route.startswith("wrong_landing"):
+                world.pos[:] = [1.5, -37.0, 0.5]
+                if route.endswith("_error"):
+                    return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+                return httpx.Response(200, json={"ok": True, "result": {"pos": list(world.pos)}})
+        response = world.handler(request)
+        if endpoint == "dig" and json.loads(request.content)["pos"] == list(ore):
+            entity, = world.entities
+            entity["pos"] = [0.5, -36.0, 3.5]
+        return response
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="PickUpFromLedge", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine.target_y = origin[1]
+        result = engine._run_vein_hook(
+            origin, target_blocks=("deepslate_diamond_ore",), current_node_id=0, geofence=None, cache={},
+        )
+        receipt, = engine.drop_receipts.values()
+        inventory = bot.inventory()
+
+    assert [pt for pt, _, _ in world.dig_log] == [ore]
+    assert not world.place_log
+    assert receipt["trigger_ore_pos"] == list(ore)
+    if route == "dry":
+        assert moves[0] == landing and set(moves[1:]) == {origin}
+        assert world.pos == [0.5, -35.0, 0.5]
+        assert result["mined_coords"] == [list(ore)] and receipt["reason"] == "picked_up"
+        assert sum(item["count"] for item in inventory["items"] if item["name"] == "diamond") == 1
+    else:
+        assert result["mined_coords"] == [] and world._count("diamond") == 0
+        assert moves == ([landing] if route.startswith("wrong_landing") else [])
+        assert receipt["reason"] == ("move_failed" if route.startswith("wrong_landing") else "unsafe_route")
+
+
 @pytest.mark.parametrize("layout", ["dry", "compressed", "wet", "gap", "blocked_exit"])
 def test_return_collar_rejoins_just_past_a_furnace_without_dismantling_it(monkeypatch, layout) -> None:
     x, y, z = 354885, 16, 367998

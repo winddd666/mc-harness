@@ -119,18 +119,8 @@ class _ClimbDropsMixin:
         collect_until: float,
         allow_ore_step: bool,
     ) -> dict[str, int]:
-        def verified_ore_step(upper: tuple[int, int, int]) -> bool:
-            x, y, z = ore_pt
-            return (
-                allow_ore_step and upper[1] == y + 1
-                and abs(upper[0] - x) + abs(upper[2] - z) == 1
-                and self._level_walk_is_clear(upper, upper)
-                and self._level_walk_is_clear(ore_pt, ore_pt)
-                and self._get_block_name((x, y + 2, z)) in PASSABLE_BLOCKS
-            )
-
         inv, counts = _inventory_snapshot_and_counts(self.bot)
-        origin = None
+        origin = lower_approach = None
         moved = False
         interrupted = False
         attempted = {
@@ -168,17 +158,14 @@ class _ClimbDropsMixin:
                     if abs(drop_pos[1] - current[1]) > 1.3:
                         continue
                     drop_cell = _floor_pos(drop_pos)
-                    x, _, z = drop_cell
-                    goal = (x, current[1], z)
-                    if drop_cell == ore_pt and current == origin and verified_ore_step(current):
-                        goal = ore_pt
-                    elif not self._level_walk_is_clear(current, goal):
+                    goal = self._target_drop_approach(current, origin, drop_cell, ore_pt, allow_ore_step=allow_ore_step)
+                    if goal is None:
                         self.drop_receipts[entity_id]["reason"] = "unsafe_route"
                         if (
                             attempt == 1 and can_open_lower and ore_pt[1] >= stand_y + 1
-                            and goal == (ore_pt[0], stand_y, ore_pt[2])
+                            and current[1] == stand_y and (drop_cell[0], drop_cell[2]) == (ore_pt[0], ore_pt[2])
                         ):
-                            self._open_drop_pocket_base(goal, cache)
+                            self._open_drop_pocket_base((ore_pt[0], stand_y, ore_pt[2]), cache)
                         continue
                     previous = attempted.get(entity_id)
                     if previous is not None and previous[0] == drop_pos:
@@ -195,6 +182,16 @@ class _ClimbDropsMixin:
                         reason = "move_failed"
                         interrupted = err.code in {"hurt", "death", "interrupted", "dead", "disconnected"}
                     moved = True
+                    if goal[1] < current[1] and not interrupted:
+                        try:
+                            confirmed = self._confirmed_pickup_landing(goal, stance)
+                        except ApiError:
+                            confirmed = False
+                        if not confirmed:
+                            interrupted = True
+                            self.drop_receipts[entity_id]["reason"] = "move_failed"
+                            break
+                        lower_approach = goal
                     self.drop_receipts[entity_id]["reason"] = reason
                     attempted[entity_id] = (drop_pos, reason)
                     if interrupted:
@@ -219,7 +216,8 @@ class _ClimbDropsMixin:
                 stance = self.bot.status()
                 current = _floor_pos(stance["pos"])
                 if current != origin and stance.get("on_ground", True) and (
-                    (current == ore_pt and verified_ore_step(origin)) or self._level_walk_is_clear(current, origin)
+                    (current == lower_approach and self._pickup_step_is_clear(origin, current))
+                    or self._level_walk_is_clear(current, origin)
                 ):
                     self._move_short_distance(origin, deadline=collect_until)
             except ApiError:

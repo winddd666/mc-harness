@@ -991,11 +991,15 @@ class _CollarRadarMixin:
                 self.drop_receipts[drop["id"]].update(reason="picked_up", picked_count=drop["stack_count"])
 
 
-    def _level_walk_is_clear(self, start: tuple[int, int, int], end: tuple[int, int, int]) -> bool:
+    def _level_walk_is_clear(
+        self, start: tuple[int, int, int], end: tuple[int, int, int],
+        *, cache: dict[tuple[int, int, int], str] | None = None,
+    ) -> bool:
         if start[1] != end[1] or math.dist(start, end) > 4.0:
             return False
         route = _interpolate_cells(start, end)
-        cache: dict[tuple[int, int, int], str] = {}
+        if cache is None:
+            cache = {}
 
         def standable(cell: tuple[int, int, int]) -> bool:
             x, y, z = cell

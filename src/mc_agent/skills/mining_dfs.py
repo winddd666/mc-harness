@@ -326,6 +326,51 @@ class MiningDFSEngine(
             return route
         return [*connection[:-1], *route]
 
+    def _pickup_step_is_clear(self, start: tuple[int, int, int], lower: tuple[int, int, int]) -> bool:
+        dx, dy, dz = (end - begin for begin, end in zip(start, lower))
+        if dy != -1 or dx * dz or not 1 <= abs(dx) + abs(dz) <= 4:
+            return False
+        cells = _interpolate_cells(start, (lower[0], start[1], lower[2]))
+        cache: dict[tuple[int, int, int], str] = {}
+        for upper_end, (x, y, z) in reversed(list(zip(cells, cells[1:]))):
+            # Check both legs and the clearance needed to climb back up.
+            if (
+                self._level_walk_is_clear(start, upper_end, cache=cache)
+                and self._level_walk_is_clear((x, y - 1, z), lower, cache=cache)
+                and self._get_block_name((x, y + 1, z), cache) in PASSABLE_BLOCKS
+            ):
+                return True
+        return False
+
+    def _target_drop_approach(
+        self, current: tuple[int, int, int], origin: tuple[int, int, int],
+        drop: tuple[int, int, int], ore: tuple[int, int, int], *, allow_ore_step: bool,
+    ) -> tuple[int, int, int] | None:
+        # Floor ore is already safe to approach from the confirmed side. For
+        # other drops, use a verified lower ledge only when a level approach fails.
+        if (
+            allow_ore_step and current == origin and drop == ore
+            and abs(current[0] - drop[0]) + abs(current[2] - drop[2]) == 1
+            and self._pickup_step_is_clear(current, drop)
+        ):
+            return drop
+        level = (drop[0], current[1], drop[2])
+        if self._level_walk_is_clear(current, level):
+            return level
+        if current == origin and self._pickup_step_is_clear(current, drop):
+            return drop
+        return None
+
+    def _confirmed_pickup_landing(self, goal: tuple[int, int, int], before: dict[str, Any]) -> bool:
+        status = self.bot.status()
+        old_health, health = before.get("health"), status.get("health")
+        return (
+            status.get("on_ground") is True and self._climb_target_reached(status, goal[1])
+            and _floor_pos(status["pos"]) == goal
+            and (status.get("dimension"), status.get("last_death")) == (before.get("dimension"), before.get("last_death"))
+            and not (isinstance(old_health, (int, float)) and isinstance(health, (int, float)) and health < old_health)
+        )
+
     def _utility_on_level_route(
         self, cells: list[tuple[int, int, int]],
     ) -> tuple[int, int, int] | None:
