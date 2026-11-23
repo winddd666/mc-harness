@@ -2335,9 +2335,10 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
                 )
             wait_for_ground = False
             if bare_start:
-                near_anchor = math.hypot(dx, dz) <= radius and abs(dy) <= 1.0
+                near_xz = math.hypot(dx, dz) <= radius
+                near_anchor = near_xz and abs(dy) <= 1.0
                 inside = near_anchor and st.get("ready") is True and st.get("alive") is not False and _dry_overworld_position(st) is not None
-                wait_for_ground = near_anchor and not (st.get("in_water") or st.get("in_lava"))
+                wait_for_ground = near_xz and -1.0 <= dy <= 2.0 and not (st.get("in_water") or st.get("in_lava"))
             if inside and stronghold_start:
                 near_anchor = math.hypot(dx, dz) <= 6.0 and abs(dy) <= 2.0
                 inside = near_anchor and _dry_overworld_position(st) is not None
