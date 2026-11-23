@@ -121,6 +121,9 @@ def test_low_wood_pickup_requires_a_locally_supported_approach(monkeypatch, dept
         assert upper_result["pos_after"] == upper
         assert upper_result["skipped"][0]["reason"] == "height_difference"
         assert upper_result["skipped"][0]["height_difference"] == -depth
+        assert upper_result["nearest_unreachable_drop"]["pos"] == drop
+        assert "已确认" in upper_result["approach_hint"]
+        assert "mc_skill_staircase" not in upper_result["approach_hint"]
 
         actual_pos = landing  # A separate, already confirmed dry stair approach.
         lower_result = json.loads(tools.mc_skill_collect_drops(radius=6, item_types=["dark_oak_log", "oak_log"]))
