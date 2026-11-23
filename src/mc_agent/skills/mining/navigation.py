@@ -984,7 +984,9 @@ class _NavigationMixin:
             names = [self._get_block_name(pt) for pt in cells]
         except ApiError:
             return -1
-        if any(name in FLUID_BLOCKS | UTILITY_BLOCKS | {"bedrock"} for name in names):
+        if any(name in FLUID_BLOCKS | UTILITY_BLOCKS | {"bedrock"} or self.skills._is_block_avoided(pt)
+               for pt, name in zip(cells, names)
+               if name not in PASSABLE_BLOCKS):
             return -1
         dug = 0
         for pt, name in zip(cells, names):
@@ -1007,7 +1009,7 @@ class _NavigationMixin:
             | {tuple(p) for p in self.bridge_blocks_placed}
         )
         for pt in (target_wp, (target_wp[0], target_wp[1] + 1, target_wp[2])):
-            if pt not in self_placed:
+            if pt not in self_placed or self.skills._is_block_avoided(pt):
                 continue
             try:
                 if self._get_block_name(pt) in UTILITY_BLOCKS:
@@ -1023,7 +1025,7 @@ class _NavigationMixin:
                 b = self._get_block_name(pt)
             except ApiError:
                 continue
-            if b in FALLING_BLOCKS:
+            if b in FALLING_BLOCKS and not self.skills._is_block_avoided(pt):
                 try:
                     self.bot.call("dig", {"pos": [pt[0], pt[1], pt[2]], "collect": False, "stop_on": ["hurt", "death"]})
                     dug += 1

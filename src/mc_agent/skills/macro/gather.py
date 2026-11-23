@@ -318,6 +318,7 @@ class _GatherMixin:
                 item = _normalize_drop_name(ent.get("item"))
                 row = {"id": entity_id, "item": ent.get("item"), "item_pos": pos}
                 dy = pos[1] - origin[1]
+                step_down = dig_pickup and dy < -0.65
                 key = (
                     normalize_dimension(status.get("dimension")), entity_id,
                     tuple(math.floor(v) for v in origin[:3]),
@@ -333,7 +334,9 @@ class _GatherMixin:
                     reason = "outside_short_pickup_range"
                 else:
                     yaw = _yaw_toward(origin[0], origin[2], pos[0], pos[2])
-                    route = terrain.probe_retreat(origin, yaw, math.hypot(pos[0] - origin[0], pos[2] - origin[2]))
+                    route = terrain.probe_retreat(
+                        origin, yaw, math.hypot(pos[0] - origin[0], pos[2] - origin[2]), allow_step_down=step_down,
+                    )
                     if route is None or abs(route[0] - pos[1]) > 0.95:
                         reason = "unsafe_route"
                 if reason:
@@ -351,7 +354,7 @@ class _GatherMixin:
                 moved: dict[str, Any] = {}
                 try:
                     moved = session.call("move_to", {
-                        "x": pos[0], "y": route[0], "z": pos[2], "range": 0.8 if dig_pickup else 0.25,
+                        "x": pos[0], "y": route[0], "z": pos[2], "range": 0.8 if dig_pickup and not step_down else 0.25,
                         "timeout": int(move_s * 1000), "stop_on": ["hurt", "death"],
                     }, timeout_s=move_s + 0.2)
                     if dig_pickup and moved.get("interrupted_by"):
@@ -701,6 +704,7 @@ class _GatherMixin:
         unreachable_targets = False
         log_approach: dict[str, Any] | None = None
         trunk_queue: list[dict[str, Any]] = []
+        unreachable_columns: set[tuple[int, int]] = set()
         try:
             dig_call_params = inspect.signature(self.bot.call).parameters
             dig_supports_timeout = "timeout_s" in dig_call_params or any(
@@ -729,6 +733,7 @@ class _GatherMixin:
                     b
                     for b in (found.get("blocks") or [])
                     if not self._is_block_avoided(tuple(b.get("pos") or ()))
+                    and tuple(b["pos"][::2]) not in unreachable_columns
                 ]
                 if not candidates:
                     break
@@ -749,13 +754,14 @@ class _GatherMixin:
                     break
                 candidates.sort(
                     key=lambda b: (
+                        harvesting_logs and not feet_y <= float(b["pos"][1]) <= feet_y + 1,
                         (
                             max(0.0, (bot_y - below_tol) - float(b["pos"][1]))
                             + max(0.0, float(b["pos"][1]) - (bot_y + above_tol))
                         )
                         * 4.5
                         + float(b.get("dist", 99))
-                        + (4.5 * abs(float(b["pos"][1]) - feet_y) if harvesting_logs else 0.0)
+                        + (4.5 * abs(float(b["pos"][1]) - feet_y) if harvesting_logs else 0.0),
                     )
                 )
                 target = None
@@ -881,6 +887,12 @@ class _GatherMixin:
                     )
                     if harvesting_logs and err.code in {"path_not_found", "no_path", "out_of_reach"}:
                         avoid_secs = 60.0
+                        column = (pos[0], pos[2])
+                        unreachable_columns.add(column)
+                        for log in candidates:
+                            log_pos = tuple(log["pos"])
+                            if log_pos != pos and log_pos[::2] == column:
+                                self._avoid_temporarily(log_pos, err.code, seconds=avoid_secs)
                     self._avoid_temporarily(pos, err.code, seconds=avoid_secs)
                     consecutive_failures += 1
                     if harvesting_logs and consecutive_failures >= 4:
