@@ -1028,19 +1028,9 @@ class _CollarRadarMixin:
         if deadline - time.monotonic() < 3.0:
             return False, None
 
-        def stance_error(status: dict[str, Any]) -> str | None:
-            if not status.get("pos") or status.get("alive") is False or status.get("ready") is False:
-                return "not_ready"
-            hp = status.get("health")
-            if isinstance(hp, (int, float)) and hp < min_hp:
-                return "hurt"
-            if status.get("on_ground") is not True or status.get("in_water") or status.get("in_lava"):
-                return "not_grounded"
-            return None
-
         try:
             stance = self.bot.status()
-            if (error := stance_error(stance)) is not None:
+            if (error := self._short_walk_stance_error(stance, min_hp)) is not None:
                 return False, error
             start = _floor_pos(stance["pos"])
             route = self._plan_level_detour(start, destination, bypass=bypass, deadline=deadline)
@@ -1048,21 +1038,7 @@ class _CollarRadarMixin:
             return False, None
         if not route:
             return False, None
-
-        for cell in route:
-            try:
-                if not self._move_short_distance(cell, deadline=deadline):
-                    return False, "movement_not_confirmed"
-                stance = self.bot.status()
-            except ApiError as exc:
-                if exc.code in {"hurt", "death", "interrupted"}:
-                    return False, "hurt" if exc.code == "hurt" else "not_ready"
-                return False, "movement_not_confirmed"
-            if (error := stance_error(stance)) is not None:
-                return False, error
-            if _floor_pos(stance["pos"]) != cell:
-                return False, "movement_not_confirmed"
-        return True, None
+        return self._follow_short_walk(route, deadline=deadline, min_hp=min_hp)
 
 
     def _move_short_distance(self, cell: tuple[int, int, int], *, deadline: float) -> bool:

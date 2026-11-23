@@ -1,6 +1,75 @@
 from tests.skills._common import *  # noqa: F401,F403
 from tests.skills._common import _SurfaceScoutBackend
 
+
+def test_same_life_preempted_furnace_writes_resume_only_confirmed_material() -> None:
+    from mc_agent.harness.mc_tools import McToolset
+    from mc_agent.harness.world_memory import WorldMemory
+
+    furnace = [424999, 58, 343010]
+    bag = {"raw_iron": 1, "coal": 1, "stick": 2, "spruce_planks": 4}
+    output = 2
+    writes = []
+    take_done = [{"op": "take", "from": "output", "took": {"iron_ingot": 1}}]
+
+    def handler(request):
+        nonlocal output
+        route = request.url.path.rsplit("/", 1)[-1]
+        if route == "inventory":
+            result = {"items": [{"name": item, "count": n} for item, n in bag.items() if n], "empty_slots": 30}
+        elif route == "status":
+            result = {"pos": [424999.6, 57, 343009.5], "dimension": "overworld", "health": 20, "food": 20}
+        elif route == "find_blocks":
+            result = {"blocks": [{"name": "furnace", "pos": furnace, "dist": 1.3}]}
+        else:
+            body = json.loads(request.content)
+            assert body["target"] == {"pos": furnace}
+            if route == "view":
+                result = {"sections": {"input": [], "output": [{"name": "iron_ingot", "count": output}]},
+                          "info": {"burning": False}}
+            else:
+                assert route == "act"
+                ops = body["ops"]
+                assert ops == [{"op": "take", "from": "output", "count": output}]
+                writes.append(ops)
+                output -= 1
+                bag["iron_ingot"] = bag.get("iron_ingot", 0) + 1
+                if len(writes) == 1:
+                    return httpx.Response(200, json={"ok": False, "error": {"code": "interrupted", "done": take_done}})
+                result = {"done": take_done}
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        memory = WorldMemory()
+        tools = McToolset(bot, world_memory=memory)
+        transfer = tools.skills.record_preempted_smelt_transfer
+        transfer(furnace, "overworld", [])
+        assert memory.get_in_conversion_counts() == {}
+        transfer(furnace, "overworld", [
+            {"op": "put", "put": "raw_iron", "count": 2, "to": "input"},
+            {"op": "put", "put": "coal", "count": 1, "to": "fuel"},
+        ])
+        assert memory.get_in_conversion_counts() == {"iron_ingot": 2}
+        pending = json.loads(tools.mc_skill_smelt("raw_iron", count=3, fuel_item="coal"))
+        assert pending["error"] == "pending_smelt_batch" and pending["pending_count"] == 2 and not writes
+
+        bag.pop("raw_iron")
+        interrupted = json.loads(tools.mc_skill_smelt("raw_iron", count=3, fuel_item="coal"))
+        assert interrupted["error"]["code"] == "interrupted" and len(writes) == 1
+        transfer(furnace, "the_nether", take_done)
+        transfer(furnace, "overworld", [{"op": "take", "from": "input", "took": {"iron_ingot": 1}}])
+        assert memory.get_in_conversion_counts() == {"iron_ingot": 2}
+        transfer(furnace, "overworld", take_done)
+        transfer(furnace, "overworld", take_done)
+        assert memory.get_in_conversion_counts() == {"iron_ingot": 1}
+
+        resumed = json.loads(tools.mc_skill_smelt("raw_iron", count=3, fuel_item="coal"))
+        assert resumed["ok"] and resumed["resumed_pending_batch"]
+        assert resumed["collected"] == [{"name": "iron_ingot", "count": 1}]
+        assert bag["iron_ingot"] == len(writes) == 2 and output == 0
+        assert memory.get_in_conversion_counts() == {}
+
+
 @pytest.mark.parametrize("receipt", ["confirmed", "unconfirmed", "partial_error"])
 def test_partial_smelt_hands_off_same_furnace_output_to_window_tools(monkeypatch, receipt) -> None:
     from mc_agent.harness.mc_tools import McToolset

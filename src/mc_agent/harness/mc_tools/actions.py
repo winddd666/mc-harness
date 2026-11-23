@@ -76,7 +76,7 @@ from mc_agent.harness.mc_tools._base import (
     _compactify_tool,
     _build_window_target,
 )
-from mc_agent.harness.mc_tools.equipment import has_carried_shield, restore_offhand_pickaxe
+from mc_agent.harness.mc_tools.equipment import offhand_swap_item, restore_offhand_pickaxe
 from mc_agent.skills.macro._base import PICKAXE_TIERS
 
 
@@ -585,7 +585,10 @@ class _ActionsMixin:
         if pickup["gained"]:
             result["gained"] = _merge_counts(dict(gained), pickup["gained"])
         self.update_block_pos(pickup.get("pos_after"))
-        return pickup if pickup["attempts"] or pickup.get("error") else None
+        pickup["skipped"] = [row for row in pickup["skipped"] if row["reason"] != "non_target_item"]
+        if pickup["skipped"] and not pickup["gained"] and not pickup.get("error"):
+            pickup["hint"] = "如果有安全路线，先移到靠近掉落物且有支撑的干燥同层落脚点，再用 mc_skill_collect_drops 按物品类型复查。"
+        return pickup if pickup["attempts"] or pickup["skipped"] or pickup.get("error") else None
 
 
     def _check_dimension_physics(self, item: str | None) -> str | None:
@@ -723,7 +726,7 @@ class _ActionsMixin:
                             {"ok": True, "already_equipped": True, "item": norm_item, "slot": "off-hand"},
                             ensure_ascii=False,
                         )
-                    if norm_slot == "hand" and norm_item in PICKAXE_TIERS and has_carried_shield(inv):
+                    if norm_slot == "hand" and norm_item in PICKAXE_TIERS and offhand_swap_item(inv):
                         budget_s, imminent = self._clamp_tool_budget(8.0)
                         if not imminent and (restored := restore_offhand_pickaxe(self.bot, norm_item, budget_s)) is not None:
                             return json.dumps(restored, ensure_ascii=False)

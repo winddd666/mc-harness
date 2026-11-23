@@ -85,6 +85,24 @@ from mc_agent.harness.guardian._base import (
 
 
 class _InterceptMixin:
+    @staticmethod
+    def _confirm_furnace_transfers(reply: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = reply.get("done")
+        confirmed = []
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            item, count, slot = row.get("put"), row.get("count"), row.get("to")
+            if (row.get("op", "put") == "put" and isinstance(item, str) and item
+                and type(count) is int and count > 0 and slot in ("input", "fuel")):
+                confirmed.append({"op": "put", "put": item, "count": count, "to": slot})
+            taken = row.get("took")
+            if row.get("op", "take") == "take" and row.get("from") == "output" and isinstance(taken, dict):
+                amounts = {item: n for item, n in taken.items() if isinstance(item, str) and item and type(n) is int and n > 0}
+                if amounts:
+                    confirmed.append({"op": "take", "from": "output", "took": amounts})
+        return confirmed
+
     @contextmanager
     def _intercept_bot_calls(
         self,
@@ -106,6 +124,7 @@ class _InterceptMixin:
         check_mining_landing: bool = False,
         check_gathering_reentry: bool = False,
         check_food_use: bool = False,
+        trace_furnace_transfer: bool = False,
     ):
         """Watch threats during tools and prerequisite gathering, including water travel by default."""
         orig_call = getattr(self.raw_bot, "call", None)
@@ -759,6 +778,12 @@ class _InterceptMixin:
                     raise ReflexPreempted(pending_trigger[0])
             # Do not preempt explicit stop_on=['death'] emergency swim/trap digs
             caller_ignores_hurt = isinstance(body, dict) and body.get("stop_on") == ["death"]
+            furnace_transfer, furnace_life = None, None
+
+            def raise_preempted(trigger: ThreatTrigger) -> None:
+                if furnace_transfer is not None:
+                    trigger = {**trigger, "furnace_transfer": furnace_transfer, "furnace_life": furnace_life}
+                raise ReflexPreempted(trigger) from None
 
             def apply_pending_preemption() -> None:
                 if self._in_reflex or not pending_trigger:
@@ -777,7 +802,7 @@ class _InterceptMixin:
                     not caller_ignores_hurt or movement_emergency or water_emergency
                     or trigger.get("primary_type") in {"in_wall", "lava"}
                 ):
-                    raise ReflexPreempted(trigger) from None
+                    raise_preempted(trigger)
 
             if last_work_action is not None and clean_path in {"dig", "move_to"} and isinstance(body, dict):
                 target = body.get("pos") if clean_path == "dig" else [body.get(axis) for axis in ("x", "y", "z")]
@@ -800,6 +825,23 @@ class _InterceptMixin:
                             )
                     last_work_action.update(endpoint=clean_path, target=list(target))
 
+            if trace_furnace_transfer and clean_path == "window/act" and isinstance(body, dict):
+                target = body.get("target")
+                pos = target.get("pos") if isinstance(target, dict) else None
+                if isinstance(pos, (tuple, list)) and len(pos) == 3 and all(type(v) is int for v in pos):
+                    before = self.combat_env._safe_status(timeout_s=0.3)
+                    apply_pending_preemption()
+                    if before.get("ready") is True and before.get("alive") is True and before.get("dimension"):
+                        furnace_life = (before["dimension"], before.get("last_death"))
+                    furnace_transfer = {"furnace_pos": list(pos), "confirmation": "unconfirmed", "done": [],
+                                        "response_received": False, "requires_window_read": True}
+
+            def record_furnace_reply(reply: dict[str, Any]) -> None:
+                if furnace_transfer is not None:
+                    confirmed = self._confirm_furnace_transfers(reply)
+                    furnace_transfer.update(response_received=True, done=confirmed,
+                                            confirmation="confirmed" if confirmed else "unconfirmed")
+
             try:
                 if track_move:
                     move_in_progress.set()
@@ -812,8 +854,10 @@ class _InterceptMixin:
                 if pending_trigger and not self._in_reflex:
                     raise ReflexPreempted(pending_trigger[0]) from None
                 raise
-            except httpx.ReadTimeout:
-                if track_move:
+            except httpx.TransportError as error:
+                if furnace_transfer is not None:
+                    apply_pending_preemption()
+                if track_move and isinstance(error, httpx.ReadTimeout):
                     apply_pending_preemption()
                     if move_start is not None:
                         try:
@@ -829,14 +873,18 @@ class _InterceptMixin:
                                 raise ReflexPreempted(trigger) from None
                 raise
             except ApiError as err:
+                if err.code == "interrupted" or "done" in err.context:
+                    record_furnace_reply(err.context)
                 apply_pending_preemption()
                 if not self._in_reflex and (not caller_ignores_hurt or watch_terrain_damage):
                     if err.code == "interrupted" and clean_path in ACTION_LOCK_ENDPOINTS:
                         trigger = interrupted_action_trigger(14.0, terrain_only=caller_ignores_hurt)
                         if trigger is not None:
-                            raise ReflexPreempted(trigger) from None
+                            raise_preempted(trigger)
                 raise
 
+            if isinstance(res, dict):
+                record_furnace_reply(res)
             if dig_progress is not None and clean_path == "dig" and isinstance(res, dict) and res.get("ok") is not False:
                 # Record acknowledged effects before a pending stop can unwind the actor tool.
                 dug = res.get("dug")
@@ -875,7 +923,7 @@ class _InterceptMixin:
                 if isinstance(res, dict) and res.get("interrupted_by") == "hurt" and clean_path in ACTION_LOCK_ENDPOINTS:
                     trigger = interrupted_action_trigger(15.0, terrain_only=caller_ignores_hurt)
                     if trigger is not None:
-                        raise ReflexPreempted(trigger)
+                        raise_preempted(trigger)
             if unstick_before is not None:
                 self._restore_unstick_shield_facing(unstick_before, actor_call)
             return res

@@ -11,25 +11,14 @@ from mc_agent.harness.guardian._base import (
     Callable,
     Sequence,
     httpx,
-    BotSession,
     ApiError,
     RequestCancelled,
     RunTimedOut,
     CARDINAL_VECTORS,
-    CORNERED_PIGLIN_MAX_HEALTH,
-    CORNERED_PIGLIN_REACH,
-    LONE_COUNTERKILL_MOBS,
-    MELEE_WEAPON_ORDER,
     PRE_HURT_MELEE_MOBS,
     RANGED_MOBS,
-    SUBCORTICAL_COMBAT_BUDGET_S,
-    WARDEN_EVADE_DISTANCE,
-    CombatController,
-    CombatControllerSlot,
     CombatEnv,
-    SubcorticalInstinctController,
     ThreatTrigger,
-    _CombatFortificationInterrupted,
     _TerrainProbeExpired,
     aim_yaw_pitch,
     footing_blocks,
@@ -102,6 +91,14 @@ class _PreemptionMixin:
             life_unavailable = st_pre.get("ready") is False or st_pre.get("alive") is False or (
                 observed_life is not None and observed_life != (st_pre.get("dimension"), st_pre.get("last_death"))
             )
+            furnace_transfer = trigger.get("furnace_transfer")
+            recorder = getattr(self.skills, "record_preempted_smelt_transfer", None) if furnace_transfer else None
+            if (
+                furnace_transfer and furnace_transfer["done"] and callable(recorder) and not life_unavailable
+                and st_pre.get("ready") is True and st_pre.get("alive") is True and st_pre.get("dimension")
+                and (st_pre["dimension"], st_pre.get("last_death")) == trigger.get("furnace_life")
+            ):
+                recorder(furnace_transfer["furnace_pos"], st_pre["dimension"], furnace_transfer["done"])
             tool_water_threat = trigger.get("source") == "tool_water_threat"
             shore_jump_settled = False
             fall_start_pos = None
@@ -1096,6 +1093,7 @@ class _PreemptionMixin:
                 check_mining_landing=tool_name == "mc_skill_mine_dfs",
                 check_gathering_reentry=tool_name in GATHERING_TOOLS,
                 check_food_use=tool_name == "mc_use_item",
+                trace_furnace_transfer=tool_name == "mc_skill_smelt",
             ) as unstick_start:
                 result = invoke_fn()
                 if deadline is not None and time.monotonic() >= deadline:
@@ -1211,6 +1209,8 @@ class _PreemptionMixin:
             receipt = self.handle_preemption(preempt.trigger, interrupted_name=tool_name, last_work_action=last_work_action)
             if dig_progress:
                 receipt.update(partial_progress=True, **dig_progress)
+            if furnace_transfer := preempt.trigger.get("furnace_transfer"):
+                receipt["furnace_transfer"] = furnace_transfer
             return json.dumps(receipt, ensure_ascii=False)
 
 

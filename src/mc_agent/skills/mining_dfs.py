@@ -112,6 +112,7 @@ from mc_agent.skills.mining.collar_radar import _CollarRadarMixin
 from mc_agent.skills.mining.climb_drops import _ClimbDropsMixin
 from mc_agent.skills.mining.vein_extract import _VeinExtractMixin
 from mc_agent.skills.mining.edges_branches import _EdgesBranchesMixin
+from mc_agent.skills.mining.layer_replan import _LayerReplanMixin
 from mc_agent.skills.mining.runner import _RunnerMixin
 
 class MiningDFSEngine(
@@ -120,6 +121,7 @@ class MiningDFSEngine(
     _ClimbDropsMixin,
     _VeinExtractMixin,
     _EdgesBranchesMixin,
+    _LayerReplanMixin,
     _RunnerMixin,
 ):
     """Stateful path-compressed underground mining tree supporting 'fishbone' and 'radar' strategies."""
@@ -288,6 +290,46 @@ class MiningDFSEngine(
                 return True
         return False
 
+    def _next_explore_branch(
+        self, node: ShaftNode, blocked_branches: set[int], *, target_blocks: tuple[str, ...], geofence: Any,
+    ) -> BranchSpec | None:
+        pending = [
+            branch for branch in node.branches if branch.status == "pending" and id(branch) not in blocked_branches
+        ]
+        first = pending[0] if pending else None
+        level_kinds = {"spine_forward", "branch_leaf"}
+        if (
+            first is None or first.kind not in level_kinds or node.kind != "spine" or not self.surgical_enabled
+            or abs(node.anchor[1] - self.target_y) > SCAN_BAND or (self.locked_cluster or {}).get("mob_nearby")
+        ):
+            return first
+        target = self._best_radar_target_for_anchor(node.anchor, at_spine=True)
+        if target is None or abs(target[1] - node.anchor[1]) > 3 or math.dist(target, node.anchor) > VEIN_HOOK_RADAR_RADIUS:
+            return first
+        if self._radar_direction_projection(node.anchor, first.direction, at_spine=True) > 0:
+            return first
+
+        edge = node.edge_from_parent
+        forward = edge.direction if edge is not None else first.direction
+        for candidate in self._spine_branches(forward, node.anchor, geofence):
+            projection = self._radar_direction_projection(node.anchor, candidate.direction, at_spine=True)
+            if candidate.kind not in level_kinds or projection <= 0:
+                continue
+            existing = [branch for branch in node.branches if branch.direction == candidate.direction and branch.kind in level_kinds]
+            saved = next((branch for branch in existing if branch.status == "pending" and id(branch) not in blocked_branches), None)
+            if existing and saved is None:
+                continue
+            try:
+                if self._get_block_name(target) not in target_blocks:
+                    break
+            except ApiError:
+                break
+            if saved is not None:
+                return saved
+            node.branches.insert(node.branches.index(first), candidate)
+            return candidate
+        return first
+
 
     def _below_collar_relocation_height(self, y: int) -> bool:
         collar = self.nodes.get(self.collar_node_id)
@@ -325,6 +367,60 @@ class MiningDFSEngine(
         except ApiError:
             return route
         return [*connection[:-1], *route]
+
+    @staticmethod
+    def _offhand_item_name(inventory: dict[str, Any]) -> str | None:
+        item = inventory.get("offhand") or next((
+            row for row in inventory.get("items") or [] if isinstance(row, dict) and row.get("slot") == 45
+        ), {})
+        return str(item.get("name") or "").removeprefix("minecraft:") or None
+
+    def _run_with_pickaxe_handoff(self, scoped: _BudgetSession, **kwargs: Any) -> dict[str, Any]:
+        try:
+            result = self._run(**kwargs)
+        except _MiningDeadline:
+            self._finish_pickaxe_handoff(scoped)
+            raise
+        if result.get("stop_reason") not in {"hurt", "not_ready", "not_grounded", "unsafe_stance", "interrupted"}:
+            self._finish_pickaxe_handoff(scoped)
+        if scoped.pickaxe_handoff is not None:
+            result["pickaxe_handoff"] = scoped.pickaxe_handoff
+        return result
+
+    def _finish_pickaxe_handoff(self, scoped: _BudgetSession) -> None:
+        deadline = scoped.pickaxe_handoff_deadline
+        if deadline is None or scoped.timeout_path is not None or deadline - time.monotonic() <= 0.25:
+            return
+        work_deadline = scoped.deadline
+        scoped.deadline = deadline
+        try:
+            inventory = self.bot.inventory()
+            picks, _, _ = _pickaxe_inventory_summary(inventory)
+            parked = next((pick for pick in picks if pick["in_offhand"] and pick["tier"] >= 3), None)
+            if parked is None:
+                return
+            item = parked["name"]
+            scoped.pickaxe_handoff = {"item": item, "restored": False}
+            replacement = self._find_offhand_swap_item(inventory, max_exclude_tier=parked["tier"], original=scoped.original_offhand)
+            status = self.bot.status()
+            if (
+                replacement is None or status.get("alive") is not True or status.get("ready") is not True
+                or self._recorded_walk_interruption(status) or status.get("busy")
+                or status.get("on_ground") is not True or status.get("submerged")
+            ):
+                return
+            self.bot.call("equip", {"item": replacement, "slot": "off-hand"})
+            after = self.bot.inventory()
+            self.bot.status()  # The budget session rejects a change of life before accepting either slot.
+            picks, _, _ = _pickaxe_inventory_summary(after)
+            scoped.pickaxe_handoff["restored"] = self._offhand_item_name(after) == replacement and any(
+                not pick["in_offhand"] and pick["name"] == item and pick["remaining"] == parked["remaining"]
+                for pick in picks
+            )
+        except (ApiError, _MiningDeadline, httpx.HTTPError):
+            return
+        finally:
+            scoped.deadline = work_deadline
 
     def _climb_arrival(self, climb: dict[str, Any]) -> dict[str, Any]:
         collar_y = climb["recorded_collar_y"]
@@ -381,6 +477,95 @@ class MiningDFSEngine(
         if not status.get("on_ground", True) or status.get("in_water") or status.get("in_lava"):
             return "not_grounded"
         return None
+
+    def _short_walk_stance_error(self, status: dict[str, Any], min_hp: float) -> str | None:
+        error = self._recorded_walk_interruption(status, min_hp)
+        if error is None and (status.get("on_ground") is not True or status.get("submerged")):
+            return "not_grounded"
+        return error
+
+    def _follow_short_walk(
+        self, route: list[tuple[int, int, int]], *, deadline: float, min_hp: float,
+    ) -> tuple[bool, str | None]:
+        for cell in route:
+            try:
+                if not self._move_short_distance(cell, deadline=deadline):
+                    return False, "movement_not_confirmed"
+                stance = self.bot.status()
+            except ApiError as exc:
+                if exc.code in {"hurt", "death", "interrupted"}:
+                    return False, "hurt" if exc.code == "hurt" else "not_ready"
+                return False, "movement_not_confirmed"
+            if (error := self._short_walk_stance_error(stance, min_hp)) is not None:
+                return False, error
+            if _floor_pos(stance["pos"]) != cell:
+                return False, "movement_not_confirmed"
+        return True, None
+
+    def _rejoin_short_ascent(
+        self, start: tuple[int, int, int], goal: tuple[int, int, int], *, deadline: float | None, min_hp: float,
+    ) -> tuple[bool, str | None]:
+        dx, dy, dz = (b - a for a, b in zip(start, goal))
+        if dy != 2 or abs(dx) + abs(dz) != 1:
+            return False, None
+        now = time.monotonic()
+        limit = deadline if deadline is not None else math.inf
+        if limit - now < 3.0:
+            return False, None
+        scoped = self._budget_session
+        if scoped is not None:
+            previous_deadline, previous_timeout = scoped.deadline, scoped.timeout_path
+            scoped.deadline = min(previous_deadline, now + 2.0)
+        try:
+            route = self._plan_short_ascent(start, goal, sideways=(0, 1) if dx else (1, 0))
+            if not route:
+                return False, None
+            stance = self.bot.status()
+            if error := self._short_walk_stance_error(stance, min_hp):
+                return False, error
+            if _floor_pos(stance["pos"]) != start:
+                return False, "movement_not_confirmed"
+        except (ApiError, _MiningDeadline):
+            return False, None
+        finally:
+            if scoped is not None:
+                scoped.deadline, scoped.timeout_path = previous_deadline, previous_timeout
+        return self._follow_short_walk(route, deadline=min(limit, now + 6.0), min_hp=min_hp)
+
+    def _plan_short_ascent(
+        self, start: tuple[int, int, int], goal: tuple[int, int, int], *, sideways: tuple[int, int],
+    ) -> list[tuple[int, int, int]]:
+        """Find a dry side lane with one level step and two supported one-block rises."""
+        cache: dict[tuple[int, int, int], str] = {}
+        step_x, step_z = sideways
+
+        def foothold(point: tuple[int, int, int]) -> bool:
+            x, y, z = point
+            return (
+                self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_rejoin") is None
+                and not self.skills._is_block_avoided(point)
+                and self._is_solid_floor((x, y - 1, z), cache)
+                and all(self._get_block_name((x, y + i, z), cache) in PASSABLE_BLOCKS for i in range(2))
+            )
+
+        if not foothold(start) or not foothold(goal):
+            return []
+        for side in (1, -1):
+            x0, z0 = start[0] + side * step_x, start[2] + side * step_z
+            x1, z1 = goal[0] + side * step_x, goal[2] + side * step_z
+            y = start[1]
+            for level_step in range(3):
+                first = (x0, y + int(level_step != 0), z0)
+                second = (x1, goal[1] - int(level_step != 2), z1)
+                if not foothold(first) or not foothold(second):
+                    continue
+                route = [start, first, second, goal]
+                if all(
+                    self._get_block_name((x, y0 + 2, z), cache) in PASSABLE_BLOCKS
+                    for (x, y0, z), (_, y1, _) in zip(route, route[1:]) if y1 > y0
+                ):
+                    return route[1:]
+        return []
 
     def _pickup_step_is_clear(self, start: tuple[int, int, int], lower: tuple[int, int, int]) -> bool:
         dx, dy, dz = (end - begin for begin, end in zip(start, lower))
@@ -493,7 +678,7 @@ class MiningDFSEngine(
 
     def _recover_collar_side_step(
         self, pos: tuple[int, int, int], blockers: dict[str, dict[str, Any]], *,
-        geofence: Any, deadline: float, min_hp_ref: list[float],
+        geofence: Any, deadline: float, min_hp_ref: list[float], keep_return_step: bool = False,
     ) -> tuple[tuple[int, int, int], list[str], dict[str, Any] | None]:
         failure = {"stop_reason": "no_viable_collar_direction", "collar_blockers": blockers}
         candidates = [_floor_pos(row["safe_side_step"]) for row in blockers.values() if "safe_side_step" in row]
@@ -511,7 +696,9 @@ class MiningDFSEngine(
             try:
                 if not self._level_walk_is_clear(pos, stand):
                     continue
-                directions = self._probe_collar_dirs(stand, geofence=geofence, dry_only=True)
+                outward = tuple(d for d, (dx, dz) in DIRECTIONS.items()
+                                if not keep_return_step or dx * (stand[0] - pos[0]) + dz * (stand[2] - pos[2]) >= 0)
+                directions = self._probe_collar_dirs(stand, geofence=geofence, dry_only=True, directions=outward)
             except ApiError:
                 continue
             if not directions:

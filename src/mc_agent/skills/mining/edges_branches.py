@@ -837,71 +837,6 @@ class _EdgesBranchesMixin:
         )
 
 
-    def _replan_shallower_layer(
-        self, stance: dict[str, Any], pos: tuple[int, int, int], *,
-        target_y: int, geofence: Any, target_blocks: tuple[str, ...] = (), max_tier: int = 0,
-    ) -> bool:
-        if (
-            pos[1] < target_y - SCAN_BAND or stance.get("on_ground") is not True
-            or not stance.get("pos") or stance.get("in_water") or stance.get("in_lava")
-            or stance.get("alive") is False or stance.get("ready") is False
-        ):
-            return False
-        try:
-            if not self._level_walk_is_clear(pos, pos):
-                return False
-        except ApiError:
-            return False
-
-        node = next((node for node in self.nodes.values() if node.anchor == pos), None)
-        parent_id = None
-        incoming_edge = node.edge_from_parent if node is not None else None
-        if node is None:
-            for child in self.nodes.values():
-                edge, parent = child.edge_from_parent, self.nodes.get(child.parent_id)
-                if edge is None or parent is None:
-                    continue
-                route = self._route_at_position(edge.waypoints, pos, edge.edge_kind)
-                if route is not None and route[0][0] == parent.anchor:
-                    waypoints, index = route
-                    parent_id = parent.node_id
-                    incoming_edge = ShaftEdge(edge.edge_kind, edge.direction, waypoints[:index + 1])
-                    break
-
-        previous_y = self.target_y
-        try:
-            self.target_y = target_y
-            if target_blocks:
-                self._scan_ore_radar(pos, target_blocks=target_blocks, max_tier=max_tier, geofence=geofence, force=True)
-            candidates = tuple(d for d in DIRECTIONS if not self._cuts_incoming_stair(pos, incoming_edge, d))
-            directions = self._probe_collar_dirs(pos, geofence=geofence, dry_only=True, directions=candidates)
-            if not directions:
-                return False
-            kind, branches = self._collar_branch_plan(pos, directions, geofence=geofence)
-        finally:
-            self.target_y = previous_y
-
-        if node is None and incoming_edge is not None:
-            node = self._create_node(
-                kind=kind, anchor=pos, parent_id=parent_id, edge_from_parent=incoming_edge, branches=[],
-            )
-        if node is None:
-            self._archive_current_shaft_to_ledger(mark_exhausted=False)
-            self._clear_active_tree_only()
-            self.target_y = target_y
-            self._init_collar(pos, target_y=target_y, geofence=geofence, viable_dirs=directions)
-        else:
-            # The checked waypoints remain available for return. Only unfinished work belongs to the old target.
-            for saved_node in self.nodes.values():
-                saved_node.branches = [branch for branch in saved_node.branches if branch.status == "completed"]
-            node.kind = "switchback" if kind == "collar" and node.parent_id is not None else kind
-            node.branches.extend(branches)
-            self.active_node_id = node.node_id
-            self.target_y = target_y
-            self.dry_calls = 0
-        return True
-
-
     def _spine_branches(self, forward_dir: str, anchor: tuple[int, int, int], geofence: Any) -> list[BranchSpec]:
         left_d, right_d = LEFT_RIGHT_DIRS[forward_dir]
         raw_specs: list[tuple[str, str, int]] = [
@@ -1223,7 +1158,7 @@ class _EdgesBranchesMixin:
 
 
     def _preserve_interrupted_branch(
-        self, scoped: _BudgetSession, *, deadline_failure: _MiningDeadline | None,
+        self, scoped: _BudgetSession, *, deadline_failure: _MiningDeadline | None, retain_confirmed_prefix: bool = False,
     ) -> bool:
         node = self.nodes.get(self.active_node_id)
         if node is None:
@@ -1300,10 +1235,12 @@ class _EdgesBranchesMixin:
             # External interruption can occur during movement or resupply.
             # Only promote the contiguous, confirmed part of a descending branch.
             status = scoped.last_status
+            unsafe_end = status.get("in_water") or status.get("in_lava") or status.get("submerged") or (
+                status.get("alive") is False or status.get("ready") is False
+            )
             if (
                 branch.kind != "stair_down" or route[-1][1] >= node.anchor[1]
-                or status.get("in_water") or status.get("in_lava")
-                or status.get("alive") is False or status.get("ready") is False
+                or (unsafe_end and not retain_confirmed_prefix)
                 or any(pt not in self.known_corridor_positions for pt in route[1:])
                 or any(math.dist(a, b) > math.sqrt(2) or b[1] > a[1] for a, b in zip(route, route[1:]))
             ):

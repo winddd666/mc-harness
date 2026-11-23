@@ -10,103 +10,28 @@ if TYPE_CHECKING:
 from mc_agent.skills.macro._base import (
     copy,
     math,
-    re,
     time,
     Any,
     Callable,
     httpx,
-    BotSession,
     ApiError,
-    AuthError,
-    DeathLoopCooldownError,
-    RECIPES_1_21,
-    assess_world_target,
     normalize_dimension,
     resolve_item_alias,
     check_and_stabilize,
-    material_shortage,
-    explain_craft_error,
-    MAX_LOCAL_RECOVERY_ATTEMPTS,
-    LOG_TYPES,
-    NETHER_STEM_TYPES,
-    BED_BLOCK_TYPES,
-    VILLAGE_LANDMARK_BLOCKS,
-    VILLAGE_SURVEY_CLUTTER,
-    SURFACE_SCOUT_DIRECTIONS,
-    SURFACE_SCOUT_ENTITIES,
-    SURFACE_SCOUT_LANDMARKS,
-    NETHER_SCOUT_TARGET_BLOCKS,
-    NETHER_SCOUT_TARGET_ENTITIES,
-    NETHER_TUNNEL_UNSUPPORTED_FLOORS,
-    SURFACE_SCOUT_PATH_ERRORS,
-    PICKAXE_TIERS,
-    STAIR_FILLER_BLOCKS,
-    BLOCK_MIN_PICKAXE_TIER,
-    ORE_COUNTERPARTS,
-    EXPECTED_BLOCK_DROPS,
-    _expected_drops_for_blocks,
-    _WORKBENCH_OPEN_ERRORS,
-    DEFAULT_EQUIP_SLOTS,
-    _REUSABLE_CRAFT_ITEMS,
-    TOOL_WOOD_NEEDS,
     _inventory_counts_from_raw,
     _inventory_snapshot_and_counts,
     _inventory_counts,
-    _window_item_entries,
     _log_to_planks_name,
-    _PLANK_LOG_SOURCES,
-    _PLANK_SOURCE_LOGS,
-    _canonical_plank_recipe,
-    _total_planks,
     _plank_equivalent,
-    _stick_craft_batches,
-    _wood_budget_shortage,
     _best_pickaxe_in_inv,
-    MELEE_WEAPONS_PRIORITY,
-    SAFE_MELEE_MOBS,
-    best_melee_weapon_in_inv,
-    PASSABLE_SIGHT_BLOCKS,
-    PASSABLE_WALK_BLOCKS,
-    NON_WALL_SIGHT_SUFFIXES,
-    is_passable_sight_block,
-    SHAFT_SEAL_BLOCKS,
-    cardinal_bearing,
-    _cached_block_name,
-    ray_wall_blocker,
-    inspect_local_enclosure,
-    assess_hostile_occlusion,
-    _is_protected_err,
-    _TRANSIENT_BLOCK_ERRORS,
     _positive_inv_delta,
-    _TRASH_TIER1_ZERO_KEEP,
-    _TRASH_TIER2_DECOR_STONES,
-    _TRASH_TIER2_LOOSE_BLOCKS,
-    _TRASH_TIER3_DIRT,
-    _TRASH_TIER4_COBBLE,
-    _TRASH_TIER_NETHER,
-    _COMMON_GATHER_DROPS,
-    _MINING_RETENTION_CAPS,
-    _inventory_retention_plan,
-    _UNSTACKABLE_ITEMS,
-    craft_material_shortage,
-    _reserved_craft_materials,
-    explain_material_craft_error,
     _compute_empty_slots,
-    _is_stackable_item,
     _can_fit_item_in_inventory,
-    _yaw_toward,
-    _CONTAINER_TYPES,
     SMELT_OUTPUTS,
     _validate_smelt_input,
     _merge_counts,
     _clean_block,
-    _HIGH_VALUE_DROPS,
     _PICKUP_INTERRUPTION_CODES,
-    _MID_VALUE_DROPS,
-    _normalize_drop_name,
-    _summarize_uncollected_drops,
-    _StairDeadline,
-    _StairSession,
     _SkillDeadline,
     _SkillBudgetSession,
 )
@@ -554,12 +479,8 @@ class _SmeltingMixin:
                 unbooked[item] -= credited
 
 
-    def record_window_furnace_take(self, pos: list[int], receipt: dict[str, Any]) -> None:
-        """Credit confirmed manual output transfers at a tracked furnace."""
-        window = receipt.get("window")
-        done = receipt.get("done")
-        if not isinstance(window, dict) or _clean_block(window.get("window")) != "furnace" or not isinstance(done, list):
-            return
+    @staticmethod
+    def _confirmed_furnace_output(done: list[dict[str, Any]]) -> dict[str, int]:
         taken: dict[str, int] = {}
         for step in done:
             if not isinstance(step, dict) or step.get("op") != "take" or step.get("from") != "output":
@@ -567,6 +488,16 @@ class _SmeltingMixin:
             items = step.get("took")
             if isinstance(items, dict):
                 _merge_counts(taken, {_clean_block(item): n for item, n in items.items() if type(n) is int and n > 0})
+        return taken
+
+
+    def record_window_furnace_take(self, pos: list[int], receipt: dict[str, Any]) -> None:
+        """Credit confirmed manual output transfers at a tracked furnace."""
+        window = receipt.get("window")
+        done = receipt.get("done")
+        if not isinstance(window, dict) or _clean_block(window.get("window")) != "furnace" or not isinstance(done, list):
+            return
+        taken = self._confirmed_furnace_output(done)
         if not taken or not any(
             job["pos"] == pos and job["output_item"] in taken
             for job in self._get_world_memory().get_conversion_jobs()
@@ -772,6 +703,27 @@ class _SmeltingMixin:
             self._get_world_memory().register_conversion_job(
                 pos=pos, input_item=item, output_item=output, count=loaded, dim=dim, kind="sync_furnace",
             )
+
+
+    def record_preempted_smelt_transfer(self, pos: list[int], dim: str, done: list[dict[str, Any]]) -> None:
+        """Record the single confirmed furnace reply withheld by a same-life preemption."""
+        if not dim or len(pos) != 3 or any(type(coord) is not int for coord in pos):
+            return
+        dim = normalize_dimension(dim)
+        loads = [
+            step for step in done if isinstance(step, dict) and step.get("to") == "input"
+            and type(step.get("count")) is int and step["count"] > 0
+        ]
+        for item in {_clean_block(step.get("put")) for step in loads}:
+            self._record_sync_furnace_load(pos, dim, item, {"done": loads}, 0)
+
+        confirmed = {}
+        for item, amount in self._confirmed_furnace_output(done).items():
+            pending = self._pending_furnace_takes.pop((dim, tuple(pos), item), None)
+            if pending is not None:
+                confirmed[item] = min(amount, pending[1])
+        if confirmed:
+            self._settle_furnace_output(pos, dim, confirmed)
 
 
     def smelt_items(

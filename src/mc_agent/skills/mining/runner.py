@@ -11,20 +11,13 @@ from mc_agent.skills.mining._budget import (
 )
 from mc_agent.skills.mining._base import (
     copy,
-    dataclasses,
-    json,
     math,
-    os,
-    pathlib,
-    re,
     time,
     Any,
     httpx,
     ApiError,
     assess_world_target,
     normalize_dimension,
-    BLOCK_MIN_PICKAXE_TIER,
-    EXPECTED_BLOCK_DROPS,
     PICKAXE_TIERS,
     SHAFT_SEAL_BLOCKS,
     _best_pickaxe_in_inv,
@@ -141,9 +134,8 @@ class _RunnerMixin:
         self.skills = copy.copy(original_skills)
         self.skills.bot = self.bot
         try:
-            result = self._run(target=target, goal_count=goal_count, target_y=target_y,
-                               action=action, geofence=geofence,
-                               strategy=strategy, deadline=scoped.deadline)
+            result = self._run_with_pickaxe_handoff(scoped, target=target, goal_count=goal_count, target_y=target_y,
+                                                    action=action, geofence=geofence, strategy=strategy, deadline=scoped.deadline)
             if is_climb:
                 result["budget_effective_s"] = budget
                 if result.get("stop_reason") in {"surface_reached", "climb_target_reached"} or (result.get("climb") or {}).get("interrupted_by"):
@@ -173,9 +165,12 @@ class _RunnerMixin:
             return result
         except (_MiningLifeChanged, _MiningMovementInterrupted) as exc:
             self._explore_backtrack_stop = None
-            if act == "explore" and self._preserve_interrupted_branch(scoped, deadline_failure=None):
-                self._archive_current_shaft_to_ledger(mark_exhausted=False)
             movement = exc if isinstance(exc, _MiningMovementInterrupted) else None
+            if act == "explore" and self._preserve_interrupted_branch(
+                scoped, deadline_failure=None,
+                retain_confirmed_prefix=bool(movement and movement.stop_reason in {"unsafe_stance", "not_ready"}),
+            ):
+                self._archive_current_shaft_to_ledger(mark_exhausted=False)
             result = {
                 "ok": False,
                 "requires_replan": True,
@@ -220,6 +215,8 @@ class _RunnerMixin:
                 result["budget_effective_s"] = budget
             if scoped.timeout_path is not None:
                 result["timeout_path"] = scoped.timeout_path
+            if scoped.pickaxe_handoff is not None:
+                result["pickaxe_handoff"] = scoped.pickaxe_handoff
             if scoped.timeout_dig_pos is not None:
                 result["dig_target"] = list(scoped.timeout_dig_pos)
             if act == "explore":
@@ -877,11 +874,15 @@ class _RunnerMixin:
         needs_layer_plan = replan_layer or self._has_stale_descent(
             requested_y, observed_layers={point[1] for point in self.radar_targets},
         )
-        if needs_layer_plan and not self._replan_shallower_layer(
-            st0, cur_pos, target_y=requested_y, target_blocks=target_blocks if replan_layer else (),
-            max_tier=max_tier0, geofence=geofence,
-        ):
-            return self._layer_switch_refusal(st0)
+        if needs_layer_plan:
+            replanned = self._replan_shallower_layer(
+                st0, cur_pos, target_y=requested_y, target_blocks=target_blocks if replan_layer else (),
+                max_tier=max_tier0, geofence=geofence, side_step_deadline=deadline,
+            )
+            latest = self._budget_session.last_status if self._budget_session is not None else st0
+            if not replanned:
+                return dict(self._layer_switch_refusal(st0), pos_after=latest.get("raw_pos", latest.get("pos")))
+            cur_pos = _floor_pos(latest["pos"])
 
         # Tree initialization, WorldLedger shaft restoration, or resume from Collar / current node
         if self.collar_node_id is None or self.collar_node_id not in self.nodes:
@@ -1303,7 +1304,7 @@ class _RunnerMixin:
                 if plan and plan[0].kind == "stair_down":
                     node.branches.insert(0, plan[0])
 
-            next_branch = next((b for b in node.branches if b.status == "pending" and id(b) not in blocked_branches), None)
+            next_branch = self._next_explore_branch(node, blocked_branches, target_blocks=target_blocks, geofence=geofence)
             if next_branch is None:
                 descending = (
                     edge is not None and node.kind == "switchback" and node.anchor[1] > self.target_y + SCAN_BAND
@@ -1845,7 +1846,7 @@ class _RunnerMixin:
             returned_collar_on_low = self._maybe_return_collar_for_resupply(counts_after, min_hp_ref=min_hp_ref)
 
         self._archive_current_shaft_to_ledger(mark_exhausted=(stop_reason == "shaft_exhausted"))
-        self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_after)
+        self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_after, park_pickaxe=False)
         st_end = self.bot.status()
 
         ok = stop_reason in {"quota_reached", "time_slice_progress"}
