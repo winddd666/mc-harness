@@ -2,6 +2,54 @@ from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
 
+@pytest.mark.parametrize("floor", ["stone", "air", "water", "wet_stance"])
+def test_walk_resumes_a_recorded_descent_from_above_its_intermediate_step(monkeypatch, floor) -> None:
+    start, step, destination = (0, 33, 0), (1, 32, 0), (2, 31, 0)
+    world = _MockMineWorld(start_pos=(0.5, 33.0, 0.5), surface_y=64)
+    for x, y, z in ((0, 33, 0), (1, 33, 0), destination):
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    world.blocks[(1, 31, 0)] = "stone" if floor == "wet_stance" else floor
+    movements = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "move_to":
+            body = json.loads(request.content)
+            cell = tuple(math.floor(body[axis]) for axis in "xyz")
+            movements.append(cell)
+            if cell == step and world.block_at(step) != "air":
+                world.pos[:] = [1.5, 33.0, 0.5]
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+            if cell == destination and world.pos[1] > step[1]:
+                return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        if endpoint == "dig":
+            body = json.loads(request.content)
+            if tuple(body["pos"]) == step and floor == "stone":
+                world.pos[:] = [1.5, 32.0, 0.5]
+        response = world.handler(request)
+        if endpoint == "status" and floor == "wet_stance" and world.pos == [1.5, 33.0, 0.5]:
+            packet = response.json()
+            packet["result"]["in_water"] = True
+            return httpx.Response(200, json=packet)
+        return response
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("tok", bot_username="ResumeOmittedStair", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        walked, reason = engine._walk_waypoints(
+            [start, destination], min_hp_ref=[20.0], resume_edge_kind="stair_down",
+        )
+
+    assert movements[0] == step
+    if floor == "stone":
+        assert walked and reason is None
+        assert [pos for pos, _, _ in world.dig_log] == [step]
+        assert world.pos == [2.5, 31.0, 0.5]
+    else:
+        assert not walked and reason.startswith("backtrack_blocked@")
+        assert not world.dig_log and world.pos == [1.5, 33.0, 0.5]
+
+
 @pytest.mark.parametrize("dry_exit", [True, False])
 def test_deep_idle_rejoins_a_local_branch_or_keeps_the_return_route(monkeypatch, dry_exit) -> None:
     import mc_agent.skills.mining_dfs as mining

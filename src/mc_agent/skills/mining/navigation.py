@@ -952,9 +952,10 @@ class _NavigationMixin:
             stance = self.bot.status()
             if (
                 stance.get("alive") is False or stance.get("ready") is False
-                or not stance.get("on_ground", True) or stance.get("health", min_hp) < min_hp
+                or stance.get("on_ground") is not True or stance.get("in_water") or stance.get("in_lava")
+                or (isinstance((health := stance.get("health")), (int, float)) and health < min_hp)
                 or stance.get("soul_sand_support") == cell
-                or _floor_pos(stance["pos"]) != (x, y + 1, z)
+                or not stance.get("pos") or _floor_pos(stance["pos"]) != (x, y + 1, z)
                 or self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_rejoin") is not None
                 or self.skills._is_block_avoided(cell)
             ):
@@ -1157,6 +1158,10 @@ class _NavigationMixin:
                         if self._pillar_to_recorded_step(hop, deadline=deadline, min_hp=min_hp_ref[0]):
                             continue
                     if not self._step_to(hop, from_cell=previous, repair_support=(hop == wp or recorded_stair)):
+                        if recorded_stair and hop != wp and hop[1] < previous[1] and self._drop_to_recorded_step(
+                            hop, min_hp=min_hp_ref[0],
+                        ):
+                            continue
                         stepped_all = False
                         break
                 if stepped_all:
