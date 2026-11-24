@@ -1076,6 +1076,19 @@ class _VeinExtractMixin:
         return bool(branches)
 
 
+    def _offset_descent_has_drop(self, end: tuple[int, int, int], direction: str) -> bool:
+        """Reject an offset whose first stair would have no support or bridge footing."""
+        x, y, z = end
+        dx, dz = DIRECTIONS[direction]
+        column = [(x + dx, y + dy, z + dz) for dy in (1, 0, -1, -2, -3)]
+        if self._is_self_cavity(column[:-1]):
+            return False
+        try:
+            return all(self._get_block_name(cell) in AIR_BLOCKS for cell in column[-2:])
+        except ApiError:
+            return False
+
+
     def _probe_dry_descent(
         self,
         anchor: tuple[int, int, int],

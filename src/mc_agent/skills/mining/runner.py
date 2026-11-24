@@ -1449,9 +1449,10 @@ class _RunnerMixin:
                 x, y, z = node.anchor
                 dx, dz = DIRECTIONS[lat_dir]
                 end = (x + dx * OFFSET_RETRY_STEPS, y, z + dz * OFFSET_RETRY_STEPS)
-                if self._offset_continuation_at(end, next_branch) is not None:
+                tried = self._offset_continuation_at(end, next_branch) is not None
+                if tried or (self._far_above_target(y) and self._offset_descent_has_drop(end, next_branch.direction)):
                     next_branch.status = "pruned"
-                    next_branch.prune_reason = "offset_already_explored"
+                    next_branch.prune_reason = "offset_already_explored" if tried else "offset_descent_drop"
                     continue
             stance = _floor_pos(self.bot.status()["pos"])
             if branch_kind == "stair_up":
