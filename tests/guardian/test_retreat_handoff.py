@@ -219,6 +219,76 @@ def test_bug152_reprobes_the_first_retreat_from_the_confirmed_knockback_landing(
         assert bool(result.get("respawned")) is (landing == "new_life")
 
 
+@pytest.mark.parametrize("scene", [
+    "late_ground", "knocked_after_probe", "water", "new_life", "still_airborne", "drop", "busy", "no_budget", "after_control",
+])
+def test_bug152_rechecks_ground_after_zero_progress_airborne_refusal(monkeypatch, scene):
+    bot = RetreatBot()
+    origin = [4.5, 72, 3619.5]
+    airborne = [4.5, 72.2, 3619.5]
+    settled = [4.6, 72, 3619.5]
+    bot.state.update(health=7.1, in_water=False, in_lava=False, last_death={"t": 1})
+    if scene not in {"knocked_after_probe", "after_control"}:
+        bot.state.update(pos=airborne, on_ground=False)
+
+    airborne_reads = 0
+    probes = []
+    landing = {
+        "pos": settled, "on_ground": True,
+        **{
+            "water": {"in_water": True}, "new_life": {"last_death": {"t": 2}},
+            "still_airborne": {"pos": airborne, "on_ground": False}, "drop": {"pos": [4.6, 71, 3619.5]},
+            "busy": {"busy": "attack"},
+        }.get(scene, {}),
+    }
+
+    def status():
+        nonlocal airborne_reads
+        if bot.state["on_ground"] is False:
+            airborne_reads += 1
+            if airborne_reads > (3 if scene == "knocked_after_probe" else 4):
+                bot.state.update(landing)
+        return dict(bot.state)
+
+    def probe(origin, _yaw, _distance, **_options):
+        probes.append(origin)
+        if len(probes) == 1 and scene == "knocked_after_probe":
+            bot.state.update(pos=airborne, on_ground=False)
+        return 72, False
+
+    call = bot.call
+
+    def control_without_progress(endpoint, body=None, **kwargs):
+        if endpoint == "control" and scene == "after_control":
+            bot.writes.append(endpoint)
+            bot.state.update(pos=airborne, on_ground=False)
+            return {"ok": True}
+        return call(endpoint, body, **kwargs)
+
+    guard = GenerationGuard(bot, EventSink(lambda _: None), checkpoint=lambda: None)
+    guard._last_melee_hurt_at = time.monotonic()
+    before = dict(bot.state)
+    monkeypatch.setattr(bot, "status", status)
+    monkeypatch.setattr(bot, "call", control_without_progress)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    monkeypatch.setattr(guard.combat_env, "arena_snapshot", lambda *_args: {"enclosure": "surface"})
+    monkeypatch.setattr(guard.combat_env, "probe_retreat", probe)
+    if scene == "no_budget":
+        monkeypatch.setattr(guard, "COMBAT_RECOVERY_BUDGET_S", 1.0)
+
+    result = guard._defend_or_flee(before, {"pos": [5.5, 72, 3619.5]}, {"stone_sword": 1})
+
+    if scene in {"late_ground", "knocked_after_probe"}:
+        assert result["ok"] and result["replanned_after_knockback"]
+        assert result["moved_dist"] > 1.5
+        assert probes == ([origin, settled] if scene == "knocked_after_probe" else [settled])
+        assert bot.writes == ["look", "control"]
+    else:
+        assert result["reason"] == "unsafe_landing" and result["moved_dist"] == 0.0
+        assert result.get("respawned", False) is (scene == "new_life")
+        assert bot.writes == (["look", "control"] if scene == "after_control" else [])
+
+
 @pytest.mark.parametrize("during_probe", ["dry", "lava", "new_life"])
 def test_bug026_default_nether_retreat_rechecks_footing_before_movement(monkeypatch, during_probe):
     brute = {"id": 44, "name": "piglin_brute", "dist": 2.5, "pos": [247.2, 35.5, 195.5]}

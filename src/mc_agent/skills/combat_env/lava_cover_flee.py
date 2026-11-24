@@ -1095,7 +1095,7 @@ class _LavaCoverFleeMixin:
         if st0.get("in_lava") or entered_water or st0.get("on_ground") is False:
             return {
                 "ok": False, "mode": "flee", "reason": "unsafe_landing", "moved_dist": 0.0, "pos_after": pos0,
-                **{key: st0.get(key) for key in ("on_ground", "in_water", "in_lava")},
+                "before_movement": True, **{key: st0.get(key) for key in ("on_ground", "in_water", "in_lava")},
             }
         if threat_pos is None and use_nearest_hostile:
             nh = st0.get("nearest_hostile")
@@ -1315,7 +1315,7 @@ class _LavaCoverFleeMixin:
             return None
 
         if expected_life is not None and (issue := recheck_retreat_leg(st0, 0.0)) is not None:
-            return issue
+            return {**issue, "before_movement": True}
 
         def retreat_result(st: dict[str, Any]) -> dict[str, Any]:
             pos = st.get("pos") or pos0

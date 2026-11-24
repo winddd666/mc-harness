@@ -592,8 +592,9 @@ def test_melee_retreat_resolves_an_attacker_without_position(monkeypatch, neares
 
     guard = GenerationGuard(AmbushBot(), EventSink(lambda _: None), checkpoint=lambda: None)
 
-    def flee(threat_pos, *, wait_for_ground, use_nearest_hostile=True):
+    def flee(threat_pos, *, wait_for_ground, use_nearest_hostile=True, expected_life=None):
         assert wait_for_ground
+        assert expected_life == ((dimension, None) if dimension == "overworld" and health < 11.0 else None)
         assert use_nearest_hostile is (nearest != "scan_timeout")
         assert scans == ([] if nearest == "distant_mob" else [0.6])
         retreats.append(threat_pos)
@@ -636,8 +637,9 @@ def test_low_health_mixed_hurt_retreat_accounts_for_the_shooter(monkeypatch, sho
                 return {"entities": [melee, shooter]}
             return {"ok": True}
 
-    def retreat(primary_pos, *, wait_for_ground, other_shooters=()):
+    def retreat(primary_pos, *, wait_for_ground, other_shooters=(), expected_life):
         assert wait_for_ground
+        assert expected_life == ("overworld", None)
         retreats.append((primary_pos, list(other_shooters)))
         return {"ok": True, "mode": "flee"}
 

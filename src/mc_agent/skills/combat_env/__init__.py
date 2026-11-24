@@ -148,9 +148,9 @@ class CombatEnv(
 
 
     @staticmethod
-    def _on_same_footing(before: dict[str, Any], status: dict[str, Any]) -> bool:
+    def _on_same_footing(before: dict[str, Any], status: dict[str, Any], *, max_shift: float = 0.2) -> bool:
         return bool(
-            before.get("pos") and status.get("pos") and math.dist(status["pos"][:3], before["pos"][:3]) <= 0.2
+            before.get("pos") and status.get("pos") and math.dist(status["pos"][:3], before["pos"][:3]) <= max_shift
             and status.get("ready") is True and status.get("alive") is True and status.get("on_ground") is True
             and not any(status.get(key) for key in ("busy", "in_water", "in_lava", "on_fire"))
             and all(status.get(key) == before.get(key) for key in ("last_death", "dimension"))
@@ -220,21 +220,39 @@ class CombatEnv(
 
 
     def flee_with_knockback_recheck(
-        self, threat_pos: Sequence[float] | None, *, airborne: dict[str, Any] | None,
+        self, threat_pos: Sequence[float] | None, *, knockback_origin: dict[str, Any] | None,
         deadline: float, **options: Any,
     ) -> dict[str, Any]:
-        """Replan once when knockback moves the first retreat's dry landing."""
+        """Replan once when knockback settles after the first route was rejected before moving."""
+        if knockback_origin and not any(knockback_origin.get(key) for key in ("in_water", "in_lava", "submerged")):
+            options.setdefault("expected_life", (knockback_origin["dimension"], knockback_origin.get("last_death")))
+        else:
+            return self.flee(threat_pos, **options)
         retreat = self.flee(threat_pos, **options)
         point = retreat.get("pos_after")
+        late_landing = (
+            retreat.get("reason") == "unsafe_landing"
+            and retreat.get("on_ground") is False and not (retreat.get("in_water") or retreat.get("in_lava"))
+        )
+        shifted_landing = knockback_origin.get("on_ground") is False and retreat.get("reason") == "retreat_position_changed"
         if (
-            airborne is None or not airborne.get("pos") or not point
-            or retreat.get("moved_dist") != 0.0 or retreat.get("reason") != "retreat_position_changed"
-            or retreat.get("respawned") or math.dist(airborne["pos"][:3], point[:3]) > 2.0
-            or deadline - time.monotonic() < 1.2
+            not (late_landing or shifted_landing) or retreat.get("before_movement") is not True
+            or not knockback_origin.get("pos") or not point
+            or retreat.get("moved_dist") != 0.0 or retreat.get("respawned")
+            or math.dist(knockback_origin["pos"][:3], point[:3]) > 2.0
+            or deadline - time.monotonic() < (1.25 if late_landing else 1.2)
         ):
             return retreat
+        if late_landing:
+            time.sleep(0.05)
         landing = self._safe_status(timeout_s=0.25)
-        if not self._on_same_footing({**airborne, "pos": point}, landing):
+        if _respawned_since(knockback_origin, landing):
+            return {**retreat, "respawned": True, "requires_replan": True}
+        health = landing.get("health")
+        if (
+            not (isinstance(health, (int, float)) and health > 0) or landing.get("submerged")
+            or not self._on_same_footing({**knockback_origin, "pos": point}, landing, max_shift=0.3 if late_landing else 0.2)
+        ):
             return retreat
 
         retried = self.flee(
