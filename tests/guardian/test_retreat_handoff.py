@@ -1,4 +1,5 @@
 import json
+import time
 
 import httpx
 import pytest
@@ -24,7 +25,7 @@ class RetreatBot:
             return self.status()
         self.writes.append(endpoint)
         if endpoint == "control":
-            self.state["pos"] = [2.5, 72, 3619.5]
+            self.state["pos"] = [2.5, self.state["pos"][1], 3619.5]
         if endpoint == "move_to":
             self.state["pos"] = [body["x"], body["y"], body["z"]]
         return {"ok": True}
@@ -102,6 +103,56 @@ def test_guarded_retreat_can_resume_after_a_bounded_landing_recheck(monkeypatch,
     else:
         assert result["reason"] == "unsafe_landing"
         assert result.get("in_water") is (True if landing == "water" else None)
+
+
+@pytest.mark.parametrize("landing", ["dry", "shielded", "water", "new_life", "busy", "drifts_again", "blocked_route"])
+def test_bug152_reprobes_the_first_retreat_from_the_confirmed_knockback_landing(monkeypatch, landing):
+    bot = RetreatBot()
+    airborne = {
+        **bot.state, "on_ground": False, "health": 3.17, "blocking": landing == "shielded",
+    }
+    initial_ground = [4.5, 72, 3619.5]
+    shifted_ground = [4.1, 71, 3619.5]
+    bot.state.update(airborne, on_ground=True)
+    probes = []
+
+    def probe(origin, yaw, distance, **options):
+        probes.append(origin)
+        if origin == initial_ground:
+            bot.state.update(pos=shifted_ground)
+            if landing == "water":
+                bot.state["in_water"] = True
+            elif landing == "new_life":
+                bot.state["last_death"] = {"t": 2}
+            elif landing == "busy":
+                bot.state["busy"] = "attack"
+        elif landing == "drifts_again":
+            bot.state["pos"] = [3.7, 71, 3619.5]
+        elif landing == "blocked_route":
+            return None
+        return int(origin[1]), False
+
+    guard = GenerationGuard(bot, EventSink(lambda _: None), checkpoint=lambda: None)
+    guard._last_melee_hurt_at = time.monotonic()
+    monkeypatch.setattr(guard.combat_env, "arena_snapshot", lambda *_args: {"enclosure": "surface"})
+    monkeypatch.setattr(guard.combat_env, "probe_retreat", probe)
+
+    result = guard._defend_or_flee(airborne, {"pos": [5.5, 72, 3619.5]}, {})
+
+    if landing in {"dry", "shielded"}:
+        assert probes == [initial_ground, shifted_ground]
+        assert bot.writes == ["look", "control"]
+        assert result["ok"] and result["replanned_after_knockback"]
+        assert result["pos_after"][1] == shifted_ground[1]
+    else:
+        if landing == "blocked_route":
+            assert probes[0] == initial_ground and probes[1:] and all(p == shifted_ground for p in probes[1:])
+            assert result.get("reason") == "no_safe_retreat"
+        else:
+            assert probes == ([initial_ground, shifted_ground] if landing == "drifts_again" else [initial_ground])
+        assert bot.writes == []
+        assert not result["ok"]
+        assert bool(result.get("respawned")) is (landing == "new_life")
 
 
 @pytest.mark.parametrize("during_probe", ["dry", "lava", "new_life"])

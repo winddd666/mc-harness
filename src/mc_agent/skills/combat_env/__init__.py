@@ -136,6 +136,31 @@ class CombatEnv(
         )
 
 
+    def flee_with_knockback_recheck(
+        self, threat_pos: Sequence[float] | None, *, airborne: dict[str, Any] | None,
+        deadline: float, **options: Any,
+    ) -> dict[str, Any]:
+        """Replan once when knockback moves the first retreat's dry landing."""
+        retreat = self.flee(threat_pos, **options)
+        point = retreat.get("pos_after")
+        if (
+            airborne is None or not airborne.get("pos") or not point
+            or retreat.get("moved_dist") != 0.0 or retreat.get("reason") != "retreat_position_changed"
+            or retreat.get("respawned") or math.dist(airborne["pos"][:3], point[:3]) > 2.0
+            or deadline - time.monotonic() < 1.2
+        ):
+            return retreat
+        landing = self._safe_status(timeout_s=0.25)
+        if not self._on_same_footing({**airborne, "pos": point}, landing):
+            return retreat
+
+        retried = self.flee(
+            threat_pos, **options, allow_shaft_seal=False, allow_second_leg=False,
+            terrain_deadline=min(deadline - 0.65, time.monotonic() + 0.6),
+        )
+        return {**retried, "replanned_after_knockback": True}
+
+
     def powder_snow_contacts(self, status: dict[str, Any], *, deadline: float) -> set[tuple[int, int, int]]:
         x, y, z = map(float, status["pos"][:3])
         height = 1.5 if status.get("sneaking") else 1.8

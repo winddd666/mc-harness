@@ -1384,6 +1384,7 @@ class _PollLoopMixin:
                         and hurt_src in MELEE_HURT_SOURCES and cf_result.get("mode") == "flee"
                         and cf_result.get("reason") == "retreat_position_changed"
                         and cf_result.get("moved_dist") == 0.0 and cf_result.get("pos_after")
+                        and not cf_result.get("replanned_after_knockback")
                         and nh_id is not None and threat.get("id") in (None, nh_id)
                     ):
                         resumed = self._disengage_landed_pursuer(status, cf_result["pos_after"], nh_id, max_health=4.0)
