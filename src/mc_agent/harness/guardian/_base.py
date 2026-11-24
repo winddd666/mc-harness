@@ -216,6 +216,8 @@ class _StationaryWarning:
     close_melee_observation: tuple[tuple[float, ...], tuple[Any, ...]] | None = None
     failed_cover: bool = False
     shielded_retreat: bool = False
+    failed_blast_cover: bool = False
+    health: float | None = None
 
 
 @dataclass(frozen=True)

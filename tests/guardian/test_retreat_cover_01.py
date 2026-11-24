@@ -1,4 +1,69 @@
 from tests.guardian._common import *  # noqa: F401,F403
+
+
+@pytest.mark.parametrize("change", [
+    "none", "closer", "different_target", "new_hurt", "new_life", "placement_attempt", "missing_rescan", "movement",
+])
+def test_w48_creeper_warning_with_no_retreat_or_cover_write_only_cancels_again_on_change(monkeypatch, change):
+    clock = [1000.0]
+    monkeypatch.setattr("mc_agent.harness.guardian.time.monotonic", lambda: clock[0])
+    origin = [-5185.5, 59, -7603.6]
+    creeper = {"id": 2023644, "name": "creeper", "dist": 3.7, "pos": [-5181.8, 59, -7603.6]}
+    status = {
+        "pos": origin, "health": 20, "food": 20, "dimension": "overworld", "last_death": {"t": 1},
+        "on_ground": True, "alive": True, "ready": True, "blocking": False, "nearest_hostile": creeper,
+    }
+    hits = []
+    attempts = []
+
+    class CreeperBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                return {"events": [hit for hit in hits if hit["seq"] > kwargs["params"]["since"]]}
+            if action == "inventory":
+                return {"items": [{"name": "cobblestone", "count": 2}], "offhand": None}
+            if action == "get_block":
+                return {"name": "air"}
+            return {"ok": True}
+
+    guard = GenerationGuard(CreeperBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+
+    def cornered(_env, trigger):
+        attempts.append(trigger["primary_entity_id"])
+        second = len(attempts) == 2
+        if second and change == "new_hurt":
+            hits.append({"type": "hurt", "seq": 1, "source": "arrow"})
+        retreat = {
+            "action": "retreat_from_creeper", "ok": False, "reason": "no_safe_retreat",
+            "moved": 0.3 if second and change == "movement" else 0.0,
+            "creeper_target_id": creeper["id"], "nearby_creeper_id_after": creeper["id"],
+            "creeper_distance": None if second and change == "missing_rescan" else creeper["dist"],
+        }
+        cover = {
+            "action": "place_blast_cover", "ok": False, "mode": "placed_cover", "placed": 0,
+            "placement_attempts": int(second and change == "placement_attempt"),
+        }
+        return {"handled": True, "mode": "creeper_evade", "actions": [retreat, cover]}
+
+    monkeypatch.setattr(guard.combat_slot, "handle", cornered)
+    assert guard.poll()["requires_replan"] is True
+    clock[0] += 15.5
+    if change == "closer":
+        creeper.update(dist=2.9, pos=[-5182.6, 59, -7603.6])
+    elif change == "different_target":
+        creeper["id"] += 1
+    elif change == "new_life":
+        status["last_death"] = {"t": 2}
+
+    second = guard.poll()
+    assert len(attempts) == 2 and "pre_hurt_creeper" in second["reasons"]
+    assert second["requires_replan"] is (change != "none")
+    if change in {"none", "placement_attempt"}:
+        clock[0] += 15.5
+        third = guard.poll()
+        assert len(attempts) == 3 and third["requires_replan"] is (change == "placement_attempt")
 from tests.guardian._common import _goal_bot
 
 def test_hurt_during_model_wait_raises_shield_and_discards_stale_response(monkeypatch):
