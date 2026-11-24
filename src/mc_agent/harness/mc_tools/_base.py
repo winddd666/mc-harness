@@ -182,7 +182,7 @@ _COMPACT_TOOL_DESC: dict[str, str] = {
     "mc_shoot": "射箭/弩/三叉戟",
     "mc_window_view": "看容器或交易窗",
     "mc_window_act": "操作容器/炉/附魔/交易",
-    "mc_skill_container": "容器批量存取",
+    "mc_skill_container": "箱子/木桶批量存取；炉用mc_window_act",
     "mc_skill_cast_obsidian": "主世界指定岩浆源浇铸黑曜石、回收水桶",
     "mc_skill_build_portal": "一键搭建并进入下界传送门",
     "mc_skill_enchant": "附魔台单次连招",

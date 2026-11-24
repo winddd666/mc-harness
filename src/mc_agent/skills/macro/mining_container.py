@@ -98,6 +98,7 @@ from mc_agent.skills.macro._base import (
     _can_fit_item_in_inventory,
     _yaw_toward,
     _CONTAINER_TYPES,
+    _container_target_failure,
     SMELT_OUTPUTS,
     _validate_smelt_input,
     _merge_counts,
@@ -530,7 +531,6 @@ class _MiningContainerMixin:
         except ApiError:
             return "overworld"
 
-
     def _resolve_nearby_container_pos(self, block: str | None = None, *, radius: int = 16) -> list[int] | None:
         names = [str(block).removeprefix("minecraft:")] if block else list(_CONTAINER_TYPES)
         try:
@@ -543,14 +543,12 @@ class _MiningContainerMixin:
         nearest = min(blocks, key=lambda b: float(b.get("dist") or 99))
         return [int(v) for v in nearest["pos"][:3]]
 
-
     def _container_block_at(self, pos: list[int]) -> str | None:
         try:
             res = self.bot.call("get_block", {"pos": [int(pos[0]), int(pos[1]), int(pos[2])]})
         except ApiError:
             return None
         return str(res.get("name") or res.get("block") or "").removeprefix("minecraft:").strip().lower()
-
 
     def _sync_container_window(
         self,
@@ -593,7 +591,6 @@ class _MiningContainerMixin:
                 synced = False
         return synced
 
-
     def _window_api_error(
         self,
         err: ApiError,
@@ -627,7 +624,6 @@ class _MiningContainerMixin:
             "context_keys": sorted(ctx.keys()),
         }
 
-
     def container_batch(
         self,
         items: Any,
@@ -638,8 +634,9 @@ class _MiningContainerMixin:
         y: int | None = None,
         z: int | None = None,
         dim: str | None = None,
+        verify_target: bool = False,
     ) -> dict[str, Any]:
-        """Batch `put`/`take` on the `container` section of a chest/barrel window."""
+        """Batch put/take on container slots, verifying targets supplied through the public tool."""
         action_norm = str(action or "").strip().lower()
         if action_norm in ("get", "withdraw", "take_all", "fetch", "grab"):
             action = "take"
@@ -665,6 +662,9 @@ class _MiningContainerMixin:
         target = self._window_target(block=block, x=x, y=y, z=z)
         if target is None:
             return {"ok": False, "error": "bad_args", "message": "请提供箱子的完整坐标 x、y、z，或用 block 指定附近的容器类型。"}
+        pos = target.get("pos")
+        if verify_target and (failure := _container_target_failure(self.bot, block, pos, action)):
+            return failure
 
         ops: list[dict[str, Any]] = []
         for entry in entries:
@@ -680,7 +680,6 @@ class _MiningContainerMixin:
                         op[key] = entry[key]
             ops.append(op)
 
-        pos = [int(x), int(y), int(z)] if x is not None and y is not None and z is not None else None
         try:
             result = self.bot.call("window/act", {"target": target, "ops": ops})
         except ApiError as err:

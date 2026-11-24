@@ -1178,6 +1178,38 @@ def _clean_block(raw: Any) -> str:
     return str(raw or "").removeprefix("minecraft:").strip().lower()
 
 
+def _container_target_failure(
+    bot: BotSession, block: str | None, pos: list[int] | None, action: str,
+) -> dict[str, Any] | None:
+    requested = _clean_block(block)
+    observed = requested
+    if pos is not None:
+        try:
+            result = bot.call("get_block", {"pos": pos}, timeout_s=1.0)
+            observed = _clean_block(result.get("name") or result.get("block"))
+        except httpx.TimeoutException:
+            observed = ""
+
+    if not observed:
+        error = "container_target_unconfirmed"
+        message = "未能核对该坐标的方块。请确认箱子或木桶的位置后重试。"
+    elif observed in {"furnace", "blast_furnace", "smoker"}:
+        error = "unsupported_container_target"
+        operation = '用 from="output" 取成品' if action == "take" else '用 to="input" 投料或 to="fuel" 加燃料'
+        message = f"目标是 {observed}。请用 mc_window_act 在同一炉位{operation}。"
+    elif observed not in _CONTAINER_TYPES and observed != "ender_chest" and not observed.endswith("_shulker_box"):
+        error = "unsupported_container_target"
+        message = f"目标是 {observed}。批量存取需要箱子或木桶，请核对目标。"
+    elif requested and requested != observed:
+        error = "container_target_mismatch"
+        message = f"指定了 {requested}，坐标实际是 {observed}。请核对目标后重试。"
+    else:
+        return None
+    return {
+        "ok": False, "error": error, "message": message, "done": [],
+        "container_pos": pos, "requested_block": requested or None, "observed_block": observed or None,
+    }
+
 
 _HIGH_VALUE_DROPS: frozenset[str] = frozenset({
     "diamond",

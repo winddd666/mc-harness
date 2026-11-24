@@ -47,6 +47,7 @@ def test_staircase_ascent_uses_confirmed_main_hand_pickaxe(terrain, iron, outcom
         blocks.update({(0, y + 2, z): terrain if step == 0 else "stone",
                        (0, y + 2, z - 1): "stone", (0, y + 1, z - 1): "stone", (0, y, z - 1): "stone"})
     if outcome == "pillar_hurt":
+        blocks[(0, 23, 0)] = "stone"
         blocks[(0, 25, 0)] = "stone"
     elif outcome == "lava":
         blocks[(1, 26, 0)] = "lava"
