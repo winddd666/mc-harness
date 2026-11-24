@@ -379,7 +379,7 @@ def test_staircase_deadline_covers_inner_calls_and_stops_pending_action(monkeypa
                 clock[0] += timeout
                 raise httpx.ReadTimeout("offline pending action", request=request)
         if path == "status":
-            result = {"pos": [0.5, 30.0, 0.5], "on_ground": True}
+            result = {"pos": [0.5, 30.0, 0.5], "on_ground": True, "held": {"name": "stone_pickaxe"}}
         elif path == "inventory":
             result = {"items": []}
         elif path == "get_block":

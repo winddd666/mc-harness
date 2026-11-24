@@ -771,7 +771,7 @@ def test_staircase_timeout_preserves_confirmed_partial_excavation() -> None:
         path = request.url.path.rsplit("/", 1)[-1]
         body = json.loads(request.content) if request.content else {}
         if path == "status":
-            result = {"pos": [0.5, 30, 0.5], "on_ground": True}
+            result = {"pos": [0.5, 30, 0.5], "on_ground": True, "held": {"name": "stone_pickaxe"}}
         elif path == "inventory":
             result = {"items": []}
         elif path == "get_block":
