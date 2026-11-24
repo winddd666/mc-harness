@@ -724,14 +724,28 @@ class _CraftingMixin:
         *,
         max_duration_s: float = 45.0,
         skip_unmineable: bool = False,
-        cleanup_inventory: bool = False,
+        cleanup_inventory: bool = True,
     ) -> dict[str, Any]:
         """Validate pickaxe tier and gather blocks within a shared skill budget."""
-        return self._gather_with_budget(
-            max_duration_s,
-            lambda skills: skills._mine_blocks(
-                block_types, count, radius, skip_unmineable=skip_unmineable, defer_cleanup=cleanup_inventory,
-            ),
-            cleanup_inventory=cleanup_inventory,
+        finish_at = time.monotonic() + min(45.0, float(max_duration_s))
+        result = self._gather_with_budget(
+            finish_at - time.monotonic(),
+            lambda skills: skills._mine_blocks(block_types, count, radius, skip_unmineable=skip_unmineable),
         )
+        remaining = finish_at - time.monotonic()
+        if (
+            cleanup_inventory and remaining > 0 and result.get("dug_count", 0) > 0
+            and result.get("stop_reason") not in {"time_budget", "pickup_interrupted", "approach_interrupted", "in_water"}
+            and result.get("error") != "in_water"
+        ):
+            cleaned, receipt = self.clean_mining_inventory(remaining, report_inventory=True, require_slot_pressure=True)
+            if cleaned:
+                result["inventory_cleaned"] = cleaned
+            if receipt is not None:
+                result["inventory_cleanup"] = receipt
+                if receipt.get("pos_after") is not None:
+                    result["pos_after"] = receipt["pos_after"]
+                if receipt["method"] == "cleanup_time_budget":
+                    result["cleanup_deadline_hit"] = True
+        return result
 
