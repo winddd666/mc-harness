@@ -1512,12 +1512,10 @@ class _NavigationMixin:
 
 
     def _resume_local_branch(self, blocked_node_id: int, *, min_hp_ref: list[float]) -> bool:
+        min_hp = min_hp_ref[0]
+        deadline = self._deadline or math.inf
         stance = self.bot.status()
-        if (
-            stance.get("alive") is False or stance.get("ready") is False
-            or not stance.get("on_ground", True) or stance.get("in_water") or stance.get("in_lava")
-            or stance.get("health", min_hp_ref[0]) < min_hp_ref[0]
-        ):
+        if self._short_walk_stance_error(stance, min_hp) or stance.get("busy"):
             return False
         current = _floor_pos(stance["pos"])
         candidates = sorted(self.nodes.values(), key=lambda node: math.dist(current, node.anchor))
@@ -1527,11 +1525,21 @@ class _NavigationMixin:
             try:
                 if not self._level_walk_is_clear(current, candidate.anchor):
                     continue
-                if current == candidate.anchor or self._move_short_distance(
-                    candidate.anchor, deadline=self._deadline or math.inf,
+                stance = self.bot.status()
+                if (
+                    self._short_walk_stance_error(stance, min_hp) or stance.get("busy")
+                    or _floor_pos(stance["pos"]) != current
                 ):
-                    settled, on_ground = self._settled_position()
-                    if on_ground and _floor_pos(settled) == candidate.anchor:
+                    return False
+                if current == candidate.anchor or self._move_short_distance(candidate.anchor, deadline=deadline):
+                    landed = self.bot.status()
+                    if landed.get("on_ground") is False:
+                        landed = self._wait_for_excavated_step_landing(
+                            landed, candidate.anchor, min_hp=min_hp, deadline=deadline,
+                        )
+                    if self._short_walk_stance_error(landed, min_hp) or landed.get("busy"):
+                        return False
+                    if _floor_pos(landed["pos"]) == candidate.anchor:
                         self.active_node_id = candidate.node_id
                         return True
             except ApiError as err:
@@ -1539,7 +1547,10 @@ class _NavigationMixin:
                     return False
             # Try another candidate only from a newly verified stance on this level.
             stance = self.bot.status()
-            if not stance.get("on_ground", True) or _floor_pos(stance["pos"]) != current:
+            if (
+                self._short_walk_stance_error(stance, min_hp) or stance.get("busy")
+                or _floor_pos(stance["pos"]) != current
+            ):
                 return False
         return False
 

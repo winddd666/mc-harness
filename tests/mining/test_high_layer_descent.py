@@ -7,6 +7,75 @@ from mc_agent.skills.mining_dfs import BranchSpec, ShaftEdge
 from tests.mining._common import _MockMineWorld
 
 
+@pytest.mark.parametrize("passage", ["dry", "wet", "missing_floor", "hurt_after_move", "busy_after_move"])
+def test_backtrack_blocked_rejoins_a_safe_branch_at_the_current_depth(monkeypatch, passage):
+    collar_pos, start, side = (0, 43, -2), (0, 41, 0), (2, 41, 0)
+    ore = (3, 40, 0)
+    world = _MockMineWorld(
+        start_pos=(0.5, 41.0, 0.5), surface_y=64, dimension="overworld",
+        inventory_items=[{"name": "stone_pickaxe", "count": 1, "slot": 9}],
+    )
+    for x, y, z in (collar_pos, (0, 42, -1), start, (1, 41, 0), side):
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    for x, y, z in (collar_pos, (0, 42, -1), (1, 42, -1), (2, 42, -1)):
+        world.blocks[(x, y - 1, z)] = "air"
+    if passage == "wet":
+        world.blocks[(1, 41, 0)] = "water"
+    elif passage == "missing_floor":
+        world.blocks[(1, 40, 0)] = "air"
+    world.blocks[ore] = "iron_ore"
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+
+    def handler(request):
+        response = world.handler(request)
+        if request.url.path.endswith("/status") and side in world.visited_blocks:
+            payload = response.json()
+            if passage == "hurt_after_move":
+                payload["result"]["health"] = 18.0
+            elif passage == "busy_after_move":
+                payload["result"]["busy"] = True
+            return httpx.Response(200, json=payload)
+        return response
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        engine.target_y = 16
+        collar = engine._create_node(kind="collar", anchor=collar_pos, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        edge = ShaftEdge("stair_down", "south", [collar_pos, start])
+        tip = engine._create_node(
+            kind="switchback", anchor=start, parent_id=collar.node_id, edge_from_parent=edge,
+            branches=[
+                BranchSpec(
+                    "stair_down", direction, 3, status="pruned", prune_reason="cave_or_drop_ahead", offset_tried=True,
+                )
+                for direction in ("north", "east", "south", "west")
+            ],
+        )
+        engine._create_node(
+            kind="switchback", anchor=side, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "south", [collar_pos, (2, 42, -1), side]),
+            branches=[BranchSpec("stair_down", "east", 2, branch_target_y=39)],
+        )
+        engine.active_node_id = tip.node_id
+        result = engine.run(target="iron", target_y=16, goal_count=1, strategy="fishbone", max_duration_s=12)
+
+    assert engine.collar_node_id == collar.node_id and tip.edge_from_parent == edge
+    if passage == "dry":
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == world._count("raw_iron") == 1
+        assert world.visited_blocks == [side, ore]
+    else:
+        if passage == "hurt_after_move":
+            assert result["stop_reason"] == "hurt"
+        else:
+            assert result["stop_reason"].startswith("backtrack_blocked@")
+        assert world.visited_blocks == ([side] if passage.endswith("_after_move") else [])
+        assert not world.dig_log and not world.place_log
+        assert world.block_at(ore) == "iron_ore"
+
+
 @pytest.mark.parametrize("case", ["blocked", "dry_descent", "branch_then_relocate"])
 def test_high_collar_relocation_shares_the_slice_lateral_limit(monkeypatch, case):
     """An exhausted Nether collar can fall back to cutting a new level passage."""

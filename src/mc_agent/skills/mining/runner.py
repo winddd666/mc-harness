@@ -1371,12 +1371,17 @@ class _RunnerMixin:
                     edge.waypoints, reverse=True, min_hp_ref=min_hp_ref, resume_edge_kind=edge.edge_kind,
                 )
                 if not ok_bt:
-                    if abs(node.anchor[1] - self.target_y) <= SCAN_BAND and self._utility_blocks_backtrack(err_bt or ""):
+                    if (err_bt or "").startswith("backtrack_blocked"):
                         if self._resume_local_branch(node.node_id, min_hp_ref=min_hp_ref):
                             continue
-                        stop_reason = err_bt or "backtrack_failed"
-                        break
-                    if (err_bt or "").startswith("backtrack_blocked"):
+                        stance = self.bot.status()
+                        issue = self._short_walk_stance_error(stance, min_hp_ref[0])
+                        if issue or stance.get("busy"):
+                            stop_reason = issue or err_bt
+                            break
+                        if abs(node.anchor[1] - self.target_y) <= SCAN_BAND and self._utility_blocks_backtrack(err_bt):
+                            stop_reason = err_bt
+                            break
                         if self._resume_deepest_branch(node, min_hp_ref=min_hp_ref):
                             continue
                     self._archive_current_shaft_to_ledger(mark_exhausted=False)
