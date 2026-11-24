@@ -549,8 +549,8 @@ class _PollLoopMixin:
                         nh_pos = self._find_hostile_position(nh_id, nh_name, timeout_s=0.6)
                     shore_act = self._action(
                         "escape_to_shore",
-                        lambda: self.combat_env.escape_deep_water_to_shore(
-                            nh_pos,
+                        lambda: self._escape_to_shore(
+                            status, nh_pos,
                             keep_shield=has_shield or bool(status.get("blocking")),
                             shield_target_id=nh_id,
                             **({"surface_first": True} if drowning or (continuing_water_escape and submerged) else {}),
@@ -572,8 +572,8 @@ class _PollLoopMixin:
                     ):
                         shore_f = self._action(
                             "escape_to_shore",
-                            lambda: self.combat_env.escape_deep_water_to_shore(
-                                nh_pos, keep_shield=has_shield, shield_target_id=nh_id,
+                            lambda: self._escape_to_shore(
+                                status, nh_pos, keep_shield=has_shield, shield_target_id=nh_id,
                             ),
                         )
                         actions.append(shore_f)
@@ -715,8 +715,8 @@ class _PollLoopMixin:
                             att_pos_w = self._find_hostile_position(target_id, target_name, timeout_s=0.6)
                     shore_act = self._action(
                         "escape_to_shore",
-                        lambda: self.combat_env.escape_deep_water_to_shore(
-                            att_pos_w, keep_shield=has_shield,
+                        lambda: self._escape_to_shore(
+                            status, att_pos_w, keep_shield=has_shield,
                             shield_target_id=att_w_dict.get("id") if att_w_dict else nh_id,
                             **({"surface_first": True} if drowning else {}),
                             **({"avoid_close_threat": True} if melee_shore and att_pos_w else {}),

@@ -363,8 +363,8 @@ class _PreemptionMixin:
                             shore_threat_pos = self._find_hostile_position(att_pre.get("id"), nh_pre_name, timeout_s=0.6)
                         shore_pre = self._action(
                             "escape_to_shore",
-                            lambda: self.combat_env.escape_deep_water_to_shore(
-                                shore_threat_pos,
+                            lambda: self._escape_to_shore(
+                                st_pre, shore_threat_pos,
                                 keep_shield=has_shield_pre,
                                 shield_target_id=att_pre.get("id") if isinstance(att_pre, dict) else None,
                                 **({"surface_first": True} if drowning_pre or surface_first_pre else {}),
@@ -580,8 +580,8 @@ class _PreemptionMixin:
                                 )
                                 self._action(
                                     "escape_to_shore",
-                                    lambda: self.combat_env.escape_deep_water_to_shore(
-                                        post_pos, keep_shield=keep_shield, shield_target_id=post_id, avoid_close_threat=True,
+                                    lambda: self._escape_to_shore(
+                                        st_after, post_pos, keep_shield=keep_shield, shield_target_id=post_id, avoid_close_threat=True,
                                     ),
                                     raise_on_http_error=False,
                                 )
@@ -594,7 +594,7 @@ class _PreemptionMixin:
                                 ):
                                     self._action(
                                         "escape_to_shore",
-                                        lambda: self.combat_env.escape_deep_water_to_shore(trigger.get("primary_pos")),
+                                        lambda: self._escape_to_shore(st_after, trigger.get("primary_pos")),
                                         raise_on_http_error=False,
                                     )
                             try:
@@ -1589,8 +1589,8 @@ class _PreemptionMixin:
                     )
                     shore_b = self._action(
                         "boundary_escape_to_shore",
-                        lambda: self.combat_env.escape_deep_water_to_shore(
-                            shore_threat_pos, keep_shield=has_shield_b, shield_target_id=shield_target_b,
+                        lambda: self._escape_to_shore(
+                            status, shore_threat_pos, keep_shield=has_shield_b, shield_target_id=shield_target_b,
                             **({"surface_first": True} if surface_first else {}),
                             **({"avoid_close_threat": True} if avoid_water_attacker else {}),
                             **({"under_attack": True} if urgent_water_melee or urgent_trident_shore else {}),

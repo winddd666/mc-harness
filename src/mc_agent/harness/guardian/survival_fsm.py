@@ -194,8 +194,8 @@ class _SurvivalHandoffMixin:
                     result = self.combat_env.escape_lava()
                 elif current.get("in_water") or current.get("submerged"):
                     action = "escape_to_shore"
-                    result = self.combat_env.escape_deep_water_to_shore(
-                        threat_pos, keep_shield=bool(current.get("blocking")),
+                    result = self._escape_to_shore(
+                        current, threat_pos, keep_shield=bool(current.get("blocking")),
                         shield_target_id=target_id if isinstance(target_id, int) else None,
                         expected_life=episode.life,
                     )
