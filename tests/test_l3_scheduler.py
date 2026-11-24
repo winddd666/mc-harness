@@ -488,8 +488,9 @@ def test_world_memory_boosts_villager_trade_chest_hints_island_recon_and_zero_ll
     """[L3-Sched-3] WorldMemory boosts `adventure/trade` to Tier 1, injects chest hints, schedules bounded island recon once, and completes `obtain_armor` with 0 LLM calls."""
     world = _MockSurvivalWorld()
     world.completed_advs.update(
-        {"minecraft:story/smelt_iron", "minecraft:story/shiny_gear", "minecraft:husbandry/make_a_sign_glow"}
+        {"minecraft:story/smelt_iron", "minecraft:story/iron_tools", "minecraft:story/shiny_gear", "minecraft:husbandry/make_a_sign_glow"}
     )
+    world.blocks[(0, 63, 0)] = "grass_block"
     # Iron pickaxe + 4 iron ingots are stored in home chest (bag is empty!)
     world.chest_items[(8, 64, 0)] = {"iron_pickaxe": 1, "iron_ingot": 4}
     world.blocks[(1, 64, 0)] = "crafting_table"

@@ -563,9 +563,12 @@ def test_single_level_surface_preempt_pause_dnd_underground_and_clean_resume(tmp
         )
 
         # 2) Clear memory; run `make_a_sign_glow` at Y=64 -> Turn 1 spots villager at 12m -> PAUSE -> Ep 2 runs `trade` -> Ep 3 RESUME `make_a_sign_glow`!
+        world.completed_advs.update({"minecraft:story/iron_tools", "minecraft:story/shiny_gear"})
+        world.add_item("glow_ink_sac", 1)
+        world.blocks[(0, 63, 0)] = "grass_block"
         ts.world_memory = WorldMemory()
         ts.world_memory.observe_entities([{"type": "passive", "name": "glow_squid", "pos": [65.0, 50.0, 65.0]}], dim="overworld")
-        world.entities = [{"id": 77, "type": "passive", "name": "villager", "pos": [12.5, 64.0, 0.5], "dist": 12.0}]
+        world.entities = [{"id": 77, "type": "passive", "name": "villager", "pos": [2.5, 64.0, 0.5], "dist": 2.0}]
         # Also put a lava pool at (15, 64, 0) + bucket so we verify Ep 2 (`is_preempt_branch=True`) does NOT nested-pause a 2nd level!
         world.blocks[(15, 64, 0)] = "lava"
         world.add_item("bucket", 1)
@@ -1132,6 +1135,8 @@ def test_v2_wild_findings_reconnect_submerged_wall_recon_coords_and_no_copper_de
         assert skills._is_water_covered((6399, 58, -6428)) is True
 
         # 3) `island_recon_sweep` interpolates concrete coordinates around `(6406, -6430)` and uses 0 extra tools
+        world.completed_advs.update({"minecraft:story/iron_tools", "minecraft:story/shiny_gear"})
+        world.blocks[(6406, 63, -6430)] = "grass_block"
         world.add_item("iron_pickaxe", 1)
         wm = WorldMemory()
         recon_t, _ = select_next_target(bot, world_memory=wm, enable_island_recon=True, recon_done=False)
