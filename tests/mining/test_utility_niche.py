@@ -133,3 +133,55 @@ def test_iron_slice_prepares_niche_at_recorded_stair_landing(tmp_path, case):
             assert "utility_niche" not in result
             assert not engine.ledger.utility_niches
             assert [cell for cell, _, _ in world.dig_log] == [ore]
+
+
+@pytest.mark.parametrize("return_floor", ["dry", "flooded", "missing_support"])
+def test_iron_slice_prepares_a_niche_midway_along_a_recorded_stair(monkeypatch, tmp_path, return_floor):
+    route = [(x, 36 - x, 0) for x in range(5)]
+    stand = route[1]
+    origin = [1.5, 35.0, 0.5]
+    world = _MockMineWorld(start_pos=tuple(origin), surface_y=64, dimension="overworld")
+    for x, y, z in route:
+        for height in range(3):
+            world.blocks[x, y + height, z] = "air"
+    if return_floor == "flooded":
+        world.blocks[route[0]] = "water"
+    if return_floor == "missing_support":
+        world.blocks[0, 35, 0] = "air"
+    original_lane = {
+        (x, y + height, z): world.block_at((x, y + height, z))
+        for x, y, z in route for height in (-1, 0, 1, 2)
+    }
+
+    with BotSession("offline", transport=httpx.MockTransport(world.handler)) as bot:
+        skills = MacroSkills(bot)
+        engine = MiningDFSEngine(skills, ledger_path=tmp_path / "ledger.json")
+        skills._mining_dfs = engine
+        assert engine.run(action="status")["ok"]
+        collar = engine._init_collar(route[0], target_y=16, geofence=None, viable_dirs=["east"])
+        tip = engine._create_node(
+            kind="switchback", anchor=route[-1], parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", route[::2]), branches=[],
+        )
+        engine._record_corridor(stand)
+
+        def productive_iron_slice(**kwargs):
+            engine.bot.status()
+            return {"ok": True, "target": "iron", "target_gained": 1, "stop_reason": "quota_reached"}
+
+        monkeypatch.setattr(engine, "_run", productive_iron_slice)
+        result = engine.run(target="iron", goal_count=1, max_duration_s=32)
+        assert world.pos == origin and engine.active_node_id == tip.node_id
+        if return_floor == "dry":
+            niche = result["utility_niche"]
+            placement = tuple(niche["placement"])
+            px, py, pz = placement
+            assert niche["stand"] == list(stand) and placement[:2] == stand[:2] and abs(pz) == 1
+            assert [cell for cell, _, _ in world.dig_log] == [(px, py + 1, pz), placement]
+            assert WorldLedger(engine.ledger.path).utility_niches == [(stand, placement)]
+            assert skills._local_workbench_site(bot.status(), furnace=True) == (list(placement), "air")
+        else:
+            assert "utility_niche" not in result and not world.dig_log
+            assert not engine.ledger.utility_niches
+
+    assert all(world.block_at(cell) == block for cell, block in original_lane.items())

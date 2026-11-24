@@ -284,45 +284,41 @@ class _UtilityNicheMixin:
     def _stair_landing_utility_niche(
         self, origin: tuple[int, int, int], cache: dict[tuple[int, int, int], str],
     ) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
-        node = self.nodes.get(self.active_node_id)
-        if node is None or node.anchor != origin:
-            return None
-        edge = node.edge_from_parent
-        if (
-            edge is None or edge.edge_kind != "stair_down"
-            or len(edge.waypoints) < 2 or edge.waypoints[-1] != origin
-        ):
-            return None
-        axis = DIRECTIONS.get(edge.direction)
-        if axis is None:
-            return None
-        dx, dz = axis
         x, y, z = origin
-        last = edge.waypoints[-2]
-        gap = last[1] - y
-        # A descending edge may store only every second step.
-        if gap not in (1, 2) or last != (x - gap * dx, y + gap, z - gap * dz):
-            return None
-        prior = (x - dx, y + 1, z - dz)
-        for lx, ly, lz in (origin, prior):
-            if (
+        for node in self.nodes.values():
+            edge = node.edge_from_parent
+            if edge is None or edge.edge_kind != "stair_down" or edge.direction not in DIRECTIONS:
+                continue
+            resumed = self._route_at_position(edge.waypoints, origin, edge.edge_kind, probe_terrain=False)
+            if resumed is None or resumed[1] == 0:
+                continue
+            route, index = resumed
+            dx, dz = DIRECTIONS[edge.direction]
+            last = route[index - 1]
+            gap = last[1] - y
+            if gap not in (1, 2) or last != (x - gap * dx, y + gap, z - gap * dz):
+                continue
+            # A descending edge may store only every second step.
+            prior = (x - dx, y + 1, z - dz)
+            if any(
                 self._geofence_blocked(self._active_geofence, lx, lz, action="mine_dfs_utility_niche")
                 or self._get_block_name((lx, ly - 1, lz), cache) not in _NICHE_WALLS
                 or any(self._get_block_name((lx, ly + h, lz), cache) not in PASSABLE_BLOCKS for h in (0, 1, 2))
+                for lx, ly, lz in (origin, prior)
             ):
-                return None
-        for side in (1, -1):
-            placement = self._enclosed_utility_flank(origin, axis, (side * dz, side * dx), cache)
-            if placement is None:
                 continue
-            px, py, pz = placement
-            # An adjacent recorded lane can run above the recess. Keep its support intact.
-            if not any(
-                (px, py + h, pz) in self.known_corridor_positions
-                or self._is_recorded_shaft_position((px, py + h, pz))
-                for h in (0, 1, 2)
-            ):
-                return origin, placement
+            for side in (1, -1):
+                placement = self._enclosed_utility_flank(origin, (dx, dz), (side * dz, side * dx), cache)
+                if placement is None:
+                    continue
+                px, py, pz = placement
+                # Preserve the support of any recorded lane above the recess.
+                if not any(
+                    (px, py + h, pz) in self.known_corridor_positions
+                    or self._is_recorded_shaft_position((px, py + h, pz))
+                    for h in (0, 1, 2)
+                ):
+                    return origin, placement
         return None
 
     def _enclosed_utility_flank(
