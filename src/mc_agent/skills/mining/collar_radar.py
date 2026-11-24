@@ -814,6 +814,7 @@ class _CollarRadarMixin:
         min_hp_ref: list[float],
         allow_retired: bool = False,
         skip_collar: tuple[int, int, int] | None = None,
+        target_blocks: tuple[str, ...] = (),
     ) -> bool:
         """Restore a nearby shaft. A blocked deep rejoin leaves its graph loaded."""
         best_sh: dict[str, Any] | None = None
@@ -943,8 +944,10 @@ class _CollarRadarMixin:
 
         active = self.nodes[self.active_node_id]
         if self._has_stale_descent(self.target_y, observed_layers={point[1] for point in self.radar_targets}):
+            refresh_current = bool(target_blocks) and best_sh.get("target_y") in (self.target_y, str(self.target_y))
             return self._replan_shallower_layer(
                 self.bot.status(), cur_pos, target_y=self.target_y, geofence=self._active_geofence,
+                target_blocks=target_blocks if refresh_current else (), refresh_current=refresh_current,
             )
         if self._should_resume_at_depth(active, cur_pos):
             return self._resume_explore_at_depth(active, cur_pos, min_hp_ref=min_hp_ref)

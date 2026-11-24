@@ -7,6 +7,78 @@ from mc_agent.skills.mining_dfs import BranchSpec, ShaftEdge
 from tests.mining._common import _MiningClock, _MockMineWorld
 
 
+@pytest.mark.parametrize(
+    "case", ["same_layer", "higher_lead", "saved_shaft", "stale_ore", "unsafe_floor", "busy", "upward_switch"],
+)
+def test_stale_radar_descent_can_refresh_the_current_layer_below_its_band(monkeypatch, case):
+    root_pos, tip, ore = (0, 9, -2), (0, 7, 0), (2, 7, 0)
+    if case == "higher_lead":
+        ore = (12, 10, 0)
+    route = [root_pos, (0, 8, -1), tip]
+    world = _MockMineWorld(start_pos=(0.5, 7.0, 0.5), surface_y=64, dimension="overworld")
+    for x, y, z in (*route, (1, 7, 0)):
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    if case != "stale_ore":
+        world.blocks[ore] = "iron_ore"
+        world.blocks[(ore[0] + 1, ore[1], ore[2])] = "air"
+    if case == "unsafe_floor":
+        world.blocks[(0, 6, 0)] = "air"
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+
+    scanned = False
+
+    def handler(request):
+        nonlocal scanned
+        response = world.handler(request)
+        if request.url.path.endswith("/find_blocks"):
+            scanned = True
+        if case == "busy" and scanned and request.url.path.endswith("/status"):
+            payload = response.json()
+            payload["result"]["busy"] = True
+            return httpx.Response(200, json=payload)
+        return response
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        skills = MacroSkills(bot)
+        engine = skills.mining_dfs
+        assert engine.run(action="status")["ok"]
+        engine.target_y = -54 if case == "upward_switch" else 16
+        root = engine._create_node(kind="collar", anchor=root_pos, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = root.node_id
+        incoming = ShaftEdge("stair_down", "south", route)
+        queued = BranchSpec("stair_down", "west", 3, branch_target_y=4)
+        node = engine._create_node(
+            kind="switchback", anchor=tip, parent_id=root.node_id, edge_from_parent=incoming, branches=[queued],
+        )
+        if case == "saved_shaft":
+            engine._archive_current_shaft_to_ledger()
+            engine._clear_active_tree_only()
+        elif case == "stale_ore":
+            engine.ledger.record_ore(ore, "iron_ore", 2)
+
+        result = skills.mine_dfs(target="iron", target_y=16, goal_count=1, max_duration_s=12)
+
+    assert engine.nodes[node.node_id].edge_from_parent == incoming
+    if case in {"same_layer", "saved_shaft"}:
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == world._count("raw_iron") == 1
+        assert engine.target_y == 16
+        assert all(point[1] >= tip[1] for point, _, _ in world.dig_log)
+    elif case == "higher_lead":
+        assert result["dug_count"] > 0 and result["pos_after"][0] > 0.5
+        assert all(point[1] >= tip[1] for point, _, _ in world.dig_log)
+    else:
+        assert not world.dig_log and not world.visited_blocks
+        assert queued.status == "pending"
+        active = next(saved for saved in result["tree"]["nodes"] if saved["node_id"] == node.node_id)
+        assert active["pending_branches"][0]["branch_target_y"] == 4
+        if case == "upward_switch":
+            assert result["stop_reason"] == "layer_switch_upward_refused" and engine.target_y == -54
+        else:
+            assert result["stop_reason"] == "needs_surface_climb"
+            assert result["next_action"] == "return_collar"
+
+
 @pytest.mark.parametrize("landing", ["dry", "no_support", "wet_after_move"])
 def test_shallower_layer_can_resume_from_a_confirmed_side_ledge(monkeypatch, landing):
     collar, start, side = (0, 41, -1), (0, 40, 0), (1, 40, 0)

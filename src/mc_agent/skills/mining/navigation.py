@@ -205,7 +205,7 @@ class _NavigationMixin:
                 "parent_id": n.parent_id,
                 "edge_kind": n.edge_from_parent.edge_kind if n.edge_from_parent else None,
                 "pending_branches": [
-                    {"kind": b.kind, "dir": b.direction, "steps": b.steps}
+                    {"kind": b.kind, "dir": b.direction, "steps": b.steps, "branch_target_y": b.branch_target_y}
                     for b in n.branches
                     if b.status == "pending"
                 ],

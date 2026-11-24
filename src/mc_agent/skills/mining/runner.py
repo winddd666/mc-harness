@@ -506,13 +506,18 @@ class _RunnerMixin:
             result["error"] = fence_error["error"]
         return result
 
-    def _layer_switch_refusal(self, status: dict[str, Any], *, message: str | None = None) -> dict[str, Any]:
+    def _layer_switch_refusal(
+        self, status: dict[str, Any], *, message: str | None = None, refresh_current: bool = False,
+    ) -> dict[str, Any]:
+        if refresh_current:
+            message = "旧的下探目标已失效，当前位置无法确认新的安全采掘路线。请先沿已记路线回撤，再按原目标层重新探查。"
         return {
             "ok": False,
             "requires_replan": True,
             "action": "explore",
             "strategy": self.strategy,
-            "stop_reason": "layer_switch_upward_refused",
+            "stop_reason": "needs_surface_climb" if refresh_current else "layer_switch_upward_refused",
+            **({"next_action": "return_collar"} if refresh_current else {}),
             "pos_before": status.get("raw_pos", status.get("pos")),
             "pos_after": status.get("raw_pos", status.get("pos")),
             "message": message or "当前站位无法确认新层的安全下行或同层路线。请先沿旧井回撤到有支撑的干燥站位，再切换目标层。",
@@ -522,7 +527,7 @@ class _RunnerMixin:
     def _deep_shaft_rejoin_failure(self) -> dict[str, Any]:
         scoped = self._budget_session
         if self._has_stale_descent(self.target_y, observed_layers={point[1] for point in self.radar_targets}):
-            return self._layer_switch_refusal(scoped.last_status if scoped is not None else {})
+            return self._layer_switch_refusal(scoped.last_status if scoped is not None else {}, refresh_current=True)
         return {
             "ok": False,
             "requires_replan": True,
@@ -689,6 +694,7 @@ class _RunnerMixin:
                 }
             self._clear_active_tree_only()
         requested_y = int(profile["target_y"])
+        same_layer = requested_y == self.target_y
         shallower_layer = (
             act == "explore"
             and self.collar_node_id in self.nodes
@@ -836,18 +842,22 @@ class _RunnerMixin:
         )
         if needs_layer_plan:
             replanned = self._replan_shallower_layer(
-                st0, cur_pos, target_y=requested_y, target_blocks=target_blocks if replan_layer else (),
+                st0, cur_pos, target_y=requested_y, target_blocks=target_blocks if replan_layer or same_layer else (),
                 max_tier=max_tier0, geofence=geofence, side_step_deadline=deadline,
+                refresh_current=same_layer,
             )
             latest = self._budget_session.last_status if self._budget_session is not None else st0
             if not replanned:
-                return dict(self._layer_switch_refusal(st0), pos_after=latest.get("raw_pos", latest.get("pos")))
+                return dict(
+                    self._layer_switch_refusal(st0, refresh_current=same_layer),
+                    pos_after=latest.get("raw_pos", latest.get("pos")),
+                )
             cur_pos = _floor_pos(latest["pos"])
 
         # Tree initialization, WorldLedger shaft restoration, or resume from Collar / current node
         if self.collar_node_id is None or self.collar_node_id not in self.nodes:
             # Restore exactly once: this call mutates state, so it must not sit inside a boolean.
-            restored = self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref)
+            restored = self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref, target_blocks=target_blocks)
             climb_floor = self._collar_climb_heights(self.collar_ceiling_y)[1] if self.collar_ceiling_y is not None else cur_pos[1]
             if not restored and self.collar_node_id not in self.nodes and cur_pos[1] < climb_floor:
                 # Automatic ascent heads toward the collar. Retired shafts need an explicit retreat.
@@ -882,7 +892,7 @@ class _RunnerMixin:
                         "tree": self.snapshot(),
                     }
                 cur_pos = _floor_pos(self.bot.status().get("pos") or cur_pos)
-                restored = self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref)
+                restored = self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref, target_blocks=target_blocks)
             if not restored:
                 if self.collar_node_id in self.nodes:
                     return self._deep_shaft_rejoin_failure()
@@ -934,7 +944,7 @@ class _RunnerMixin:
             ):
                 self._archive_current_shaft_to_ledger(mark_exhausted=False)
                 self._clear_active_tree_only()
-                if not self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref):
+                if not self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref, target_blocks=target_blocks):
                     if self.collar_node_id in self.nodes:
                         return self._deep_shaft_rejoin_failure()
                     solid_pos, viable_dirs, anchor_err = self._ensure_solid_collar_anchor(
