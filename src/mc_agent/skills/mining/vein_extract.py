@@ -610,6 +610,7 @@ class _VeinExtractMixin:
         parent_node_id: int,
         cache: dict[tuple[int, int, int], str],
         pickaxe: _CorridorPickaxe | None = None,
+        check_final_stance: Callable[[], None] | None = None,
     ) -> tuple[bool, str | None, list[list[int]], int]:
         mined_ores: list[list[int]] = []
         deferred_added = 0
@@ -620,6 +621,7 @@ class _VeinExtractMixin:
                 parent_node_id=parent_node_id,
                 cache=cache,
                 pickaxe=pickaxe,
+                check_stance=check_final_stance if dpos == cells[-1] else None,
             )
             deferred_added += def_delta
             if was_ore:

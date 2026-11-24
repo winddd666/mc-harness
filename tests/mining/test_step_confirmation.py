@@ -106,6 +106,40 @@ def test_descent_checks_current_footing_after_excavation(monkeypatch, stance, ex
     assert next_step not in engine.known_corridor_positions
 
 
+def test_descent_does_not_dig_floor_after_pickup_moves_onto_it(monkeypatch):
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    start, first_step = (0, 45, 0), (1, 44, 0)
+    next_face, next_floor = (2, 44, 0), (2, 43, 0)
+    displaced_pos = [2.5, 44.0, 0.5]
+    world = _MockMineWorld(start_pos=(0.5, 45.0, 0.5), surface_y=64)
+    world.blocks[start] = world.blocks[(0, 46, 0)] = "air"
+    shifted = False
+    later_actions = []
+
+    def handler(request):
+        nonlocal shifted
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if shifted and endpoint in {"dig", "place", "look", "control", "move_to"}:
+            later_actions.append(endpoint)
+        response = world.handler(request)
+        if endpoint == "dig" and tuple(json.loads(request.content)["pos"]) == next_face:
+            shifted = True
+            world.pos[:] = displaced_pos
+        return response
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine._init_collar(start, target_y=16, geofence=None, viable_dirs=["east"])
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20, strategy="fishbone")
+
+    assert shifted and not later_actions
+    assert result["stop_reason"] == "unsafe_stance" and result["pos_after"] == displaced_pos
+    assert world.block_at(next_floor) == "stone"
+    tip = engine.nodes[engine.active_node_id]
+    assert tip.anchor == first_step
+    assert tip.edge_from_parent.waypoints == [start, first_step]
+
+
 @pytest.mark.parametrize("arrived", [False, True])
 def test_excavated_descent_stops_on_damage_observed_after_move(monkeypatch, arrived):
     monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)

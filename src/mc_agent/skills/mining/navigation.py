@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from mc_agent.skills.mining._budget import _MiningDeadline, _MiningStepDamage
 from mc_agent.skills.mining._base import (
     deque,
@@ -484,6 +486,7 @@ class _NavigationMixin:
         parent_node_id: int,
         cache: dict[tuple[int, int, int], str],
         pickaxe: _CorridorPickaxe | None = None,
+        check_stance: Callable[[], None] | None = None,
     ) -> tuple[bool, str | None, bool, int]:
         """Dig one corridor cell safely; if it is a tracked ore, verify real drop pickup."""
         deferred_added = 0
@@ -531,6 +534,8 @@ class _NavigationMixin:
             should_collect = bool(is_tracked or collect_rock)
             retried_tool = False
             while True:
+                if check_stance is not None:
+                    check_stance()
                 try:
                     self.bot.call("dig", {"pos": [dpos[0], dpos[1], dpos[2]], "collect": should_collect, "stop_on": ["hurt", "death"]})
                     if pickaxe is not None and pickaxe.remaining:
