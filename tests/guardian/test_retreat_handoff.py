@@ -8,7 +8,7 @@ from mc_agent.bot import BotSession
 from mc_agent.harness.events import EventSink
 from mc_agent.harness.guardian import GenerationGuard
 from mc_agent.harness.mc_tools import McToolset
-from mc_agent.skills.combat_env import CombatEnv
+from mc_agent.skills.combat_env import CombatControllerSlot, CombatEnv
 from mc_agent.skills.mining_dfs import ShaftEdge, ShaftNode
 
 
@@ -287,6 +287,73 @@ def test_bug152_rechecks_ground_after_zero_progress_airborne_refusal(monkeypatch
         assert result["reason"] == "unsafe_landing" and result["moved_dist"] == 0.0
         assert result.get("respawned", False) is (scene == "new_life")
         assert bot.writes == (["look", "control"] if scene == "after_control" else [])
+
+
+@pytest.mark.parametrize("scene", [
+    "ranged_landing", "melee_landing", "still_airborne", "new_life", "water", "changed_target", "distant_shooter",
+])
+def test_bug152_pre_hurt_retreat_reprobes_a_confirmed_late_landing(monkeypatch, scene):
+    airborne, grounded = [4.5, 72.2, 3619.5], [4.6, 72, 3619.5]
+    melee = scene == "melee_landing"
+    distance = 6.5 if scene == "distant_shooter" else 1.4 if melee else 0.9
+    primary = {
+        "id": 82, "name": "zombie" if melee else "skeleton", "dist": distance,
+        "pos": [airborne[0] + distance, 72, 3619.5], "blocked_by_wall": False,
+    }
+    bot = RetreatBot()
+    bot.state.update(
+        pos=airborne, on_ground=False, health=12 if melee else 17, in_water=False, in_lava=False,
+        nearest_hostile=primary, held={"name": "wooden_sword"}, last_death={"t": 1},
+    )
+    original_call = bot.call
+    landing_reads, probes = [], []
+
+    def call(endpoint, body=None, **kwargs):
+        if endpoint == "inventory":
+            return {"items": [{"name": "wooden_sword", "count": 1}]}
+        if endpoint == "get_entities":
+            extra = [{"id": i, "name": "zombie", "dist": 4, "pos": [8, 72, 3619.5]} for i in (83, 84)] if melee else []
+            return {"entities": [primary, *extra]}
+        if endpoint == "control" and not (body or {}).get("forward"):
+            return {"ok": True}
+        if endpoint == "status" and kwargs.get("allow_reauth") is False and bot.state["on_ground"] is False:
+            landing_reads.append(endpoint)
+            if len(landing_reads) == 4 and scene != "still_airborne":
+                bot.state.update(pos=grounded, on_ground=True)
+                if scene == "new_life":
+                    bot.state["last_death"] = {"t": 2}
+                if scene == "water":
+                    bot.state["in_water"] = True
+                if scene == "changed_target":
+                    bot.state["nearest_hostile"] = {**primary, "id": 83}
+        return original_call(endpoint, body, **kwargs)
+
+    def probe(origin, _yaw, _distance, **_options):
+        probes.append(origin)
+        return 72, False
+
+    env = CombatEnv(bot)
+    monkeypatch.setattr(bot, "call", call)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    monkeypatch.setattr(env, "arena_snapshot", lambda *_args: {"enclosure": "surface"})
+    monkeypatch.setattr(env, "probe_retreat", probe)
+
+    outcome = CombatControllerSlot().handle(env, {
+        "source": "pre_hurt_melee" if melee else "pre_hurt_ranged",
+        "primary_type": primary["name"], "primary_entity_id": primary["id"],
+        "primary_pos": primary["pos"], "distance": distance,
+    })
+
+    retreat, = [action for action in outcome["actions"] if action["action"] == "flee"]
+    movements = [action for action in bot.writes if action in {"look", "control"}]
+    if scene in {"ranged_landing", "melee_landing"}:
+        assert retreat["ok"] and retreat["replanned_after_knockback"]
+        assert retreat["retreat_replan_reason"] == "unsafe_landing"
+        assert probes == [grounded] and movements == ["look", "control"]
+    else:
+        assert not retreat["ok"] and not probes and not movements
+        assert bool(retreat.get("respawned")) is (scene == "new_life")
+    assert len(landing_reads) == (3 if scene == "distant_shooter" else 4)
 
 
 @pytest.mark.parametrize("during_probe", ["dry", "lava", "new_life"])

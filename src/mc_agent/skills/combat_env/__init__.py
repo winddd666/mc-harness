@@ -226,7 +226,7 @@ class CombatEnv(
 
     def flee_with_knockback_recheck(
         self, threat_pos: Sequence[float] | None, *, knockback_origin: dict[str, Any] | None,
-        deadline: float, **options: Any,
+        deadline: float, expected_target_id: int | None = None, **options: Any,
     ) -> dict[str, Any]:
         """Replan once when knockback settles after the first route was rejected before moving."""
         if knockback_origin and not any(knockback_origin.get(key) for key in ("in_water", "in_lava", "submerged")):
@@ -254,9 +254,13 @@ class CombatEnv(
         if _respawned_since(knockback_origin, landing):
             return {**retreat, "respawned": True, "requires_replan": True}
         health = landing.get("health")
+        nearest = landing.get("nearest_hostile")
         if (
             not (isinstance(health, (int, float)) and health > 0) or landing.get("submerged")
             or not self._on_same_footing({**knockback_origin, "pos": point}, landing, max_shift=0.3 if late_landing else 0.2)
+            or (expected_target_id is not None and (
+                not isinstance(nearest, dict) or nearest.get("id") != expected_target_id or nearest.get("blocked_by_wall")
+            ))
         ):
             return retreat
 
@@ -264,7 +268,7 @@ class CombatEnv(
             threat_pos, **options, allow_shaft_seal=False, allow_second_leg=False,
             terrain_deadline=min(deadline - 0.65, time.monotonic() + 0.6),
         )
-        return {**retried, "replanned_after_knockback": True}
+        return {**retried, "replanned_after_knockback": True, "retreat_replan_reason": retreat["reason"]}
 
 
     def powder_snow_contacts(self, status: dict[str, Any], *, deadline: float) -> set[tuple[int, int, int]]:

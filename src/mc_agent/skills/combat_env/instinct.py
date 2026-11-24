@@ -1373,12 +1373,21 @@ class SubcorticalInstinctController:
                                 pos, shooters, max_distance=12.0,
                             )
                         ]
-                    same_life_retreat = exposed_melee or _clean_block_name(st.get("dimension")) == "the_nether"
+                    dimension = _clean_block_name(st.get("dimension"))
+                    close_shooter_warning = trigger.get("source") == "pre_hurt_ranged" and mob_name in RANGED_MOBS
+                    recheck_after_landing = (
+                        dimension == "overworld" and not has_shield and isinstance(mob_id, int) and mob_id == trig_id
+                        and 0 < mob_dist <= 3.5 and (exposed_melee or close_shooter_warning)
+                        and not (primary or {}).get("blocked_by_wall")
+                    )
+                    same_life_retreat = exposed_melee or recheck_after_landing or dimension == "the_nether"
                     check_landing_under_attack = exposed_melee or (
                         st.get("on_ground") is False and trigger.get("source") == "tool_interrupted_hurt"
                     )
-                    fl = env.flee(
+                    fl = env.flee_with_knockback_recheck(
                         mob_pos, distance=14.0, urgent=True, **blast_options,
+                        knockback_origin=st if recheck_after_landing else None, deadline=deadline,
+                        expected_target_id=mob_id if recheck_after_landing else None,
                         wait_for_ground=mob_name in RANGED_MOBS or hp <= 10.0 or not has_weapon or check_landing_under_attack,
                         **({"expected_life": (st.get("dimension"), st.get("last_death"))} if same_life_retreat else {}),
                         **({"use_nearest_hostile": False} if not trigger_is_eligible else {}),
@@ -1399,6 +1408,7 @@ class SubcorticalInstinctController:
                             "action": "flee", "ok": flee_ok, "moved": fl.get("moved_dist"),
                             **({"reason": fl["reason"]} if fl.get("reason") else {}),
                             **({"respawned": True} if fl.get("respawned") else {}),
+                            **{key: fl[key] for key in ("replanned_after_knockback", "retreat_replan_reason") if key in fl},
                         })
                         self._recent_flee_streak += 1
                         self._last_flee_at = now_flee
