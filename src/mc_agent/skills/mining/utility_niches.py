@@ -7,7 +7,7 @@ from typing import Any
 
 from mc_agent.errors import ApiError
 
-from ._base import AIR_BLOCKS, PICKAXE_TIERS, _extract_item_remaining_durability, _floor_pos
+from ._base import AIR_BLOCKS, DIRECTIONS, PASSABLE_BLOCKS, PICKAXE_TIERS, _extract_item_remaining_durability, _floor_pos
 from ._budget import _BudgetSession, _MiningMovementInterrupted
 
 # These blocks are recognized as stable enclosure by the workbench skill.
@@ -106,6 +106,50 @@ class _UtilityNicheMixin:
                     sx, sz = side * dz, side * dx
                     if placement := self._enclosed_utility_flank(stand, (dx, dz), (sx, sz), cache):
                         return stand, placement
+        return self._stair_landing_utility_niche(origin, cache)
+
+    def _stair_landing_utility_niche(
+        self, origin: tuple[int, int, int], cache: dict[tuple[int, int, int], str],
+    ) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
+        node = self.nodes.get(self.active_node_id)
+        if node is None or node.anchor != origin:
+            return None
+        edge = node.edge_from_parent
+        if (
+            edge is None or edge.edge_kind != "stair_down"
+            or len(edge.waypoints) < 2 or edge.waypoints[-1] != origin
+        ):
+            return None
+        axis = DIRECTIONS.get(edge.direction)
+        if axis is None:
+            return None
+        dx, dz = axis
+        x, y, z = origin
+        last = edge.waypoints[-2]
+        gap = last[1] - y
+        # A descending edge may store only every second step.
+        if gap not in (1, 2) or last != (x - gap * dx, y + gap, z - gap * dz):
+            return None
+        prior = (x - dx, y + 1, z - dz)
+        for lx, ly, lz in (origin, prior):
+            if (
+                self._geofence_blocked(self._active_geofence, lx, lz, action="mine_dfs_utility_niche")
+                or self._get_block_name((lx, ly - 1, lz), cache) not in _NICHE_WALLS
+                or any(self._get_block_name((lx, ly + h, lz), cache) not in PASSABLE_BLOCKS for h in (0, 1, 2))
+            ):
+                return None
+        for side in (1, -1):
+            placement = self._enclosed_utility_flank(origin, axis, (side * dz, side * dx), cache)
+            if placement is None:
+                continue
+            px, py, pz = placement
+            # An adjacent recorded lane can run above the recess. Keep its support intact.
+            if not any(
+                (px, py + h, pz) in self.known_corridor_positions
+                or self._is_recorded_shaft_position((px, py + h, pz))
+                for h in (0, 1, 2)
+            ):
+                return origin, placement
         return None
 
     def _enclosed_utility_flank(
