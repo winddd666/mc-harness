@@ -55,7 +55,7 @@ WT_ROOT = pathlib.Path(__file__).resolve().parents[1]
 MAIN_ROOT = pathlib.Path("/home/xzq/projects/mc")
 sys.path.insert(0, str(WT_ROOT / "src"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from bare_iron_course import _bare_iron_dfs_budget, _guard_bare_iron_crafting  # noqa: E402
+from bare_iron_course import _bare_iron_dfs_budget, _guard_bare_iron_crafting, _install_bare_drop_recovery_guidance  # noqa: E402
 from combat_drill_scenes import COMBAT_DRILL_FOCUS, COMBAT_DRILL_STAGES, combat_drill_ground_cmds, combat_drill_loadout_cmds  # noqa: E402
 
 BOT = "MapTest_01"
@@ -3747,6 +3747,7 @@ def _run_live(args: argparse.Namespace) -> int:
             return True
 
         if args.stage == "bare":
+            _install_bare_drop_recovery_guidance(bot)
             _install_bare_stone_guidance()
             _install_bare_iron_guidance()
             _install_dfs_course_guard(toolset, IRON_TOOLS, "iron", 16)

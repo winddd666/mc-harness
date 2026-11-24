@@ -1,7 +1,8 @@
-"""Inventory and crafting guards for the bare first-iron lesson."""
+"""Inventory, crafting, and equipment recovery guidance for bare lessons."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 from collections.abc import Callable
@@ -9,6 +10,29 @@ from typing import Any
 
 
 SURFACE_PREP_Y = 52
+
+
+def _install_bare_drop_recovery_guidance(scene_bot: Any) -> None:
+    """Expose verified pickup and inventory tools to the bare recovery course."""
+    from mc_agent.harness import curriculum
+
+    select_next_target = curriculum.select_next_target
+
+    def select_with_recovery_tools(bot: Any, **kwargs: Any):
+        target, frontier = select_next_target(bot, **kwargs)
+        if bot is not scene_bot or target.key != "recover_death_drop":
+            return target, frontier
+        task = target.task + (
+            "临近掉落物后先用 mc_inventory 记下持有量，"
+            "再用 mc_get_entities(types=['item'], radius=6) 核对仍在地面的镐、盾或铁料。"
+            "确认有安全近路时，按所见物品名定向拾取，例如 mc_skill_collect_drops(radius=6, item_types=['stone_pickaxe'])。"
+            "掉落坐标用于定位实体和接近拾取。遇高差、隔墙、水或近敌且无安全路线时结束回收。"
+            "回收后再用 mc_inventory 核对装备或材料是否实际入包。"
+        )
+        tools = tuple(dict.fromkeys((*target.extra_tools, "mc_skill_collect_drops", "mc_inventory")))
+        return dataclasses.replace(target, task=task, extra_tools=tools), frontier
+
+    curriculum.select_next_target = select_with_recovery_tools
 
 
 def _read_observation(toolset: Any, endpoint: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
