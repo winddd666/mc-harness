@@ -54,3 +54,52 @@ def test_exhausted_radar_spine_probes_a_dry_descent_before_stopping(monkeypatch,
     else:
         assert result["stop_reason"] == "shaft_rejoin_blocked"
         assert not world.dig_log and not world.visited_blocks
+
+
+@pytest.mark.parametrize("lead", ["dry", "blocked", "absent"])
+def test_exhausted_final_stair_can_follow_a_same_level_radar_lead(monkeypatch, lead):
+    """W45 HY4 stopped at Y19 with both descents rejected and iron eight blocks north."""
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    origin, ore = (0, 19, 0), (0, 19, -8)
+    world = _MockMineWorld(start_pos=(0.5, 19.0, 0.5), surface_y=64)
+    return_route = [(step - 17, 36 - step, 0) for step in range(18)]
+    for x, y, z in return_route:
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    for z in (-1, 1):
+        world.blocks[0, 18, z] = "bedrock"
+    if lead != "absent":
+        world.blocks[ore] = "iron_ore"
+        world.blocks[0, 19, -9] = "air"
+    if lead == "blocked":
+        world.blocks[0, 19, -1] = world.blocks[0, 20, -1] = "bedrock"
+
+    with BotSession("offline", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(
+            kind="collar", anchor=return_route[0], parent_id=None, edge_from_parent=None,
+            branches=[BranchSpec("stair_down", "west", 20, branch_target_y=16)],
+        )
+        engine.collar_node_id = collar.node_id
+        tip = engine._create_node(
+            kind="switchback", anchor=origin, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", return_route),
+            branches=[
+                BranchSpec(
+                    "stair_down", direction, 3, status="pruned", prune_reason="cave_or_drop_ahead",
+                    offset_tried=True, branch_target_y=16,
+                )
+                for direction in ("north", "south")
+            ],
+        )
+        result = engine.run(target="iron", target_y=16, goal_count=1, strategy="radar", max_duration_s=20)
+
+    assert engine.collar_node_id == collar.node_id and tip.edge_from_parent.waypoints == return_route
+    assert all(y == 19 for _, y, _ in world.visited_blocks)
+    if lead == "dry":
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == world._count("raw_iron") == 1
+        assert any(point == ore for point, _, _ in world.dig_log)
+    else:
+        assert result["stop_reason"] == "shaft_rejoin_blocked"
+        assert not world.dig_log and not world.visited_blocks

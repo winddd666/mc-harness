@@ -292,6 +292,36 @@ class _CollarRadarMixin:
         return float(vx * dx + vz * dz)
 
 
+    def _queue_final_stair_ore_branch(
+        self, node: ShaftNode, incoming: ShaftEdge, *, target_blocks: tuple[str, ...],
+        geofence: Any, min_hp: float,
+    ) -> bool:
+        """Follow one nearby radar lead from a spent stair without climbing back."""
+        if (
+            not self.surgical_enabled or (self.locked_cluster or {}).get("mob_nearby")
+            or any(branch.kind == "spine_forward" for branch in node.branches)
+        ):
+            return False
+        anchor = node.anchor
+        ore = self._best_radar_target_for_anchor(anchor, at_spine=True)
+        if ore is None or abs(ore[1] - anchor[1]) > SCAN_BAND or math.dist(ore, anchor) > VEIN_HOOK_RADAR_RADIUS:
+            return False
+        try:
+            stance = self.bot.status()
+            if (
+                self._short_walk_stance_error(stance, min_hp) or stance.get("busy") or _floor_pos(stance["pos"]) != anchor
+                or not self._level_walk_is_clear(anchor, anchor) or self._get_block_name(ore) not in target_blocks
+            ):
+                return False
+        except ApiError:
+            return False
+        for candidate in self._spine_branches(incoming.direction, anchor, geofence):
+            if candidate.kind == "spine_forward" and self._radar_direction_projection(anchor, candidate.direction, at_spine=True) > 0:
+                node.branches.append(candidate)
+                return True
+        return False
+
+
     def _probe_collar_dirs(
         self,
         anchor: tuple[int, int, int],
