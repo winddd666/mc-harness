@@ -112,6 +112,7 @@ from mc_agent.skills.macro._base import (
     _SkillDeadline,
     _SkillBudgetSession,
 )
+from .unstick_exit import _confirm_short_unstick_exit, _same_usable_stance, _short_unstick_target
 
 
 class _EscapeUnstickMixin:
@@ -715,7 +716,30 @@ class _EscapeUnstickMixin:
                     exit_move = {"forward": True, "jump": route[1], "yaw": yaw, "ms": 350, "stop_on": []}
                     break
 
-        if exit_move is not None and not timed_out:
+        short_target = None
+        if exit_move is None and not timed_out:
+            short_target = _short_unstick_target(self.bot, self.geofence, st, exit_status, deadline)
+
+        st_after = exit_status
+        short_dispatched = False
+        if short_target is not None:
+            try:
+                current = _read_status()
+                st_after = current
+                milliseconds = min(1500, int((deadline - time.monotonic() - 0.2) * 1000))
+                if (
+                    _same_usable_stance(exit_status, current) and math.dist(current["pos"], exit_pos) <= 0.18
+                    and milliseconds >= 150
+                ):
+                    x, y, z = short_target
+                    short_dispatched = True
+                    mv_res = _call("move_to", {
+                        "x": x, "y": y, "z": z, "range": 0.2, "timeout": milliseconds,
+                        "stop_on": ["hurt", "death"],
+                    }, cap=2.0)
+            except (_UnstickDeadline, ApiError, httpx.HTTPError) as err:
+                mv_res = {"error": getattr(err, "code", "movement_not_confirmed")}
+        elif exit_move is not None and not timed_out:
             try:
                 mv_res = _call("control", exit_move, cap=3.0)
             except _UnstickDeadline:
@@ -723,28 +747,33 @@ class _EscapeUnstickMixin:
             except ApiError as err:
                 mv_res = {"error": err.code, "message": err.message}
 
-        st_after = exit_status
-        if exit_move is not None and not timed_out:
+        if (exit_move is not None or short_dispatched) and not timed_out:
             try:
                 st_after = _read_status()
             except (_UnstickDeadline, ApiError, httpx.HTTPError):
                 pass
+        short_confirmed = (
+            short_target is not None and short_dispatched and not timed_out and not mv_res.get("interrupted_by")
+            and _confirm_short_unstick_exit(self.bot, self.geofence, exit_status, st_after, short_target, deadline)
+        )
         result = {
-            "ok": bool(dug) or exit_move is not None and not timed_out,
+            "ok": bool(dug) or short_confirmed or exit_move is not None and not timed_out,
             "foot_block_before": [bx, by, bz],
             "hitbox_xs": xs,
             "hitbox_zs": zs,
             "pos_before": pos_before,
             "pos_after": st_after.get("pos") or mv_res.get("pos") or pos_before,
             "dug": dug,
-            "control": mv_res,
+            "control": mv_res if exit_move is not None else {},
         }
-        if exit_move is None and not timed_out:
+        if short_target is not None:
+            result.update(exit_target=short_target, exit_confirmed=short_confirmed, move=mv_res)
+        if exit_move is None and not short_confirmed and not timed_out:
             result["ok"] = False
             result["requires_replan"] = True
             result["error"] = {
-                "code": "unsafe_landing",
-                "message": "四个方向都未确认安全落脚点。请检查当前位置，再选择有支撑的路线。",
+                "code": "movement_not_confirmed" if short_target is not None else "unsafe_landing",
+                "message": "未确认到达安全落脚点。请检查当前位置，再选择有支撑的路线。",
             }
         return _finish(result)
 

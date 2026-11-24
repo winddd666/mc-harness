@@ -116,6 +116,7 @@ from mc_agent.skills.macro._base import (
     _SkillDeadline,
     _SkillBudgetSession,
 )
+from .log_targets import _HarvestLogTargets, _reachable_log_column
 
 
 def _pickup_displacement(before: dict[str, Any], after: dict[str, Any]) -> float:
@@ -552,55 +553,6 @@ class _GatherMixin:
         return result
 
 
-    def _reachable_log_column(
-        self,
-        target: dict[str, Any],
-        candidates: list[dict[str, Any]],
-        standing: list[float],
-        count: int,
-        deadline: float,
-    ) -> list[dict[str, Any]]:
-        x, y, z = target["pos"]
-        by_pos = {tuple(row["pos"]): row for row in candidates if row.get("name") == target.get("name")}
-        column = [target]
-        for dy in range(1, min(count, 4)):
-            next_log = by_pos.get((x, y + dy, z))
-            if next_log is None:
-                break
-            column.append(next_log)
-        if len(column) == 1:
-            return column
-
-        def reachable(pos: list[float]) -> bool:
-            # The dig endpoint skips pathfinding when the block is already within four blocks.
-            return (math.floor(pos[0]), math.floor(pos[2])) != (x, z) and all(
-                math.dist(pos, row["pos"]) <= 4.0 for row in column
-            )
-
-        if reachable(standing):
-            return column
-        tx, tz = x + 0.5, z + 0.5
-        if self.geofence and self.geofence.check_point(tx, tz, action="mc_skill_harvest_logs"):
-            return [target]
-        remaining = min(8.0, deadline - time.monotonic())
-        if remaining <= 2.0:
-            return [target]
-        try:
-            moved = self.bot.call(
-                "move_to",
-                {"x": tx, "z": tz, "range": 1.5, "timeout": int((remaining - 0.5) * 1000), "stop_on": ["hurt", "death"]},
-                timeout_s=remaining,
-            )
-        except ApiError as exc:
-            if exc.code in _TRANSIENT_BLOCK_ERRORS:
-                return [target]
-            raise
-        if moved.get("interrupted_by"):
-            raise ApiError(code="interrupted", message="接近树干时移动被中断。")
-        pos = moved.get("pos") or self.bot.status().get("pos")
-        return column if isinstance(pos, list) and len(pos) == 3 and reachable(pos) else [target]
-
-
     def _approach_elevated_log(
         self, session: _SkillBudgetSession, before: dict[str, Any], log: list[int],
     ) -> dict[str, Any]:
@@ -731,6 +683,7 @@ class _GatherMixin:
         log_approach: dict[str, Any] | None = None
         trunk_queue: list[dict[str, Any]] = []
         unreachable_columns: set[tuple[int, int]] = set()
+        log_targets = _HarvestLogTargets(session, self._failed_log_columns) if approach_elevated_logs and session else None
         try:
             dig_call_params = inspect.signature(self.bot.call).parameters
             dig_supports_timeout = "timeout_s" in dig_call_params or any(
@@ -767,17 +720,6 @@ class _GatherMixin:
                 standing = st.get("pos") or [0, 64, 0]
                 bot_y = float(standing[1])
                 feet_y = math.floor(bot_y)
-                if (
-                    approach_elevated_logs and session is not None and st.get("pos")
-                    and normalize_dimension(st.get("dimension")) == "overworld"
-                    and all(b["pos"][1] > bot_y + above_tol and math.dist(standing, b["pos"]) > 4.0 for b in candidates)
-                ):
-                    if dug_count == 0 and log_approach is None:
-                        nearest = min(candidates, key=lambda b: math.dist(standing, b["pos"]))
-                        log_approach = self._approach_elevated_log(session, st, nearest["pos"])
-                        if log_approach["moved"]:
-                            continue
-                    break
                 candidates.sort(
                     key=lambda b: (
                         harvesting_logs and not feet_y <= float(b["pos"][1]) <= feet_y + 1,
@@ -790,6 +732,21 @@ class _GatherMixin:
                         + (4.5 * abs(float(b["pos"][1]) - feet_y) if harvesting_logs else 0.0),
                     )
                 )
+                if log_targets is not None and st.get("pos"):
+                    candidates = log_targets.select(candidates, st, above_tol)
+                    if not candidates:
+                        break
+                    if normalize_dimension(st.get("dimension")) == "overworld" and all(
+                        b["pos"][1] > bot_y + above_tol and math.dist(standing, b["pos"]) > 4.0 for b in candidates
+                    ):
+                        if dug_count == 0 and log_approach is None:
+                            nearest = min(candidates, key=lambda b: math.dist(standing, b["pos"]))
+                            log_approach = self._approach_elevated_log(session, st, nearest["pos"])
+                            if log_approach["moved"]:
+                                continue
+                            if log_approach.get("reason") in SURFACE_SCOUT_PATH_ERRORS | {"unsafe_landing", "move_not_confirmed"}:
+                                log_targets.remember_failure(st, nearest["pos"])
+                        break
                 target = None
                 for cand in candidates:
                     cpos = tuple(cand["pos"])
@@ -806,7 +763,9 @@ class _GatherMixin:
                 if target is None:
                     break
                 if harvesting_logs and count - dug_count > 1:
-                    trunk_queue = self._reachable_log_column(target, candidates, standing, count - dug_count, mine_deadline)[1:]
+                    trunk_queue = _reachable_log_column(
+                        self.bot, self.geofence, target, candidates, standing, count - dug_count, mine_deadline,
+                    )[1:]
             pos = tuple(target["pos"])
             remaining = mine_deadline - time.monotonic()
             if remaining <= 1.0:
@@ -915,6 +874,8 @@ class _GatherMixin:
                         avoid_secs = 60.0
                         column = (pos[0], pos[2])
                         unreachable_columns.add(column)
+                        if log_targets is not None:
+                            log_targets.remember_failure(st, pos)
                         for log in candidates:
                             log_pos = tuple(log["pos"])
                             if log_pos != pos and log_pos[::2] == column:
@@ -1093,6 +1054,13 @@ class _GatherMixin:
             out["message"] = (
                 "已连续 4 次未能挖到选中的原木。请用 mc_move_to 换到附近树干旁或更换站位，再采集低处原木。"
             )
+        if log_targets is not None and (skipped_logs := log_targets.skipped()):
+            out["log_selection"] = skipped_logs
+            if out.get("error") == "no_targets_available":
+                out.update(
+                    error="unreachable_targets", stop_reason="unreachable_targets",
+                    message="候选原木悬空或树柱仍在避让期。请换站位寻找低处树干。",
+                )
         if log_approach is not None:
             out["log_approach"] = log_approach
             if dug_count == 0:
@@ -1124,6 +1092,8 @@ class _GatherMixin:
         cleanup_inventory: bool = False,
     ) -> dict[str, Any]:
         """Gather logs or nether stems within a shared skill budget."""
+        if not hasattr(self, "_failed_log_columns"):
+            self._failed_log_columns = {}
         result = self._gather_with_budget(
             max_duration_s, lambda skills: skills._harvest_logs(target_logs, radius),
             cleanup_inventory=cleanup_inventory,

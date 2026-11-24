@@ -331,7 +331,7 @@ class _CraftingMixin:
     ) -> dict[str, Any]:
         if any(error.context.get(key) for key in ("done", "gained", "crafted")):
             raise error
-        if self._step_to_nether_workbench(table.get("pos") or error.context.get("table")):
+        if self._step_to_workbench(table.get("pos") or error.context.get("table"), dimension="the_nether"):
             try:
                 return self._safe_craft(item, count)
             except ApiError as err:
@@ -344,6 +344,38 @@ class _CraftingMixin:
             force_recarve=True, target_item=item, temporary_tables=temporary_tables, reserved_planks=reserved_planks,
         )
         return self._safe_craft(item, count) if replacement.get("ok") else replacement
+
+
+    def _craft_with_overworld_workbench_recovery(
+        self, item: str, count: int, selected: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        try:
+            return self._safe_craft(item, count)
+        except ApiError as error:
+            reported = error.context.get("table")
+            if (
+                selected is None or normalize_dimension(selected.get("dimension")) != "overworld"
+                or error.code != "no_window" or not isinstance(reported, (list, tuple))
+                or len(reported) != 3 or not all(type(value) is int for value in reported)
+            ):
+                raise
+
+            if any(error.context.get(key) for key in ("done", "gained", "crafted")):
+                return {**error.context, "ok": False, "error": error.code, "message": error.message, "requires_replan": True}
+            if not self._step_to_workbench(reported, dimension="overworld"):
+                return {
+                    **error.context, "ok": False, "error": error.code, "requires_replan": True,
+                    "message": "当前无法确认安全接近服务端选中的工作台。请核对该台和可落脚的邻位，再合成。",
+                }
+            try:
+                return {**self._safe_craft(item, count), "workbench_approached": list(reported)}
+            except ApiError as retry_error:
+                if retry_error.code not in _WORKBENCH_OPEN_ERRORS:
+                    raise
+                return {
+                    **retry_error.context, "ok": False, "error": retry_error.code, "requires_replan": True,
+                    "message": retry_error.message, "workbench_approached": list(reported),
+                }
 
 
     def _craft_gear(self, item: str, count: int, temporary_tables: list[list[int]]) -> dict[str, Any]:
@@ -490,7 +522,7 @@ class _CraftingMixin:
                     }
 
         try:
-            craft_res = self._safe_craft(item, count)
+            craft_res = self._craft_with_overworld_workbench_recovery(item, count, table_res)
         except ApiError as err:
             if err.code == "missing_ingredients" and "server placed no result" in err.message:
                 return self._classify_craft_no_result(item, count, prepared, err.message)

@@ -1262,7 +1262,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
         return self._no_safe_utility_position()
 
 
-    def _step_to_nether_workbench(self, table: Any) -> bool:
+    def _step_to_workbench(self, table: Any, *, dimension: str) -> bool:
         from ..combat_env import CombatEnv
 
         status = self.bot.status()
@@ -1270,8 +1270,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
         if (
             not isinstance(table, (list, tuple)) or len(table) != 3 or not origin
             or status.get("on_ground") is not True or status.get("alive") is False
-            or status.get("in_water") or status.get("in_lava")
-            or normalize_dimension(status.get("dimension")) != "the_nether"
+            or status.get("ready") is False or status.get("busy") or status.get("in_water") or status.get("in_lava")
+            or not status.get("dimension") or normalize_dimension(status.get("dimension")) != dimension
         ):
             return False
         x, y, z = map(int, table)
@@ -1295,6 +1295,11 @@ class _InventoryStationMixin(_WorkbenchMixin):
             destination = (tx, route[0], tz)
             if not terrain.has_los(destination, (x + 0.5, y, z + 0.5), dst_height=0.85)["clear"]:
                 continue
+            current = self.bot.status()
+            if any(current.get(key) != status.get(key) for key in (
+                "pos", "on_ground", "dimension", "last_death", "health", "in_water", "in_lava",
+            )) or current.get("ready") is False or current.get("alive") is False or current.get("busy"):
+                return False
             try:
                 moved = self.bot.call("move_to", {
                     "x": tx, "y": route[0], "z": tz, "range": 0.4, "timeout": 1500, "stop_on": ["hurt", "death"],
@@ -1307,13 +1312,20 @@ class _InventoryStationMixin(_WorkbenchMixin):
                 raise ApiError("interrupted", "接近工作台时移动中断。")
             after = self.bot.status()
             reached = after.get("pos")
-            if after.get("alive") is False or after.get("last_death") != status.get("last_death"):
+            hp_before, hp_after = status.get("health"), after.get("health")
+            if (
+                after.get("alive") is False or after.get("last_death") != status.get("last_death")
+                or (isinstance(hp_before, (int, float)) and isinstance(hp_after, (int, float)) and hp_after < hp_before)
+            ):
                 raise ApiError("interrupted", "接近工作台时存活状态发生变化。")
+            terrain.invalidate_block_cache()
             return bool(
                 reached and math.dist(reached[:3], destination) <= 0.6 and after.get("on_ground") is True
                 and not after.get("in_water") and not after.get("in_lava")
-                and normalize_dimension(after.get("dimension")) == "the_nether"
+                and after.get("ready") is not False and not after.get("busy")
+                and after.get("dimension") and normalize_dimension(after.get("dimension")) == dimension
                 and _cached_block_name(self.bot, x, y, z) == "crafting_table"
+                and (dimension != "overworld" or terrain.has_safe_footing(reached))
             )
         return False
 
@@ -1352,7 +1364,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
                 self._record_utility_in_ledger("crafting_table", pos, st)
                 if dim == "the_nether":
                     center = [coord + 0.5 for coord in pos]
-                    if math.dist((st.get("pos") or [px, py, pz])[:3], center) <= 3.2 or self._step_to_nether_workbench(pos):
+                    if math.dist((st.get("pos") or [px, py, pz])[:3], center) <= 3.2 or self._step_to_workbench(pos, dimension=dim):
                         return {"ok": True, "reused": True, "pos": pos, "dimension": dim}
                 elif float(nearest.get("dist", 99)) > 3.2 and pos:
                     try:
@@ -1446,7 +1458,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
 
                 for cand_pos in distant_candidates[:2]:
                     if dim == "the_nether":
-                        if self._step_to_nether_workbench(cand_pos):
+                        if self._step_to_workbench(cand_pos, dimension=dim):
                             return {"ok": True, "reused": True, "pos": cand_pos, "dimension": dim}
                     elif self._navigate_to_distant_table(cand_pos, cur_hp=cur_hp, expected_dimension=st.get("dimension")):
                         return {"ok": True, "reused": True, "pos": cand_pos}
