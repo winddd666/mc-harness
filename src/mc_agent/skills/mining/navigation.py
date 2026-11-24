@@ -205,7 +205,7 @@ class _NavigationMixin:
                 "parent_id": n.parent_id,
                 "edge_kind": n.edge_from_parent.edge_kind if n.edge_from_parent else None,
                 "pending_branches": [
-                    {"kind": b.kind, "dir": b.direction, "steps": b.steps}
+                    {"kind": b.kind, "dir": b.direction, "steps": b.steps, "branch_target_y": b.branch_target_y}
                     for b in n.branches
                     if b.status == "pending"
                 ],
@@ -1125,12 +1125,14 @@ class _NavigationMixin:
         waypoints: list[tuple[int, int, int]],
         pos: tuple[int, int, int],
         edge_kind: str | None,
+        *,
+        probe_terrain: bool = True,
     ) -> tuple[list[tuple[int, int, int]], int] | None:
         if pos in waypoints:
             return waypoints, waypoints.index(pos)
         if (offset := _omitted_waypoint_index(waypoints, pos, edge_kind)) is not None:
             return [*waypoints[:offset], pos, *waypoints[offset:]], offset
-        if edge_kind not in {"stair_down", "stair_up"}:
+        if not probe_terrain or edge_kind not in {"stair_down", "stair_up"}:
             return None
         for index, (start, end) in enumerate(zip(waypoints, waypoints[1:])):
             if not all(min(a, b) <= c <= max(a, b) for a, b, c in zip(start, end, pos)):
@@ -1184,12 +1186,14 @@ class _NavigationMixin:
         return segments
 
 
-    def _is_recorded_shaft_position(self, pos: tuple[int, int, int]) -> bool:
+    def _is_recorded_shaft_position(self, pos: tuple[int, int, int], *, probe_terrain: bool = True) -> bool:
         for node in self.nodes.values():
             if pos == node.anchor:
                 return True
             edge = node.edge_from_parent
-            if edge is not None and self._route_at_position(edge.waypoints, pos, edge.edge_kind) is not None:
+            if edge is not None and self._route_at_position(
+                edge.waypoints, pos, edge.edge_kind, probe_terrain=probe_terrain,
+            ) is not None:
                 return True
             if any(
                 branch.kind == "branch_leaf" and branch.status == "completed"
@@ -1423,6 +1427,8 @@ class _NavigationMixin:
             ok, reason = self._navigate_to_node(goal_node_id, min_hp_ref=min_hp_ref)
             if reason == "walk_time_slice":
                 raise _MiningDeadline
+            if ok and self._budget_session is not None:
+                self._budget_session.rejoined_tip = self.nodes[goal_node_id].anchor
             return ok, reason
         except _MiningDeadline:
             # Navigation may have updated the active node at an intermediate anchor.
@@ -1512,12 +1518,10 @@ class _NavigationMixin:
 
 
     def _resume_local_branch(self, blocked_node_id: int, *, min_hp_ref: list[float]) -> bool:
+        min_hp = min_hp_ref[0]
+        deadline = self._deadline or math.inf
         stance = self.bot.status()
-        if (
-            stance.get("alive") is False or stance.get("ready") is False
-            or not stance.get("on_ground", True) or stance.get("in_water") or stance.get("in_lava")
-            or stance.get("health", min_hp_ref[0]) < min_hp_ref[0]
-        ):
+        if self._short_walk_stance_error(stance, min_hp) or stance.get("busy"):
             return False
         current = _floor_pos(stance["pos"])
         candidates = sorted(self.nodes.values(), key=lambda node: math.dist(current, node.anchor))
@@ -1527,19 +1531,34 @@ class _NavigationMixin:
             try:
                 if not self._level_walk_is_clear(current, candidate.anchor):
                     continue
-                if current == candidate.anchor or self._move_short_distance(
-                    candidate.anchor, deadline=self._deadline or math.inf,
+                stance = self.bot.status()
+                if (
+                    self._short_walk_stance_error(stance, min_hp) or stance.get("busy")
+                    or _floor_pos(stance["pos"]) != current
                 ):
-                    settled, on_ground = self._settled_position()
-                    if on_ground and _floor_pos(settled) == candidate.anchor:
+                    return False
+                if current == candidate.anchor or self._move_short_distance(candidate.anchor, deadline=deadline):
+                    landed = self.bot.status()
+                    if landed.get("on_ground") is False:
+                        landed = self._wait_for_excavated_step_landing(
+                            landed, candidate.anchor, min_hp=min_hp, deadline=deadline,
+                        )
+                    if self._short_walk_stance_error(landed, min_hp) or landed.get("busy"):
+                        return False
+                    if _floor_pos(landed["pos"]) == candidate.anchor:
                         self.active_node_id = candidate.node_id
+                        if self._budget_session is not None:
+                            self._budget_session.rejoined_tip = candidate.anchor
                         return True
             except ApiError as err:
                 if err.code in {"hurt", "death", "interrupted", "dead", "disconnected"}:
                     return False
             # Try another candidate only from a newly verified stance on this level.
             stance = self.bot.status()
-            if not stance.get("on_ground", True) or _floor_pos(stance["pos"]) != current:
+            if (
+                self._short_walk_stance_error(stance, min_hp) or stance.get("busy")
+                or _floor_pos(stance["pos"]) != current
+            ):
                 return False
         return False
 

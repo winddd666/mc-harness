@@ -21,7 +21,7 @@ import httpx
 from ...errors import ApiError
 from ...kb import assess_world_target, normalize_dimension
 from ..library import (
-    BLOCK_MIN_PICKAXE_TIER,
+    BLOCK_MIN_PICKAXE_TIER as _MACRO_BLOCK_MIN_PICKAXE_TIER,
     EXPECTED_BLOCK_DROPS,
     PICKAXE_TIERS,
     SHAFT_SEAL_BLOCKS,
@@ -255,6 +255,12 @@ ORE_DFS_PROFILES: dict[str, dict[str, Any]] = {
         "default_target_y": assess_world_target("emerald_ore")["recommended_y"],
         "min_tier": 3,
     },
+}
+
+# Use the same tier for planning and digging each DFS target.
+BLOCK_MIN_PICKAXE_TIER: dict[str, int] = {
+    **_MACRO_BLOCK_MIN_PICKAXE_TIER,
+    **{block: profile["min_tier"] for profile in ORE_DFS_PROFILES.values() for block in profile["target_blocks"]},
 }
 
 DEFAULT_MAX_DURABILITY: dict[str, int] = {
@@ -499,10 +505,11 @@ class WorldLedger:
         pos = (int(pt[0]), int(pt[1]), int(pt[2]))
         if pos in self.excavated_positions:
             return
+        block = str(block_name)
         self.discovered_ores[pos] = {
             "pos": list(pos),
-            "block": str(block_name),
-            "required_tier": int(required_tier),
+            "block": block,
+            "required_tier": BLOCK_MIN_PICKAXE_TIER.get(block.removeprefix("minecraft:"), int(required_tier)),
         }
 
     def remove_ore(self, pt: tuple[int, int, int]) -> None:
@@ -581,10 +588,11 @@ class WorldLedger:
         for item in raw.get("discovered_ores") or []:
             if isinstance(item, dict) and isinstance(item.get("pos"), list) and len(item["pos"]) >= 3:
                 pos = (int(item["pos"][0]), int(item["pos"][1]), int(item["pos"][2]))
+                block = str(item.get("block") or "")
                 self.discovered_ores[pos] = {
                     "pos": list(pos),
-                    "block": str(item.get("block") or ""),
-                    "required_tier": int(item.get("required_tier", 2)),
+                    "block": block,
+                    "required_tier": BLOCK_MIN_PICKAXE_TIER.get(block.removeprefix("minecraft:"), int(item.get("required_tier", 2))),
                     "from_disk": True,
                 }
         utils = raw.get("utility_blocks")

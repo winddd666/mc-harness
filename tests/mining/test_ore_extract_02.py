@@ -414,7 +414,8 @@ def test_repeated_explore_below_new_layer_does_not_resume_stale_saved_descent(mo
         results = [engine.run(target="iron", target_y=16, goal_count=4, max_duration_s=6) for _ in range(2)]
 
     assert not world.dig_log and not world.visited_blocks
-    assert [result["stop_reason"] for result in results] == ["layer_switch_upward_refused"] * 2
+    assert [result["stop_reason"] for result in results] == ["needs_surface_climb"] * 2
+    assert all(result["next_action"] == "return_collar" for result in results)
     assert engine.nodes[old_tip.node_id].edge_from_parent == old_edge
 
 

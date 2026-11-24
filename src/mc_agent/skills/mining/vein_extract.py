@@ -716,12 +716,13 @@ class _VeinExtractMixin:
 
     def _wait_for_excavated_step_landing(
         self, stance: dict[str, Any], from_cell: tuple[int, int, int], *, min_hp: float, deadline: float,
+        arrived_cell: tuple[int, int, int] | None = None,
     ) -> dict[str, Any]:
-        """Allow a small dry hop to settle without dispatching another action."""
+        """Wait briefly over the source or the expected landing cell without moving."""
         scoped = self._budget_session
         if scoped is not None:
             deadline = min(deadline, scoped.deadline)
-        x, y, z = from_cell
+        landing_cells = (from_cell,) if arrived_cell is None else (from_cell, arrived_cell)
         for _ in range(3):
             if (
                 stance.get("on_ground") is not False
@@ -731,7 +732,8 @@ class _VeinExtractMixin:
             ):
                 break
             pos = stance["pos"]
-            if math.floor(pos[0]) != x or math.floor(pos[2]) != z or abs(pos[1] - y) > 1.5:
+            bx, _, bz = _floor_pos(pos)
+            if not any((bx, bz) == (x, z) and abs(pos[1] - y) <= 1.5 for x, y, z in landing_cells):
                 break
             time.sleep(0.1)
             try:
@@ -749,7 +751,9 @@ class _VeinExtractMixin:
         except ApiError as error:
             raise _MiningMovementInterrupted("not_ready", None) from error
         if from_cell is not None and deadline is not None and stance.get("on_ground") is False:
-            stance = self._wait_for_excavated_step_landing(stance, from_cell, min_hp=min_hp, deadline=deadline)
+            stance = self._wait_for_excavated_step_landing(
+                stance, from_cell, min_hp=min_hp, deadline=deadline, arrived_cell=arrived_cell,
+            )
         issue = self._recorded_walk_interruption(stance, min_hp)
         current = _floor_pos(stance["pos"]) if stance.get("pos") else None
         if issue or current is None or stance.get("on_ground") is not True or stance.get("submerged") or (
@@ -876,7 +880,7 @@ class _VeinExtractMixin:
         scoped = self._budget_session
         confirmed_before = scoped.confirmed_stone_pickaxe_crafts if scoped is not None else 0
         try:
-            res = self.skills.craft_gear(item="stone_pickaxe", count=1)
+            res = self._craft_burner_pickaxe(scoped)
             if not isinstance(res, dict) or not res.get("ok") or res.get("already_owned") or res.get("gained") == 0:
                 return False
             owned = _inventory_counts(self.bot).get("stone_pickaxe", 0)

@@ -70,7 +70,9 @@ class _BudgetSession:
         self.pickaxe_handoff: dict[str, Any] | None = None
         self.confirmed_ascent_levels: set[int] = set()
         self.first_pos: list[float] | None = None
+        self.first_health: float = 0.0
         self.last_status: dict[str, Any] = {}
+        self.rejoined_tip: tuple[int, int, int] | None = None
         self.normalize_stance = normalize_stance
         self.batch_recorded_walks = batch_recorded_walks
         self.require_dimension = False
@@ -78,11 +80,13 @@ class _BudgetSession:
         self._observed_death_time: Any = None
         self.first_inventory: dict[str, Any] | None = None
         self.last_inventory: dict[str, Any] | None = None
+        self.inventory_after_dig_timeout = False
         self.timeout_path: str | None = None
         self.timeout_dig_pos: tuple[int, int, int] | None = None
         self.timeout_dig_read_s = 0.0
         self.dug_count = 0
         self.confirmed_stone_pickaxe_crafts = 0
+        self.recraft_workbenches: dict[tuple[int, int, int], tuple[Any, float]] | None = None
         self.ore_breaks: list[dict[str, Any]] = []
         self.positions: list[tuple[int, int, int]] = []
         self.climb_routes: list[tuple[int, list[tuple[int, int, int]]]] = []
@@ -112,6 +116,29 @@ class _BudgetSession:
         return stopped.get("released") is True or (
             stopped.get("stopped") is True and "action" in stopped and stopped["action"] is None
         )
+
+    def refresh_inventory_after_dig_timeout(self) -> None:
+        now = time.monotonic()
+        if (
+            self.timeout_path != "dig" or self.first_inventory is None or not self.last_status
+            or self.deadline - now < 0.75
+        ):
+            return
+        work_deadline, previous_inventory = self.deadline, self.last_inventory
+        self.deadline = min(work_deadline, now + 2.0)
+        try:
+            inventory = self.call("inventory", method="GET", timeout_s=0.5)
+            if not isinstance(inventory.get("items"), list):
+                return
+            # Confirm that the snapshot still belongs to the same life and dimension.
+            status = self.call("status", method="GET", timeout_s=0.5)
+            self.inventory_after_dig_timeout = status.get("ready") is not False
+        except (_MiningDeadline, ApiError, httpx.HTTPError):
+            pass
+        finally:
+            self.deadline, self.timeout_path = work_deadline, "dig"
+            if not self.inventory_after_dig_timeout:
+                self.last_inventory = previous_inventory
 
     def _align_soul_sand(self, status: dict[str, Any]) -> dict[str, Any]:
         pos = status.get("pos")
@@ -163,6 +190,9 @@ class _BudgetSession:
         pos = status.get("pos")
         if self.first_pos is None and pos:
             self.first_pos = list(pos)
+            health = status.get("health")
+            if isinstance(health, (int, float)):
+                self.first_health = float(health)
         if self.normalize_stance:
             status = self.last_status = self._align_soul_sand(status)
             pos = status.get("pos")
@@ -205,6 +235,11 @@ class _BudgetSession:
                     payload["timeout"] = min(action_limit_ms if duration is None else int(duration), action_limit_ms)
             kwargs["timeout_s"] = httpx.Timeout(read_timeout, pool=phase_timeout, connect=phase_timeout, write=phase_timeout)
             try:
+                if self.recraft_workbenches and endpoint == "dig":
+                    cell = (payload or {}).get("pos")
+                    if isinstance(cell, (list, tuple)) and len(cell) == 3 and all(type(axis) is int for axis in cell):
+                        # Once normal cleanup sends a dig, its outcome may be uncertain.
+                        self.recraft_workbenches.pop(tuple(cell), None)
                 result = self._call(path, payload, **kwargs)
                 break
             except ApiError as exc:
@@ -249,6 +284,15 @@ class _BudgetSession:
             quantity = result.get("gained")
             if type(quantity) is int and quantity > 0:
                 self.confirmed_stone_pickaxe_crafts += quantity
+        if endpoint == "place" and self.recraft_workbenches is not None:
+            cell = result.get("pos")
+            if (
+                result.get("placed") in ("crafting_table", "minecraft:crafting_table")
+                and not result.get("interrupted_by") and _known_dimension(self.last_status) is not None
+                and isinstance(cell, (list, tuple)) and len(cell) == 3
+                and all(type(axis) is int for axis in cell) and cell[1] < 55
+            ):
+                self.recraft_workbenches[tuple(cell)] = (self.last_status.get("last_death"), time.monotonic())
         if endpoint == "inventory" and isinstance(result.get("items"), list):
             if self.first_inventory is None:
                 self.first_inventory = result

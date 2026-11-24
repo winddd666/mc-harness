@@ -106,7 +106,7 @@ def test_descent_checks_current_footing_after_excavation(monkeypatch, stance, ex
     assert next_step not in engine.known_corridor_positions
 
 
-@pytest.mark.parametrize("recovery", ["dry", "missing_support", "hurt"])
+@pytest.mark.parametrize("recovery", ["dry", "settles", "still_airborne", "lands_wet", "missing_support", "hurt"])
 def test_descent_rejoins_before_digging_an_occupied_floor(monkeypatch, recovery):
     monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
     start, first_step = (0, 45, 0), (1, 44, 0)
@@ -114,13 +114,14 @@ def test_descent_rejoins_before_digging_an_occupied_floor(monkeypatch, recovery)
     displaced_pos = [2.5, 44.0, 0.5]
     world = _MockMineWorld(start_pos=(0.5, 45.0, 0.5), surface_y=64)
     world.blocks[start] = world.blocks[(0, 46, 0)] = "air"
-    if recovery == "dry":
+    if recovery in {"dry", "settles"}:
         world.blocks[next_floor] = "iron_ore"
     shifted = False
+    stance_reads = 0
     later_actions = []
 
     def handler(request):
-        nonlocal shifted
+        nonlocal shifted, stance_reads
         endpoint = request.url.path.rsplit("/", 1)[-1]
         if shifted and endpoint in {"dig", "place", "look", "control", "move_to"}:
             later_actions.append((endpoint, json.loads(request.content)))
@@ -130,9 +131,16 @@ def test_descent_rejoins_before_digging_an_occupied_floor(monkeypatch, recovery)
             world.pos[:] = displaced_pos
             if recovery == "missing_support":
                 world.blocks[(1, 43, 0)] = "air"
-        if shifted and endpoint == "status" and recovery == "hurt":
+        if shifted and endpoint == "status" and not later_actions:
+            stance_reads += 1
             body = response.json()
-            body["result"]["health"] = 19.0
+            status = body["result"]
+            if recovery == "hurt":
+                status["health"] = 19.0
+            elif recovery == "still_airborne" or (recovery in {"settles", "lands_wet"} and stance_reads == 1):
+                status.update(pos=[2.5, 44.2, 0.5], on_ground=False)
+            elif recovery == "lands_wet":
+                status["in_water"] = True
             return httpx.Response(200, json=body)
         return response
 
@@ -143,7 +151,7 @@ def test_descent_rejoins_before_digging_an_occupied_floor(monkeypatch, recovery)
 
     assert shifted
     tip = engine.nodes[engine.active_node_id]
-    if recovery == "dry":
+    if recovery in {"dry", "settles"}:
         assert [endpoint for endpoint, _ in later_actions] == ["move_to", "dig", "move_to"]
         assert [later_actions[0][1][axis] for axis in "xyz"] == [1.5, 44.0, 0.5]
         assert later_actions[1][1]["pos"] == list(next_floor)
@@ -153,21 +161,24 @@ def test_descent_rejoins_before_digging_an_occupied_floor(monkeypatch, recovery)
     else:
         assert not later_actions and world.block_at(next_floor) == "stone"
         assert result["stop_reason"] == ("hurt" if recovery == "hurt" else "unsafe_stance")
-        assert result["pos_after"] == displaced_pos
+        assert result["pos_after"] == ([2.5, 44.2, 0.5] if recovery == "still_airborne" else displaced_pos)
         assert tip.anchor == first_step and tip.edge_from_parent.waypoints == [start, first_step]
 
 
-@pytest.mark.parametrize("support", ["stone", "air", "water"])
-def test_descent_confirms_an_early_arrival_only_on_dry_support(monkeypatch, support):
+@pytest.mark.parametrize(
+    "support, airborne", [("stone", False), ("stone", True), ("air", False), ("water", False), ("water", True)],
+)
+def test_descent_confirms_an_early_arrival_only_on_dry_support(monkeypatch, support, airborne):
     monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
     start, first_step, next_step = (0, 45, 0), (1, 44, 0), (2, 43, 0)
     world = _MockMineWorld(start_pos=(0.5, 45.0, 0.5), surface_y=64)
     world.blocks[start] = world.blocks[(0, 46, 0)] = "air"
     arrived = False
+    landing_reads = 0
     moves = []
 
     def handler(request):
-        nonlocal arrived
+        nonlocal arrived, landing_reads
         endpoint = request.url.path.rsplit("/", 1)[-1]
         body = json.loads(request.content) if request.content else {}
         if endpoint == "move_to":
@@ -178,6 +189,12 @@ def test_descent_confirms_an_early_arrival_only_on_dry_support(monkeypatch, supp
             world.pos[:] = [1.5, 44.0, 0.5]
             world.blocks[(1, 43, 0)] = support
             world.blocks[next_step] = "iron_ore"
+        if endpoint == "status" and arrived and not moves:
+            landing_reads += 1
+            if airborne and landing_reads == 1:
+                payload = response.json()
+                payload["result"].update(pos=[1.5, 44.4, 0.5], on_ground=False)
+                return httpx.Response(200, json=payload)
         return response
 
     with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
