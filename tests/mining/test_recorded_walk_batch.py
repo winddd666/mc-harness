@@ -9,7 +9,7 @@ import pytest
 from mc_agent.bot import BotSession
 from mc_agent.skills.library import MacroSkills
 from mc_agent.skills.mining_dfs import ShaftEdge
-from tests.mining._common import _MockMineWorld
+from tests.mining._common import _MiningClock, _MockMineWorld
 
 
 @pytest.mark.parametrize(
@@ -18,12 +18,16 @@ from tests.mining._common import _MockMineWorld
         (0, "clear"), (1, "clear"), (-1, "clear"),
         (1, "partial"), (1, "partial_midstep"), (1, "server_timeout"), (1, "server_timeout_busy"), (1, "hurt"),
         (1, "server_timeout_released"), (1, "server_timeout_released_at_collar"),
+        (1, "server_timeout_released_low_budget"),
         (1, "server_timeout_landing"), (1, "server_timeout_falling"), (1, "server_timeout_wet"),
         (1, "wrong_height"), (1, "transport_timeout"), (0, "gravel"), (0, "long"),
     ],
 )
 def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
     monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    clock = _MiningClock()
+    if case == "server_timeout_released_low_budget":
+        monkeypatch.setattr("mc_agent.skills.mining_dfs.time.monotonic", clock.monotonic)
     route = [(step, 36 + rise * step, 0) for step in range(13 if case == "long" else 7)]
     start, collar_pos = route[0], route[-1]
     world = _MockMineWorld(start_pos=(0.5, float(start[1]), 0.5), surface_y=80, dimension="overworld")
@@ -39,7 +43,10 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
     stops = 0
     landing_reads = 0
     landing_cases = {"server_timeout_landing", "server_timeout_falling", "server_timeout_wet"}
-    busy_cases = {"server_timeout_busy", "server_timeout_released", "server_timeout_released_at_collar"}
+    busy_cases = {
+        "server_timeout_busy", "server_timeout_released", "server_timeout_released_at_collar",
+        "server_timeout_released_low_budget",
+    }
 
     def handler(request):
         nonlocal injured, stops, landing_reads
@@ -74,6 +81,8 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
                     world.pos[:] = [x + 0.5, float(y), z + 0.5]
                     return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
                 if case in {"server_timeout"} | busy_cases | landing_cases:
+                    if case == "server_timeout_released_low_budget":
+                        clock.sleep(11.0)
                     x, y, z = collar_pos if case == "server_timeout_released_at_collar" else route[3]
                     world.pos[:] = [x + 0.5, float(y), z + 0.5]
                     return httpx.Response(200, json={"ok": False, "error": {
@@ -109,12 +118,6 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
         for cell in route:
             engine._record_corridor(cell)
         result = engine.run(action="return_collar", max_duration_s=20)
-        if case == "server_timeout_released":
-            assert result["stop_reason"] == "return_collar_progress"
-            assert result["ok"] and not result["collar_reached"]
-            assert result["rejoin_error"] == "movement_not_confirmed" and result["next_action"] == "return_collar"
-            assert result["pos_after"] == [3.5, 39.0, 0.5] and movement == [collar_pos]
-            result = engine.run(action="return_collar", max_duration_s=20)
 
     if case == "hurt":
         assert result["stop_reason"] == "hurt" and result["pos_after"] == [1.6, 37.2, 0.5]
@@ -123,6 +126,11 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
     if case in {"wrong_height", "server_timeout_busy"}:
         assert result["stop_reason"] == "movement_not_confirmed" and not result["collar_reached"]
         assert movement == [collar_pos]
+        return
+    if case == "server_timeout_released_low_budget":
+        assert result["ok"] and result["stop_reason"] == "return_collar_progress" and not result["collar_reached"]
+        assert result["rejoin_error"] == "movement_not_confirmed" and result["next_action"] == "return_collar"
+        assert result["pos_after"] == [3.5, 39.0, 0.5] and movement == [collar_pos]
         return
     if case == "transport_timeout":
         assert result["stop_reason"] == "time_slice" and result["timeout_path"] == "move_to"
@@ -146,8 +154,9 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
         assert [cell for cell, _, _ in world.dig_log] == [route[2]]
 
 
+@pytest.mark.parametrize("action", ["climb_out", "return_collar"])
 @pytest.mark.parametrize("landing", ["recorded", "airborne", "off_route", "busy", "hurt"])
-def test_climb_out_resumes_after_landing_confirmed_by_outer_walk(monkeypatch, landing):
+def test_retreat_resumes_after_landing_confirmed_by_outer_walk(monkeypatch, landing, action):
     monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
     route = [(step, 36 + step, 0) for step in range(34)]
     start, end = route[0], route[-1]
@@ -199,17 +208,21 @@ def test_climb_out_resumes_after_landing_confirmed_by_outer_walk(monkeypatch, la
         )
         for cell in route:
             engine._record_corridor(cell)
-        result = engine.run(action="climb_out", max_duration_s=60)
+        result = engine.run(action=action, max_duration_s=60)
 
     assert landing_reads >= 5
     assert moves[0] == route[8]
     assert not world.dig_log and not world.place_log
     if landing == "recorded":
-        assert result["stop_reason"] == "climb_target_reached"
+        assert result["stop_reason"] == ("climb_target_reached" if action == "climb_out" else "returned_to_collar")
         assert result["pos_after"] == [end[0] + 0.5, float(end[1]), 0.5]
         assert moves[-1] == end and all(a[1] < b[1] for a, b in zip(moves, moves[1:]))
     else:
         assert moves == [route[8]]
-        assert result["climb"]["reached"] is False
-        if landing == "hurt":
-            assert result["climb"]["interrupted_by"] == "hurt"
+        if action == "climb_out":
+            assert result["climb"]["reached"] is False
+            if landing == "hurt":
+                assert result["climb"]["interrupted_by"] == "hurt"
+        else:
+            assert result["collar_reached"] is False
+            assert result["stop_reason"] == ("hurt" if landing == "hurt" else "not_grounded")

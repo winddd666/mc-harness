@@ -787,58 +787,7 @@ class _RunnerMixin:
         min_hp_ref = [float(st0.get("health") if isinstance(st0.get("health"), (int, float)) else 20.0)]
 
         if act == "return_collar":
-            if self.collar_node_id is None or self.collar_node_id not in self.nodes:
-                return {"ok": False, "requires_replan": True, "strategy": self.strategy, "stop_reason": "no_collar_recorded", "tree": self.snapshot()}
-            dug_before = self.dug_during_return
-            ok_ret, err_ret = self._walk_to_collar(
-                self.collar_node_id,
-                min_hp_ref=min_hp_ref,
-                deadline=deadline,
-            )
-            if err_ret == "walk_time_slice":
-                raise _MiningDeadline
-            st_after = self.bot.status()
-            collar_anchor = self.nodes[self.collar_node_id].anchor
-            if ok_ret:
-                err_ret = self._short_walk_stance_error(st_after, min_hp_ref[0])
-                if err_ret is None and _floor_pos(st_after["pos"]) != collar_anchor:
-                    err_ret = "movement_not_confirmed"
-                ok_ret = err_ret is None
-            result = {
-                "ok": ok_ret,
-                "requires_replan": not ok_ret,
-                "action": "return_collar",
-                "strategy": self.strategy,
-                "stop_reason": "returned_to_collar" if ok_ret else (err_ret or "return_failed"),
-                "collar_reached": ok_ret,
-                "pos_before": st0.get("raw_pos", st0.get("pos")),
-                "pos_after": st_after.get("raw_pos", st_after.get("pos")),
-                "collar_anchor": list(collar_anchor),
-                "dug_during_return": self.dug_during_return - dug_before,
-                "tree": self.snapshot(),
-            }
-            blocked = (err_ret or "").startswith("backtrack_blocked@")
-            if (
-                not ok_ret
-                and (blocked or err_ret in {"movement_not_confirmed", "cannot_reach_collar", "cannot_reach_nearest_node"})
-                and not st_after.get("busy") and self._short_walk_stance_error(st_after, min_hp_ref[0]) is None
-                and self._climb_target_reached(st_after, cur_pos[1])
-            ):
-                end = _floor_pos(st_after["pos"])
-                if not blocked and end == collar_anchor:
-                    result.update(ok=True, requires_replan=False, stop_reason="returned_to_collar", collar_reached=True)
-                elif math.dist(end, collar_anchor) < math.dist(cur_pos, collar_anchor) and (
-                    blocked or self._is_recorded_shaft_position(end)
-                ):
-                    result.update(ok=True, stop_reason="return_collar_progress", rejoin_error=err_ret)
-                    if not blocked:
-                        result["next_action"] = "return_collar"
-                if blocked and end[1] < collar_anchor[1]:
-                    result["message"] = (
-                        "已确认当前站位，记录的下一段回程受阻。若只需出井，可调用 action='climb_out' 查找安全上行路线。"
-                        "若需要回原井口补给，请先按回执中的阻塞坐标核对踏点与绕路。"
-                    )
-            return result
+            return self._return_to_collar(st0, cur_pos, min_hp_ref=min_hp_ref, deadline=deadline)
 
         if act != "explore":
             return {"ok": False, "error": "bad_args", "message": f"未知 action={action!r}，支持 explore / return_collar / reset / status。"}

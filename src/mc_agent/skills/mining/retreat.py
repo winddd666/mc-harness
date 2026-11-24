@@ -14,6 +14,73 @@ from ._budget import _MiningDeadline, _MiningMovementInterrupted
 
 
 class _RetreatMixin:
+    def _return_to_collar(
+        self, st0: dict[str, Any], cur_pos: tuple[int, int, int], *, min_hp_ref: list[float], deadline: float,
+    ) -> dict[str, Any]:
+        if self.collar_node_id is None or self.collar_node_id not in self.nodes:
+            return {"ok": False, "requires_replan": True, "strategy": self.strategy, "stop_reason": "no_collar_recorded", "tree": self.snapshot()}
+        dug_before = self.dug_during_return
+        transient_errors = {"movement_not_confirmed", "not_grounded"}
+        for attempt in range(2):
+            ok_ret, err_ret = self._walk_to_collar(
+                self.collar_node_id, min_hp_ref=min_hp_ref, deadline=deadline,
+            )
+            if err_ret == "walk_time_slice":
+                raise _MiningDeadline
+            st_after = self.bot.status()
+            collar_anchor = self.nodes[self.collar_node_id].anchor
+            stance_error = self._short_walk_stance_error(st_after, min_hp_ref[0])
+            end = _floor_pos(st_after["pos"]) if stance_error is None else None
+            # A transient walk failure can arrive just before the bot lands on the route.
+            if ok_ret:
+                err_ret = stance_error or ("movement_not_confirmed" if end != collar_anchor else None)
+                ok_ret = err_ret is None
+            elif err_ret in transient_errors and stance_error in {"hurt", "not_ready"}:
+                err_ret = stance_error
+            confirmed = (
+                end is not None and not st_after.get("busy")
+                and self._climb_target_reached(st_after, cur_pos[1])
+            )
+            if not (
+                attempt == 0 and err_ret in transient_errors and confirmed
+                and end != collar_anchor and deadline - time.monotonic() >= 10.0
+                and math.dist(end, collar_anchor) < math.dist(cur_pos, collar_anchor)
+                and self._is_recorded_shaft_position(end)
+            ):
+                break
+        result = {
+            "ok": ok_ret,
+            "requires_replan": not ok_ret,
+            "action": "return_collar",
+            "strategy": self.strategy,
+            "stop_reason": "returned_to_collar" if ok_ret else (err_ret or "return_failed"),
+            "collar_reached": ok_ret,
+            "pos_before": st0.get("raw_pos", st0.get("pos")),
+            "pos_after": st_after.get("raw_pos", st_after.get("pos")),
+            "collar_anchor": list(collar_anchor),
+            "dug_during_return": self.dug_during_return - dug_before,
+            "tree": self.snapshot(),
+        }
+        blocked = (err_ret or "").startswith("backtrack_blocked@")
+        if (
+            not ok_ret and confirmed
+            and (blocked or err_ret in transient_errors | {"cannot_reach_collar", "cannot_reach_nearest_node"})
+        ):
+            if not blocked and end == collar_anchor:
+                result.update(ok=True, requires_replan=False, stop_reason="returned_to_collar", collar_reached=True)
+            elif math.dist(end, collar_anchor) < math.dist(cur_pos, collar_anchor) and (
+                blocked or self._is_recorded_shaft_position(end)
+            ):
+                result.update(ok=True, stop_reason="return_collar_progress", rejoin_error=err_ret)
+                if not blocked:
+                    result["next_action"] = "return_collar"
+            if blocked and end[1] < collar_anchor[1]:
+                result["message"] = (
+                    "已确认当前站位，记录的下一段回程受阻。若只需出井，可调用 action='climb_out' 查找安全上行路线。"
+                    "若需要回原井口补给，请先按回执中的阻塞坐标核对踏点与绕路。"
+                )
+        return result
+
     def _walk_waypoints(
         self,
         waypoints: list[tuple[int, int, int]],
