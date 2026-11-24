@@ -676,7 +676,7 @@ class _VeinExtractMixin:
                 return None
             if landed != from_cell:
                 if step_pt[1] in (from_cell[1], from_cell[1] - 1) and stance.get("on_ground") is True:
-                    return self._rejoin_overshot_step(step_pt, from_cell, stance, deadline=deadline, min_hp=min_hp)
+                    return self._rejoin_excavated_step(step_pt, from_cell, stance, deadline=deadline, min_hp=min_hp)
                 return blocked
 
             clearance = tuple(dict.fromkeys((*head_cells, step_pt)))
@@ -749,7 +749,7 @@ class _VeinExtractMixin:
             raise _MiningMovementInterrupted(issue or "not_grounded", stance.get("raw_pos", stance.get("pos")))
 
 
-    def _rejoin_overshot_step(
+    def _rejoin_excavated_step(
         self,
         step: tuple[int, int, int],
         start: tuple[int, int, int],
@@ -764,7 +764,11 @@ class _VeinExtractMixin:
         dx, dz = step[0] - start[0], step[2] - start[2]
         overshoot = (current[0] - step[0], current[2] - step[2])
         rise = step[1] - current[1]
-        if overshoot not in {(dx, dz), (2 * dx, 2 * dz)} or not 0 <= rise <= start[1] - step[1]:
+        lateral = (
+            rise == 0 and current in self.known_corridor_positions
+            and overshoot in {(-dz, dx), (dz, -dx)}
+        )
+        if not lateral and (overshoot not in {(dx, dz), (2 * dx, 2 * dz)} or not 0 <= rise <= start[1] - step[1]):
             return blocked
         cache: dict[tuple[int, int, int], str] = {}
         if rise == 1 and overshoot != (dx, dz):
@@ -785,6 +789,14 @@ class _VeinExtractMixin:
             ):
                 return blocked
 
+        ready = self.bot.status()
+        if issue := self._short_walk_stance_error(ready, min_hp):
+            return blocked if issue == "not_grounded" else issue
+        if ready.get("busy") or _floor_pos(ready["pos"]) != current:
+            return blocked
+        if ready.get("last_death") != stance.get("last_death") or ready.get("dimension") != stance.get("dimension"):
+            return "not_ready"
+
         for x, y, z in recovery[1:]:
             if time.monotonic() + 2.5 >= deadline:
                 return blocked
@@ -804,7 +816,7 @@ class _VeinExtractMixin:
                 return "hurt"
             if (
                 actual.get("on_ground") is not True or actual.get("in_water") or actual.get("in_lava")
-                or not actual.get("pos") or _floor_pos(actual["pos"]) != (x, y, z)
+                or actual.get("submerged") or actual.get("busy") or not actual.get("pos") or _floor_pos(actual["pos"]) != (x, y, z)
             ):
                 return blocked
         self._record_corridor(step)

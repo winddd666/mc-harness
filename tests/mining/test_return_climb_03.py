@@ -280,7 +280,9 @@ def test_descent_checks_the_landing_again_after_a_vein_scan(monkeypatch, stance)
         assert tip.branches[0].status == "pending" and tip.branches[0].steps == 2
 
 
-@pytest.mark.parametrize("landing", ["dry", "missing_support", "lower", "retry_blocked"])
+@pytest.mark.parametrize("landing", [
+    "dry", "missing_support", "lower", "retry_blocked", "lateral", "lateral_unknown", "lateral_wet",
+])
 def test_level_excavation_rejoins_after_overshooting_a_step(monkeypatch, landing) -> None:
     from mc_agent.skills.mining_dfs import BranchSpec
 
@@ -288,7 +290,13 @@ def test_level_excavation_rejoins_after_overshooting_a_step(monkeypatch, landing
     world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=64)
     for x in (0, 2):
         world.blocks[(x, 20, 0)] = world.blocks[(x, 21, 0)] = "air"
-    missed_step = [2.5, 19.0 if landing == "lower" else 20.0, 0.5]
+    if landing.startswith("lateral"):
+        missed_step = [1.5, 20.0, 1.5]
+        world.blocks[(1, 20, 1)] = world.blocks[(1, 21, 1)] = "air"
+        if landing == "lateral_wet":
+            world.blocks[(1, 19, 1)] = "water"
+    else:
+        missed_step = [2.5, 19.0 if landing == "lower" else 20.0, 0.5]
     step_attempts = []
 
     def handler(request):
@@ -312,11 +320,13 @@ def test_level_excavation_rejoins_after_overshooting_a_step(monkeypatch, landing
         branch = BranchSpec("spine_forward", "east", 4)
         collar = engine._create_node(kind="collar", anchor=start, parent_id=None, edge_from_parent=None, branches=[branch])
         engine.collar_node_id, engine.collar_ceiling_y = collar.node_id, start[1]
+        if landing in {"lateral", "lateral_wet"}:
+            engine._record_corridor((1, 20, 1))
         result = engine.run(target="iron", target_y=start[1], goal_count=1, max_duration_s=20, strategy="fishbone")
 
     rejoin_attempts = [move for move in step_attempts if move["timeout"] == 1500]
-    assert len(rejoin_attempts) == (1 if landing in ("dry", "retry_blocked") else 0)
-    if landing == "dry":
+    assert len(rejoin_attempts) == (1 if landing in {"dry", "lateral", "retry_blocked"} else 0)
+    if landing in {"dry", "lateral"}:
         assert world.visited_blocks[0] == step
         assert branch.status == "completed"
         assert result["stop_reason"] == "quota_reached" and result["target_gained"] == world._count("raw_iron") == 1
