@@ -189,6 +189,12 @@ class _RetreatMixin:
                     continue
                 if detour_error:
                     return False, detour_error
+            if self._recover_recraft_workbench(wp, min_hp=min_hp_ref[0]):
+                self.dug_during_return += 1
+                if self._move_exact(wp, verify_runout=verify_runout):
+                    continue
+                if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                    return False, issue
             if max(abs(dx_w), abs(dz_w)) == 2 and abs(dy_w) in (0, 2):
                 mid_wp = (cur[0] + dx_w // 2, cur[1] + (dy_w // 2), cur[2] + dz_w // 2)
                 if self._move_exact(mid_wp, verify_runout=verify_runout) and self._move_exact(wp, verify_runout=verify_runout):

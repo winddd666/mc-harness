@@ -43,6 +43,7 @@ def _new_spatial_state(ledger: WorldLedger) -> dict[str, Any]:
         "idle_calls": 0,
         "dry_calls": 0,
         "_last_stalled_approach": None,
+        "_pending_recraft_workbenches": {},
         "locked_cluster": None,
         "_last_locked_rep": None,
         "_locked_rep_dry_calls": 0,

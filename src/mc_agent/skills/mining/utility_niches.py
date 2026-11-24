@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
@@ -18,9 +19,75 @@ _NICHE_WALLS = frozenset({
 _AXES = ((1, 0), (0, 1))
 _MIN_NICHE_BUDGET_S = 10.0
 _RECEIPT_RESERVE_S = 3.0
+_RECRAFT_TABLE_TTL_S = 180.0
 
 
 class _UtilityNicheMixin:
+    def _craft_burner_pickaxe(self, scoped: _BudgetSession | None) -> dict[str, Any]:
+        if scoped is None:
+            return self.skills.craft_gear(item="stone_pickaxe", count=1)
+        placements: dict[tuple[int, int, int], tuple[Any, float]] = {}
+        scoped.recraft_workbenches = placements
+        try:
+            return self.skills.craft_gear(item="stone_pickaxe", count=1)
+        finally:
+            scoped.recraft_workbenches = None
+            if self.matches_dimension(scoped.last_status):
+                self._pending_recraft_workbenches.update(placements)
+
+    def _recraft_workbench_receipt(self, status: dict[str, Any]) -> list[list[int]]:
+        if not self.matches_dimension(status):
+            return []
+        pending = self._pending_recraft_workbenches
+        now = time.monotonic()
+        for cell, (death, placed_at) in tuple(pending.items()):
+            if status.get("alive") is False or status.get("last_death") != death or now - placed_at > _RECRAFT_TABLE_TTL_S:
+                del pending[cell]
+        return [list(cell) for cell in pending]
+
+    def _recover_recraft_workbench(self, waypoint: tuple[int, int, int], *, min_hp: float) -> bool:
+        x, y, z = waypoint
+        pending = self._pending_recraft_workbenches
+        scoped = self._budget_session
+        if scoped is None or scoped.deadline - time.monotonic() < 3.0:
+            return False
+        for cell in (waypoint, (x, y + 1, z)):
+            if cell not in pending or self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_workbench_cleanup"):
+                continue
+            try:
+                status = self.bot.status()
+                if list(cell) not in self._recraft_workbench_receipt(status):
+                    continue
+                if (
+                    self._short_walk_stance_error(status, min_hp) or status.get("busy") or status.get("nearest_hostile")
+                    or status.get("alive") is not True or not isinstance(status.get("health"), (int, float))
+                    or math.dist(_floor_pos(status["pos"]), cell) > 2.0
+                ):
+                    return False
+                if self._get_block_name(cell) != "crafting_table":
+                    del pending[cell]
+                    continue
+                current = self.bot.status()
+                if (
+                    current.get("pos") != status["pos"] or current.get("busy") or current.get("nearest_hostile")
+                    or current.get("alive") is not True or current.get("last_death") != status.get("last_death")
+                    or not self.matches_dimension(current) or self._short_walk_stance_error(current, float(status["health"]))
+                    or scoped.deadline - time.monotonic() < 0.5
+                ):
+                    return False
+                # An unacknowledged dig cannot be safely retried using the old placement receipt.
+                del pending[cell]
+                result = self.bot.call("dig", {"pos": list(cell), "collect": True, "stop_on": ["hurt", "death"]})
+                if cause := result.get("interrupted_by"):
+                    raise _MiningMovementInterrupted(str(cause), result.get("pos"))
+                return result.get("dug") in ("crafting_table", "minecraft:crafting_table")
+            except ApiError as exc:
+                if exc.code in {"hurt", "dead", "death", "interrupted", "not_ready"}:
+                    cause = exc.context.get("cause") if exc.code == "interrupted" else exc.code
+                    raise _MiningMovementInterrupted(str(cause), exc.context.get("pos")) from exc
+                return False
+        return False
+
     def _prepare_utility_niche(self, scoped: _BudgetSession) -> dict[str, Any] | None:
         """Prepare one two-block recess after a productive iron slice, without moving."""
         status = scoped.last_status

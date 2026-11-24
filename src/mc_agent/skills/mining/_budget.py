@@ -86,6 +86,7 @@ class _BudgetSession:
         self.timeout_dig_read_s = 0.0
         self.dug_count = 0
         self.confirmed_stone_pickaxe_crafts = 0
+        self.recraft_workbenches: dict[tuple[int, int, int], tuple[Any, float]] | None = None
         self.ore_breaks: list[dict[str, Any]] = []
         self.positions: list[tuple[int, int, int]] = []
         self.climb_routes: list[tuple[int, list[tuple[int, int, int]]]] = []
@@ -234,6 +235,11 @@ class _BudgetSession:
                     payload["timeout"] = min(action_limit_ms if duration is None else int(duration), action_limit_ms)
             kwargs["timeout_s"] = httpx.Timeout(read_timeout, pool=phase_timeout, connect=phase_timeout, write=phase_timeout)
             try:
+                if self.recraft_workbenches and endpoint == "dig":
+                    cell = (payload or {}).get("pos")
+                    if isinstance(cell, (list, tuple)) and len(cell) == 3 and all(type(axis) is int for axis in cell):
+                        # Once normal cleanup sends a dig, its outcome may be uncertain.
+                        self.recraft_workbenches.pop(tuple(cell), None)
                 result = self._call(path, payload, **kwargs)
                 break
             except ApiError as exc:
@@ -278,6 +284,15 @@ class _BudgetSession:
             quantity = result.get("gained")
             if type(quantity) is int and quantity > 0:
                 self.confirmed_stone_pickaxe_crafts += quantity
+        if endpoint == "place" and self.recraft_workbenches is not None:
+            cell = result.get("pos")
+            if (
+                result.get("placed") in ("crafting_table", "minecraft:crafting_table")
+                and not result.get("interrupted_by") and _known_dimension(self.last_status) is not None
+                and isinstance(cell, (list, tuple)) and len(cell) == 3
+                and all(type(axis) is int for axis in cell) and cell[1] < 55
+            ):
+                self.recraft_workbenches[tuple(cell)] = (self.last_status.get("last_death"), time.monotonic())
         if endpoint == "inventory" and isinstance(result.get("items"), list):
             if self.first_inventory is None:
                 self.first_inventory = result

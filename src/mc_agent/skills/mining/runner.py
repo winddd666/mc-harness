@@ -158,6 +158,8 @@ class _RunnerMixin:
                 result["target_drop_receipts"] = list(self.drop_receipts.values())
             if scoped.ore_breaks:
                 result["ore_breaks"] = scoped.ore_breaks
+            if pending := self._recraft_workbench_receipt(scoped.last_status):
+                result["pending_workbench_cleanup"] = pending
             return result
         except (_MiningLifeChanged, _MiningMovementInterrupted) as exc:
             self._explore_backtrack_stop = None
@@ -358,6 +360,8 @@ class _RunnerMixin:
                     next_steps["retry_with"] = {"max_duration_s": max(20, min(90, math.ceil(budget + 15)))}
                     result["message"] += "若路线畅通，可按 retry_with 调大预算并保留其余参数。"
                 result["suggested_next"] = next_steps
+            if pending := self._recraft_workbench_receipt(scoped.last_status):
+                result["pending_workbench_cleanup"] = pending
             if self.drop_receipts:
                 result["target_drop_receipts"] = list(self.drop_receipts.values())
             if scoped.ore_breaks:

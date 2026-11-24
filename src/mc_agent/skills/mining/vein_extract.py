@@ -880,7 +880,7 @@ class _VeinExtractMixin:
         scoped = self._budget_session
         confirmed_before = scoped.confirmed_stone_pickaxe_crafts if scoped is not None else 0
         try:
-            res = self.skills.craft_gear(item="stone_pickaxe", count=1)
+            res = self._craft_burner_pickaxe(scoped)
             if not isinstance(res, dict) or not res.get("ok") or res.get("already_owned") or res.get("gained") == 0:
                 return False
             owned = _inventory_counts(self.bot).get("stone_pickaxe", 0)
