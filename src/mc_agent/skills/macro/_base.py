@@ -315,7 +315,7 @@ TOOL_WOOD_NEEDS: dict[str, tuple[int, int]] = {
 }
 
 
-def _inventory_counts_from_raw(inv: dict[str, Any]) -> dict[str, int]:
+def _inventory_counts_from_raw(inv: dict[str, Any], *, main_only: bool = False) -> dict[str, int]:
     counts: dict[str, int] = {}
     for row in inv.get("items") or []:
         if not isinstance(row, dict):
@@ -325,6 +325,8 @@ def _inventory_counts_from_raw(inv: dict[str, Any]) -> dict[str, int]:
         if name and cnt > 0:
             norm = str(name).removeprefix("minecraft:")
             counts[norm] = counts.get(norm, 0) + cnt
+    if main_only:
+        return counts
     for eq in (inv.get("armor") or {}).values():
         if isinstance(eq, dict) and eq.get("name"):
             norm = str(eq["name"]).removeprefix("minecraft:")

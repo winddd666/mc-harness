@@ -126,6 +126,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
         *,
         turn_away_yaw: float | None = None,
         station_materials: dict[str, int] | None = None,
+        exact_retention: bool = False,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Drop low-value clutter deterministically when inventory is nearly full (< min_free empty slots)."""
         if self._smelt_inventory_reserve:
@@ -139,18 +140,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
         mining_deadline = getattr(self.bot, "_mining_deadline", None)
         if empty_now < min_free and mining_deadline is not None:
             return self._stash_native_mining_inventory(inv, min_free, mining_deadline)
-        pre_counts: dict[str, int] = {}
-        for row in inv.get("items") or []:
-            if not isinstance(row, dict) or not row.get("name"):
-                continue
-            iname = str(row["name"]).removeprefix("minecraft:")
-            if iname in _TRASH_TIER4_COBBLE or iname in _TRASH_TIER_NETHER or iname in _TRASH_TIER3_DIRT:
-                pre_counts[iname] = pre_counts.get(iname, 0) + int(row.get("count") or 0)
-        pre_over_cap = (
-            any(pre_counts.get(n, 0) > 192 for n in _TRASH_TIER4_COBBLE)
-            or any(pre_counts.get(n, 0) > 128 for n in _TRASH_TIER_NETHER)
-            or any(pre_counts.get(n, 0) > 64 for n in _TRASH_TIER3_DIRT)
-        )
+        pre_counts = _inventory_counts_from_raw(inv, main_only=not exact_retention)
+        pre_over_cap = any(pre_counts.get(item, 0) > cap for item, cap in _MINING_RETENTION_CAPS.items())
         if empty_now >= min_free and not pre_over_cap:
             return inv, []
 
@@ -176,11 +167,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
                 per_item_counts[iname] = per_item_counts.get(iname, 0) + cnt
                 per_item_slots.setdefault(iname, []).append(cnt)
 
-            over_cap = (
-                any(per_item_counts.get(n, 0) > 192 for n in _TRASH_TIER4_COBBLE)
-                or any(per_item_counts.get(n, 0) > 128 for n in _TRASH_TIER_NETHER)
-                or any(per_item_counts.get(n, 0) > 64 for n in _TRASH_TIER3_DIRT)
-            )
+            retention_counts = _inventory_counts_from_raw(inv) if exact_retention else per_item_counts
+            over_cap = any(retention_counts.get(item, 0) > cap for item, cap in _MINING_RETENTION_CAPS.items())
             if (empty_now >= min_free and not over_cap) or drop_ops >= max_drop_ops:
                 break
 
@@ -188,12 +176,17 @@ class _InventoryStationMixin(_WorkbenchMixin):
             est_free = empty_now
             made_drop = False
             for name, regular_keep in plan_specs:
+                total = per_item_counts.get(name, 0)
+                capped = name in _MINING_RETENTION_CAPS
+                if exact_retention and capped:
+                    # Count the equipped stack toward the cap and transfer from the main bag.
+                    equipped = retention_counts.get(name, 0) - total
+                    regular_keep = max(0, regular_keep - equipped)
                 keep = min(regular_keep, 64) if compact else regular_keep
                 reserved = materials.get(name, 0)
                 if reserved:
                     keep = max(keep, 64, reserved)
-                is_capped = keep >= regular_keep and name in _MINING_RETENTION_CAPS
-                total = per_item_counts.get(name, 0)
+                is_capped = keep >= regular_keep and capped
                 if drop_ops >= max_drop_ops or (est_free >= slot_goal and not (is_capped and total > keep)):
                     if drop_ops >= max_drop_ops:
                         break
@@ -205,15 +198,13 @@ class _InventoryStationMixin(_WorkbenchMixin):
                     continue
                 slot_list = per_item_slots.get(name) or [excess]
                 smallest_slot = min(slot_list)
-                # Avoid tiny remainder drops unless keeping=0 or freeing at least 1 full slot.
-                if keep > 0 and excess < smallest_slot and len(slot_list) <= 1:
-                    continue
                 target_drop = (
                     excess
                     if (keep == 0 or is_capped)
                     else min(excess, max(0, slot_goal - est_free) * 64)
                 )
-                if keep > 0 and target_drop < smallest_slot:
+                # With a dry departure route, trim excess even when no slot will open.
+                if keep > 0 and target_drop < smallest_slot and not (exact_retention and is_capped):
                     continue
                 remaining = target_drop
                 while (
@@ -532,7 +523,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
         self.bot.call("look", {"yaw": away + math.pi, "pitch": 0.0})
         motion = {}
         try:
-            after_drop, dropped = self._ensure_free_slots(min_free=3, inv_snapshot=inv)
+            after_drop, dropped = self._ensure_free_slots(min_free=3, inv_snapshot=inv, exact_retention=True)
             immediate = _positive_inv_delta(_inventory_counts_from_raw(after_drop), before)
             if (any(immediate.get(row["item"], 0) for row in dropped)
                     and self._workbench_stance(self.bot.status()) == self._workbench_stance(status)):
