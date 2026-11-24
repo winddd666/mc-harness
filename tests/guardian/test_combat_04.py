@@ -2,6 +2,93 @@ from tests.guardian._common import *  # noqa: F401,F403
 from tests.guardian._common import _goal_bot
 
 
+@pytest.mark.parametrize("scene", [
+    "iron", "diamond", "axe_available", "no_shield", "low_health", "airborne",
+    "other_hostile", "out_of_reach", "stale_scan", "shield_breaks", "target_retreats", "equip_refused",
+])
+def test_bug204_shielded_miner_can_counter_one_close_zombie_with_pickaxe(monkeypatch, scene):
+    from mc_agent.skills.combat_env import CombatControllerSlot, CombatEnv
+
+    pos = [17650.3, -11, 30193.5]
+    held = "diamond_pickaxe" if scene == "diamond" else "iron_pickaxe"
+    shield = {"name": "shield", "count": 1} if scene != "no_shield" else None
+    distance = 3.6 if scene == "out_of_reach" else 2.4
+    zombie = {"id": 1993036, "name": "zombie", "dist": distance, "pos": [pos[0] - distance, pos[1], pos[2]]}
+    status = {
+        "pos": pos, "health": 10.0 if scene == "low_health" else 18.936,
+        "ready": True, "alive": True, "on_ground": scene != "airborne", "in_water": False, "in_lava": False,
+        "dimension": "overworld", "blocking": shield is not None, "offhand": shield,
+        "held": {"name": held}, "nearest_hostile": zombie,
+    }
+    inventory = [{"name": held, "count": 1}]
+    if scene == "axe_available":
+        inventory.append({"name": "wooden_axe", "count": 1})
+    if scene == "equip_refused":
+        status["held"] = {"name": "cobblestone"}
+    attacks, equips, retreats = [], [], []
+    zombie_hp = 20
+
+    class Miner:
+        def status(self):
+            return dict(status)
+
+        def call(self, action, body=None, **kwargs):
+            nonlocal zombie_hp
+            if action == "inventory":
+                return {"items": inventory, "held": status["held"], "offhand": status["offhand"]}
+            if action == "get_entities":
+                if scene == "stale_scan":
+                    raise httpx.ReadTimeout("no current hostile scan")
+                entities = [zombie] if zombie_hp > 0 else []
+                if scene == "other_hostile":
+                    entities.append({"id": 42, "name": "zombie", "dist": 4.0})
+                return {"entities": entities}
+            if action == "get_block":
+                return {"name": "stone" if body["pos"][1] == -12 else "air"}
+            if action == "status":
+                return self.status()
+            if action == "equip":
+                equips.append(body)
+                if scene == "equip_refused":
+                    raise ApiError("no_item", "hand selection lost")
+                status["held"] = {"name": body["item"]}
+            if action == "attack":
+                attacks.append(dict(body))
+                zombie_hp -= 10 if status["held"]["name"] != "iron_pickaxe" else 8
+                if scene == "shield_breaks":
+                    status.update(offhand=None, blocking=False)
+                if scene == "target_retreats":
+                    zombie.update(dist=4.0, pos=[pos[0] - 4.0, pos[1], pos[2]])
+                if zombie_hp <= 0:
+                    status["nearest_hostile"] = None
+                return {"hits": 2, "connected_hits": 2, "killed": zombie_hp <= 0}
+            return {"ok": True}
+
+    def cannot_retreat(*args, **kwargs):
+        retreats.append(True)
+        return {"ok": False, "reason": "unsafe_landing", "moved_dist": 0.0}
+
+    monkeypatch.setattr(CombatEnv, "flee", cannot_retreat)
+    result = CombatControllerSlot().handle(CombatEnv(Miner()), {
+        "source": "pre_hurt_melee", "primary_entity_id": zombie["id"],
+        "primary_type": "zombie", "primary_pos": zombie["pos"], "distance": distance,
+    })
+
+    if scene in {"iron", "diamond", "axe_available"}:
+        assert result["mode"] == "counter_killed" and not retreats
+        assert len(attacks) == (3 if scene == "iron" else 2)
+        assert all(a["entity_id"] == zombie["id"] and not a["chase"] and a["max_hits"] == 2 and a["feedback"] for a in attacks)
+        assert {a["weapon"] for a in result["actions"] if a["action"] == "melee_attack"} == {
+            "wooden_axe" if scene == "axe_available" else held,
+        }
+    elif scene in {"shield_breaks", "target_retreats"}:
+        assert len(attacks) == 1
+    else:
+        assert not attacks
+    expected_equip = {"axe_available": "wooden_axe", "equip_refused": held}.get(scene)
+    assert equips == ([{"item": expected_equip, "slot": "hand"}] if expected_equip else [])
+
+
 @pytest.mark.parametrize("scene", ["alternate", "boxed", "shaft", "unknown_attacker_position", "clear", "second_leg"])
 def test_melee_retreat_keeps_clear_of_a_creeper_along_the_route(monkeypatch, scene):
     from mc_agent.skills.combat_env import CombatEnv, SubcorticalInstinctController, yaw_to_unit_xz

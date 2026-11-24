@@ -33,6 +33,7 @@ from mc_agent.skills.combat_env._base import (
     TRAP_BLOCKS,
     SAFE_TACTICAL_FILLERS,
     MELEE_WEAPON_ORDER,
+    PICKAXE_COUNTER_ORDER,
     LONE_COUNTERKILL_MOBS,
     CORNERED_PIGLIN_MAX_HEALTH,
     CORNERED_PIGLIN_REACH,
@@ -49,6 +50,7 @@ from mc_agent.skills.combat_env._base import (
     _is_lava_block,
     _water_requires_surface,
     _combat_status_unavailable,
+    _can_counter_with_pickaxe,
     _hitbox_columns,
     footing_blocks,
     _is_control_signal,
@@ -72,8 +74,7 @@ class SubcorticalInstinctController:
     Implements the `/grill-me` locked-in rules:
     1. Creeper `<= 4.5m` (or `pre_hurt_creeper`): equip/latch shield facing creeper and retreat `> 6.0m`
        along `scan_safe_yaws` (or `full_seal` if inside a `1x2` shaft).
-    2. Lone melee mob (`zombie`/`spider`/etc., `hostile_count <= 2`) + `HP > 10` + sword/axe available:
-       equip best melee weapon and aggressively counter-kill (`0-LLM` loop until dead or low HP).
+    2. Healthy counters use swords/axes, or a pickaxe with an equipped shield against one engaged melee mob.
     3. Ranged shooter (`skeleton`/etc.), swarm (`>= 3`), or low HP (`<= 10`):
        - Inside `carved_shaft` with blocks -> `full_seal` (2 blocks break LOS in 0.5s);
        - Close isolated skeleton (`<= 9m`) on open ground with shield + melee weapon + `HP >= 14` -> shield-close & kill;
@@ -335,13 +336,10 @@ class SubcorticalInstinctController:
         return retreat, after
 
     def _equip_best_weapon_and_shield(
-        self,
-        env: CombatEnv,
-        counts: dict[str, int],
-        has_shield: bool,
-        held_name: str | None,
+        self, env: CombatEnv, counts: dict[str, int], has_shield: bool, held_name: str | None,
+        weapon_order: Sequence[str] = MELEE_WEAPON_ORDER,
     ) -> str | None:
-        best_weapon = next((w for w in MELEE_WEAPON_ORDER if counts.get(w, 0) > 0 or held_name == w), None)
+        best_weapon = next((w for w in weapon_order if counts.get(w, 0) > 0 or held_name == w), None)
         if best_weapon and held_name != best_weapon:
             try:
                 env.bot.call("equip", {"item": best_weapon, "slot": "hand"})
@@ -783,6 +781,10 @@ class SubcorticalInstinctController:
         enclosure = None
 
         in_water = bool(st.get("in_water"))
+        has_weapon = any(counts.get(w, 0) > 0 or held_name == w for w in MELEE_WEAPON_ORDER)
+        counter_weapons = MELEE_WEAPON_ORDER
+        if has_shield and _can_counter_with_pickaxe(st, hostiles, mob_id, mob_dist):
+            counter_weapons += PICKAXE_COUNTER_ORDER
 
         shielded_arrow_interrupt = (
             has_shield and not in_water and not st.get("on_fire")
@@ -998,14 +1000,13 @@ class SubcorticalInstinctController:
                         action = "guard_ranged_after_creeper_retreat" if guard_ranged else "guard_melee_after_creeper_retreat"
                         actions.append({"action": action, "ok": latched_guard, "entity_id": nearest["id"]})
 
-        # 2) Lone/pair melee hostile + healthy + weapon -> 0-LLM counter-kill loop!
         elif (
             mob_name in LONE_COUNTERKILL_MOBS
             and hp > 10.0
             and len(nearby_hostiles) <= 2
-            and any(counts.get(w, 0) > 0 or held_name == w for w in MELEE_WEAPON_ORDER)
+            and any(counts.get(w, 0) > 0 or held_name == w for w in counter_weapons)
         ):
-            weapon = self._equip_best_weapon_and_shield(env, counts, has_shield, held_name)
+            weapon = self._equip_best_weapon_and_shield(env, counts, has_shield, held_name, counter_weapons)
             mode = "counter_kill"
             killed = False
             retreat_action = None
@@ -1106,9 +1107,13 @@ class SubcorticalInstinctController:
                     "entity_id": eff_id, "timeout": attack_ms, "stop_on": stop_on, "feedback": True,
                 }
                 target_distance = self._entity_dist(st_cur.get("pos"), target_ent) if target_ent is not None else math.inf
+                if weapon in PICKAXE_COUNTER_ORDER and not _can_counter_with_pickaxe(
+                    st_cur, cur_hostiles, eff_id, target_distance, weapon,
+                ):
+                    break
                 if target_distance <= 3.2:
                     attack_body["chase"] = False
-                if target_distance <= 2.5:
+                if target_distance <= 2.5 or weapon in PICKAXE_COUNTER_ORDER:
                     # A close counter can return after two swings. Reserve the longest sword/axe
                     # interval (1250 ms) for a final server-side sleep if the target slips out of reach.
                     attack_body.update(timeout=max(300, attack_ms - 1250), max_hits=2)
@@ -1176,7 +1181,6 @@ class SubcorticalInstinctController:
         else:
             self._equip_best_weapon_and_shield(env, counts, has_shield, held_name)
             enclosure = env.arena_snapshot(pos)["enclosure"]
-            has_weapon = any(counts.get(w, 0) > 0 or held_name == w for w in MELEE_WEAPON_ORDER)
             creepers_on_retreat = self._other_creeper_positions(hostiles, mob_id, include_occluded=True)
             blast_options = {"other_creepers": creepers_on_retreat, "avoid_blast": True} if creepers_on_retreat else {}
             pursuer_id = None
@@ -1638,7 +1642,6 @@ class SubcorticalInstinctController:
                             actions.append(strike)
 
         # 4) Check for a surviving attacker before handing back control or eating.
-        has_weapon = any(counts.get(w, 0) > 0 or held_name == w for w in MELEE_WEAPON_ORDER)
         st_post = env._safe_status({"ready": False} if mode == "life_unavailable" else st)
         if mode == "shield_rush_ranged" and st_post.get("in_lava") and not self._combat_life_lost(st, st_post):
             return env._lava_combat_outcome(actions)

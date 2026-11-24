@@ -195,6 +195,7 @@ MELEE_WEAPON_ORDER: tuple[str, ...] = (
     "wooden_axe",
     "golden_axe",
 )
+PICKAXE_COUNTER_ORDER = ("diamond_pickaxe", "iron_pickaxe")
 
 LONE_COUNTERKILL_MOBS: frozenset[str] = frozenset(
     {
@@ -322,6 +323,25 @@ def _combat_status_unavailable(status: dict[str, Any]) -> bool:
     return (
         status.get("ready") is False or status.get("alive") is False
         or (isinstance(health, (int, float)) and health <= 0)
+    )
+
+
+def _can_counter_with_pickaxe(
+    status: dict[str, Any], hostiles: Sequence[dict[str, Any]], target_id: int | None, distance: float,
+    weapon: str | None = None,
+) -> bool:
+    health = status.get("health")
+    offhand = status.get("offhand")
+    held = status.get("held")
+    nearby = [entity for entity in hostiles if float(entity.get("dist", 99.0)) <= 8.5]
+    return (
+        isinstance(target_id, int) and 0 < distance <= 3.2
+        and len(nearby) == 1 and nearby[0].get("id") == target_id
+        and _clean_block_name(nearby[0].get("name")) in LONE_COUNTERKILL_MOBS and not nearby[0].get("blocked_by_wall")
+        and status.get("on_ground") is True and not any(status.get(key) for key in ("in_water", "in_lava", "on_fire"))
+        and isinstance(health, (int, float)) and health > 10
+        and isinstance(offhand, dict) and _clean_block_name(offhand.get("name")) == "shield"
+        and (weapon is None or (isinstance(held, dict) and _clean_block_name(held.get("name")) == weapon))
     )
 
 
