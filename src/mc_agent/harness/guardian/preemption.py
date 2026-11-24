@@ -1163,7 +1163,7 @@ class _PreemptionMixin:
                     "pos_after": error.args[1], "error": {"code": "respawned", "message": "撤退核验期间角色已换命，请按最新位置重新规划。"},
                 }, ensure_ascii=False)
             recovery = self._retreat_after_unsafe_exit(deadline, allow_cover=is_flee)
-            if recovery is not None and (recovery.get("respawned") or recovery.get("reason") != "unsafe_landing"):
+            if recovery is not None and (recovery.get("respawned") or recovery.get("reason") not in {"unsafe_landing", "no_safe_retreat"}):
                 return json.dumps(recovery, ensure_ascii=False)
             message = (
                 "撤退方向缺少安全落脚点，请改从有支撑的方向离开。"

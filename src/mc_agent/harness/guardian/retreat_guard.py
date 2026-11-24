@@ -640,6 +640,9 @@ class _RetreatGuardMixin:
             name, distance, entity_id, threat_pos = self._extract_hostile_info(status)
             ranged = name in RANGED_MOBS
             if not name or distance > (16.0 if ranged else 6.0):
+                pos = status.get("pos")
+                if status.get("ready") is True and pos:
+                    return {"reason": "unsafe_landing", "pos_after": pos, "on_ground": status.get("on_ground")}
                 return None
             health = status.get("health")
             dimension = str(status.get("dimension") or "").lower().removeprefix("minecraft:")
@@ -685,13 +688,12 @@ class _RetreatGuardMixin:
                 result.get("respawned") or (result.get("reason") == "unsafe_landing" and result.get("pos_after"))
             ):
                 return {**result, "requires_replan": True, "pos_before": status.get("pos")}
-            if (
-                allow_cover and isinstance(result, dict) and result.get("reason") == "no_safe_retreat"
-                and result.get("pos_after") and status.get("on_ground") is True
-            ):
-                self._blocked_flee_site = (
-                    tuple(result["pos_after"][:3]), (status.get("dimension"), status.get("last_death")), time.monotonic(),
-                )
+            if isinstance(result, dict) and result.get("reason") == "no_safe_retreat" and result.get("pos_after"):
+                if allow_cover and status.get("on_ground") is True:
+                    self._blocked_flee_site = (
+                        tuple(result["pos_after"][:3]), (status.get("dimension"), status.get("last_death")), time.monotonic(),
+                    )
+                return {"reason": "no_safe_retreat", "pos_after": result["pos_after"], "on_ground": result.get("on_ground")}
             if recovery.get("ok") and isinstance(result, dict):
                 if name == "creeper":
                     return {
