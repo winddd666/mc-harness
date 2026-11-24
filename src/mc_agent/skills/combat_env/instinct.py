@@ -1898,12 +1898,10 @@ class CombatControllerSlot:
 
     def handle(self, env: CombatEnv, trigger: ThreatTrigger) -> CombatOutcome:
         # 1. Entry rule: clear residual pathfinder/mining lock & stuck keys
-        for cleanup_fn in (
-            lambda: env.bot.call("stop", {}),
-            lambda: env.bot.call("control", {"wait": False}),
-        ):
+        cleanup_timeout = httpx.Timeout(0.4, connect=0.15, write=0.1, pool=0.1)
+        for action, payload in (("stop", {}), ("control", {"wait": False})):
             try:
-                cleanup_fn()
+                env.bot.call(action, payload, timeout_s=cleanup_timeout, allow_reauth=False)
             except Exception as error:
                 if _is_control_signal(error):
                     raise
@@ -1952,7 +1950,7 @@ class CombatControllerSlot:
                 resets.append(("posture", {}))
             for action, payload in resets:
                 try:
-                    env.bot.call(action, payload)
+                    env.bot.call(action, payload, timeout_s=cleanup_timeout, allow_reauth=False)
                 except Exception as error:
                     if _is_control_signal(error):
                         raise

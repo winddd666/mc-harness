@@ -364,6 +364,7 @@ def test_bunker_rejection_keeps_an_armed_witch_retreat_on_verified_ground(monkey
     }
     moves = []
     stops = []
+    releases = []
     yaw = 0.0
 
     class LedgeBot:
@@ -391,10 +392,13 @@ def test_bunker_rejection_keeps_an_armed_witch_retreat_on_verified_ground(monkey
                 yaw = body["yaw"]
                 return {"ok": True}
             if action == "control":
+                if body == {"wait": False}:
+                    releases.append(body)
+                    return {"ok": True}
                 moves.append(body)
                 if ground == "slow_control":
-                    clock[0] += kwargs["timeout_s"]
-                    raise httpx.ReadTimeout("control response exceeded the retreat deadline")
+                    clock[0] += kwargs["timeout_s"].read
+                    raise httpx.ReadTimeout("short retreat pulse did not acknowledge")
                 dx, dz = yaw_to_unit_xz(yaw)
                 status["pos"] = [origin[0] + 2.1 * dx, origin[1], origin[2] + 2.1 * dz]
                 return {"ok": True}
@@ -415,10 +419,15 @@ def test_bunker_rejection_keeps_an_armed_witch_retreat_on_verified_ground(monkey
     bunker, retreat = incident["actions"]
     assert bunker["result"]["reason"] == bunker_reason
     assert retreat["action"] == "combat_or_flee" and retreat["ok"] is (ground == "safe")
-    if ground.startswith("slow_"):
+    if ground == "slow_probe":
         assert retreat["result"] == {"ok": False, "reason": "time_budget", "partial": True}
         assert stops == [(1008.0, 1.5)]
         assert clock[0] == 1008.0
+    elif ground == "slow_control":
+        assert retreat["result"]["reason"] == "retreat_control_unconfirmed"
+        assert retreat["result"]["pos_after"] == origin
+        assert stops == [(clock[0], 0.2)] and clock[0] < 1001.0
+        assert releases == [{"wait": False}]
     else:
         assert retreat["result"].get("reason") == (None if ground == "safe" else "no_safe_retreat")
         assert stops == []

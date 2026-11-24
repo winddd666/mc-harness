@@ -1367,14 +1367,14 @@ class _LavaCoverFleeMixin:
                     "ms": pulse_ms,
                     "stop_on": ["death"],
                 },
+                timeout_s=httpx.Timeout(pulse_ms / 1000 + 0.45, connect=0.15, write=0.1, pool=0.1), allow_reauth=False,
             )
         except httpx.HTTPError:
             return unconfirmed_retreat()
         except ApiError:
             pass
         st_mid = self._safe_status({**st0, "ready": False})
-        if wait_for_ground:
-            st_mid = settle_airborne(st_mid, st0)
+        st_mid = settle_airborne(st_mid, st0) if wait_for_ground else st_mid
         result = retreat_result(st_mid)
         if (
             not allow_second_leg or short_step or result.get("respawned")

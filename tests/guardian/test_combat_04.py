@@ -289,6 +289,65 @@ def test_combat_timeout_without_contact_reaches_repeat_guard(monkeypatch, reques
     assert cleanup == ["stop", "posture"] * len(dispatched)
 
 
+@pytest.mark.parametrize("stall", ["entry_stop", "entry_control", "pulse", "exit_control", "exit_posture"])
+def test_short_combat_requests_do_not_spend_the_recovery_budget(monkeypatch, stall):
+    from mc_agent.skills.combat_env import CombatEnv
+
+    clock = [1000.0]
+    calls = []
+    stalled = []
+    events = []
+    pos = [0.5, 64, 0.5]
+    monkeypatch.setattr("mc_agent.harness.guardian.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr(CombatEnv, "probe_retreat", lambda *_args, **_kwargs: (64, False))
+
+    def respond(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if endpoint == "status":
+            payload = {"pos": pos, "health": 20, "on_ground": True, "alive": True, "ready": True}
+        else:
+            if endpoint == "control":
+                if body.get("forward"):
+                    endpoint = "pulse"
+                    pos[2] += 2.2
+                else:
+                    endpoint = "exit_control" if "pulse" in calls else "entry_control"
+            elif endpoint == "stop" and "pulse" not in calls:
+                endpoint = "entry_stop"
+            elif endpoint == "posture":
+                endpoint = "exit_posture"
+            calls.append(endpoint)
+            if endpoint == stall and not stalled:
+                stalled.append(endpoint)
+                clock[0] += sum(request.extensions["timeout"].values())
+                raise httpx.ReadTimeout(f"stalled {endpoint}", request=request)
+            payload = {}
+        return httpx.Response(200, json={"ok": True, "result": payload})
+
+    class Retreat:
+        def on_encounter(self, env, _trigger):
+            retreat = env.flee(
+                [0.5, 64, -2.0], distance=4.0, allow_shaft_seal=False, allow_second_leg=False,
+            )
+            return {**retreat, "handled": True, "status_after": env.bot.status()}
+
+    with BotSession("cached", transport=httpx.MockTransport(respond)) as bot:
+        guard = GenerationGuard(bot, EventSink(events.append), checkpoint=lambda: None)
+        guard.combat_slot.register(Retreat())
+        outcome = guard._run_subcortical_combat({"source": "pre_hurt_melee"})
+
+    assert stalled == [stall] and clock[0] - 1000.0 < 1.5
+    assert outcome["handled"] and calls.count("pulse") == 1 and calls[-1] == "exit_posture"
+    assert not any(event["type"] == "guardian.combat_budget_exceeded" for event in events)
+    if stall == "pulse":
+        assert calls[calls.index("pulse") + 1] == "stop"
+        assert outcome["reason"] == "retreat_control_unconfirmed" and outcome["moved_dist"] == 2.2
+        assert outcome["ok"] is False
+    else:
+        assert outcome["ok"] is True
+
+
 def test_combat_status_keeps_retry_and_http_phases_inside_remaining_budget(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr("mc_agent.harness.guardian.time.monotonic", lambda: clock[0])
