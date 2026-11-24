@@ -873,11 +873,8 @@ class _TerrainTacticsMixin:
             norm_mode = "full_seal"
 
         st = self.bot.status()
-        if seal_life is not None and (
-            st.get("ready") is False or st.get("alive") is False or not st.get("pos")
-            or (st.get("dimension"), st.get("last_death")) != seal_life
-        ):
-            raise _CombatFortificationInterrupted(st, life_unavailable=True)
+        if seal_life is not None:
+            self._require_fortification_life(st, seal_life)
         pos0 = st.get("pos") or [0.0, 64.0, 0.0]
         bx, by, bz = math.floor(float(pos0[0])), math.floor(float(pos0[1]) + 0.05), math.floor(float(pos0[2]))
         counts, _, _ = self._inventory_counts_and_shield()
@@ -981,15 +978,13 @@ class _TerrainTacticsMixin:
                 repositioned = True
             placed = 0
             placement_attempts = 0
+            placement_life = (st.get("dimension"), st.get("last_death"))
             for cpos in cells:
                 try:
                     if _is_passable(self._get_block_name(cpos[0], cpos[1], cpos[2])):
-                        if repositioned:
+                        if norm_mode == "full_seal" or repositioned:
                             current = self._safe_status(timeout_s=0.25)
-                            if not current or current.get("ready") is False or current.get("alive") is False or (
-                                current.get("dimension"), current.get("last_death"),
-                            ) != seal_life:
-                                raise _CombatFortificationInterrupted(current, life_unavailable=True)
+                            self._require_fortification_life(current, placement_life)
                             if not self._on_same_footing(st, current) or (tx, tz) in _hitbox_columns(
                                 current["pos"][0], current["pos"][2],
                             ):
@@ -1005,9 +1000,11 @@ class _TerrainTacticsMixin:
             verified = [self._get_block_name(*cell, strict=True) for cell in cells] if norm_mode == "full_seal" else []
             st_end = self.bot.status()
             if norm_mode == "full_seal":
+                if not verify_live_shooters:
+                    self._require_fortification_life(st_end, placement_life)
                 wall_complete = all(block and _is_solid_ground(block) for block in verified)
                 if placed:
-                    ok = wall_complete
+                    ok = wall_complete and (verify_live_shooters or self._on_same_footing(st, st_end))
                     reason = None if ok else "seal_unconfirmed"
                 elif wall_complete and threat_pos is not None and len(threat_pos) >= 3:
                     end = st_end.get("pos")

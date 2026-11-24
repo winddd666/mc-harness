@@ -77,22 +77,12 @@ class _LavaCoverFleeMixin:
         # 1. Surface before spending time on a bucket or scanning for a shore.
         self.invalidate_block_cache()
         pos0 = st.get("pos") or [0.0, 64.0, 0.0]
-        start_x, start_z = float(pos0[0]), float(pos0[2])
         dim0 = str(st.get("dimension") or "").lower()
-        last_death0 = st.get("last_death")
+        initial_life = {**st, "pos": tuple(pos0), "dimension": dim0}
 
         def _did_respawn_during_lava(st_now: dict[str, Any]) -> bool:
-            pos_now = st_now.get("pos") or pos0
-            moved = math.hypot(float(pos_now[0]) - start_x, float(pos_now[2]) - start_z)
-            dim_now = str(st_now.get("dimension") or "").lower()
-            ld_now = st_now.get("last_death")
-            return bool(
-                st_now.get("alive") is False
-                or st_now.get("ready") is False
-                or moved > 64.0
-                or (dim0 and dim_now and dim_now != dim0)
-                or (ld_now is not None and ld_now != last_death0)
-            )
+            current_life = {**st_now, "dimension": str(st_now.get("dimension") or "").lower()}
+            return _combat_status_unavailable(st_now) or _respawned_since(initial_life, current_life)
 
         def _should_exit_lava(st_now: dict[str, Any]) -> bool:
             if _did_respawn_during_lava(st_now):
@@ -117,9 +107,7 @@ class _LavaCoverFleeMixin:
                 self._stalled_lava_shores.clear()
                 self._stalled_lava_swim = None
             airborne_over_lava = (
-                (not respawned)
-                and (not still_in_lava)
-                and self._is_airborne_above_lava(st_now, start_pos=pos0)
+                not respawned and not still_in_lava and self._is_airborne_above_lava(st_now, start_pos=pos0)
             )
             unconfirmed = not respawned and not still_in_lava and _landing_unconfirmed(st_now)
             return {
@@ -509,11 +497,23 @@ class _LavaCoverFleeMixin:
                     return _lava_result(st)
 
             for place_pos in place_targets:
-                if time.monotonic() >= bridge_deadline:
-                    break
                 try:
                     bridge_call("control", {"jump": True, "ms": 220, "wait": False}, timeout_s=0.4)
                     time.sleep(0.18)
+                    try:
+                        current = bridge_call("status", None, timeout_s=0.25, method="GET")
+                    except (_TerrainProbeExpired, ApiError, httpx.HTTPError):
+                        current = {}
+                    if _did_respawn_during_lava(current):
+                        return _lava_result(current)
+                    health = current.get("health")
+                    if not (current.get("ready") is True and current.get("pos")
+                            and isinstance(health, (int, float)) and health > 0
+                            and isinstance(current.get("in_lava"), bool)):
+                        return {**_lava_result(st), "ok": False, "reason": "lava_status_unavailable"}
+                    st = current
+                    if _should_exit_lava(st):
+                        return _lava_result(st)
                     bridge_call("place", {"item": filler, "pos": place_pos}, timeout_s=0.7)
                     actions.append(f"lava_place_{filler}")
                     self.invalidate_block_cache()
@@ -829,11 +829,10 @@ class _LavaCoverFleeMixin:
             except httpx.ReadTimeout:
                 # The server may already have placed the block. Read it back once and stop building.
                 placement_timed_out = True
-                observed = self._safe_status(timeout_s=0.25)
-                if _respawned_since(before, observed):
+                observed, can_read_back = self._recover_cover_placement_timeout(before)
+                if not can_read_back:
                     after = observed
                     break
-                self._best_effort_stop(stop_control=False, timeout_s=0.2)
             self.invalidate_block_cache()
             block = self._get_block_name(*cell, strict=True)
             if block != filler:
@@ -842,7 +841,8 @@ class _LavaCoverFleeMixin:
             if placement_timed_out:
                 break
 
-        after = after or self.bot.call("status", method="GET", timeout_s=0.35, allow_reauth=False)
+        if after is None:
+            after = self.bot.call("status", method="GET", timeout_s=0.35, allow_reauth=False)
         confirmed = (
             placed > 0 and (not (melee or blast) or placed == len(to_place)) and self._on_same_footing(before, after)
         )
@@ -1106,7 +1106,8 @@ class _LavaCoverFleeMixin:
         if allow_shaft_seal:
             snap = self.arena_snapshot(pos0)
             if snap["enclosure"] == "carved_shaft":
-                seal_options = {"verify_live_shooters": True} if verify_live_shooters else {}
+                expected_life = (st0.get("dimension"), st0.get("last_death"))
+                seal_options = {"seal_life": expected_life, "verify_live_shooters": verify_live_shooters}
                 seal = self.fortify(st0, lambda: self.build_tactical("full_seal", threat_pos=threat_pos, **seal_options))
                 if seal.get("ok"):
                     return {"ok": True, "mode": "sealed", "moved_dist": 0.0, "pos_after": seal.get("pos_after") or pos0, "seal": seal}

@@ -301,6 +301,65 @@ def test_r19_lava_pit_places_netherrack_filler_before_second_sprint(monkeypatch)
     assert out_p["actions"].count("lava_jump_sprint") == 1
 
 
+@pytest.mark.parametrize("transition", ["same_life", "landed", "dead", "respawned", "timeout", "partial"])
+def test_bug026_lava_bridge_checks_life_between_jump_and_place(monkeypatch, transition):
+    from mc_agent.skills.combat_env import CombatEnv
+
+    monkeypatch.setattr("mc_agent.skills.combat_env.time.sleep", lambda _: None)
+    pos = [239.3, 33.0, 182.3]
+    status = {
+        "pos": pos, "in_lava": True, "on_ground": False, "health": 8, "alive": True, "ready": True,
+        "dimension": "minecraft:the_nether", "last_death": {"t": 1},
+    }
+    writes = []
+    reads = []
+    jumped = False
+
+    class BridgeBot:
+        def status(self):
+            return dict(status)
+
+        def call(self, action, body=None, **kwargs):
+            nonlocal jumped
+            if action == "status":
+                if jumped and not writes:
+                    reads.append(kwargs)
+                    if transition == "timeout":
+                        raise httpx.ReadTimeout("lost response after bridge jump")
+                    if transition == "partial":
+                        return {"pos": pos, "in_lava": True}
+                return self.status()
+            if action == "inventory":
+                return {"items": [{"name": "cobblestone", "count": 3}]}
+            if action == "find_blocks":
+                return {"blocks": []}
+            if action == "get_block":
+                return {"name": "lava" if body["pos"][1] <= 33 else "air"}
+            if action == "control" and body.get("wait") is False:
+                jumped = True
+                if transition == "dead":
+                    status.update(health=0)
+                elif transition == "respawned":
+                    status.update(last_death={"t": 2}, health=20, in_lava=False, on_ground=True)
+                elif transition == "landed":
+                    status.update(in_lava=False, on_ground=True)
+            if action == "place":
+                writes.append(body["pos"])
+                status.update(in_lava=False, on_ground=True)
+            return {"ok": True}
+
+    result = CombatEnv(BridgeBot()).escape_lava()
+    assert writes == ([[239, 33, 182]] if transition == "same_life" else [])
+    assert jumped and len(reads) == 1
+    assert reads[0]["method"] == "GET" and 0 < reads[0]["timeout_s"] <= 0.25
+    assert reads[0]["allow_reauth"] is False
+    assert result["ok"] is (transition in {"same_life", "landed"})
+    if transition in {"dead", "respawned"}:
+        assert result["respawned"] is True
+    if transition in {"timeout", "partial"}:
+        assert result["reason"] == "lava_status_unavailable"
+
+
 @pytest.mark.parametrize("distance", [2.2, 5.0])
 def test_poll_raises_main_hand_shield_when_cornered_by_nether_melee(monkeypatch, distance):
     attacker = {"id": 77, "name": "wither_skeleton", "dist": distance, "pos": [-417.8 + distance, 53, -1880.3]}

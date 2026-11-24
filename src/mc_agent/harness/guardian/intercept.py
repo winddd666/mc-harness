@@ -138,7 +138,6 @@ class _InterceptMixin:
                     raise
 
             actor_call = track_unstick_call
-
         stop_evt = threading.Event()
         move_in_progress = threading.Event()
         attack_active = threading.Event()
@@ -478,6 +477,7 @@ class _InterceptMixin:
                                 water_risk = "sustained_sinking"
                             elif submerged_for_s >= self.TOOL_WATER_SUBMERSION_GRACE_S:
                                 water_risk = "sustained_submersion"
+                    water_risk = self._water_risk_for_unstick(st, water_risk) if check_unstick_exit else water_risk
                     check_creeper_cover = creeper_close and nh_dist > 2.3
                     if (
                         (check_creeper_cover or melee_ambush) and isinstance(nh_id, int)

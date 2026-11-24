@@ -25,11 +25,9 @@ from mc_agent.harness.guardian._base import (
     water_oxygen_below,
     IN_WALL_HURT_SOURCES,
     LOW_HP_BUNKER_MAX,
-    RANGED_HURT_SOURCES,
     MELEE_HURT_SOURCES,
     LAVA_HURT_SOURCES,
-    FIRE_HURT_SOURCES,
-    NO_DIG_COVER_REASONS,
+    _urgent_trident_shore,
     MINING_WATER_WATCH_TOOLS,
     GATHERING_TOOLS,
     NON_PREEMPTABLE_TOOLS,
@@ -37,7 +35,6 @@ from mc_agent.harness.guardian._base import (
     ReflexPreempted,
     _RecoveryBudgetExceeded,
     _UnstickTransportInterrupted,
-    _WaterRecoveryEnteredLava,
     _UnsafeUnstickExit,
     _UnsafeFleeExit,
     _UnsafeCombatStep,
@@ -310,10 +307,11 @@ class _PreemptionMixin:
                     if hurt_pre_water:
                         self._water_hurt_streak += 1
                     urgent_water_melee = self._urgent_water_melee(st_pre, interrupted_source=trigger.get("hurt_source"))
+                    urgent_trident_shore = _urgent_trident_shore(st_pre, trigger.get("hurt_source"))
                     forced_pre_shore = (
                         self._water_hurt_streak >= 3 or now_pre < self._no_water_until
                         or self._swimming_at_low_health(st_pre) or drowned_during_tool
-                        or surface_first_pre or urgent_water_melee
+                        or surface_first_pre or urgent_water_melee or urgent_trident_shore
                     )
                     if self._water_hurt_streak >= 3:
                         self._no_water_until = max(self._no_water_until, now_pre + 30.0)
@@ -365,8 +363,8 @@ class _PreemptionMixin:
                             shore_threat_pos = self._find_hostile_position(att_pre.get("id"), nh_pre_name, timeout_s=0.6)
                         shore_pre = self._action(
                             "escape_to_shore",
-                            lambda: self.combat_env.escape_deep_water_to_shore(
-                                shore_threat_pos,
+                            lambda: self._escape_to_shore(
+                                st_pre, shore_threat_pos,
                                 keep_shield=has_shield_pre,
                                 shield_target_id=att_pre.get("id") if isinstance(att_pre, dict) else None,
                                 **({"surface_first": True} if drowning_pre or surface_first_pre else {}),
@@ -374,7 +372,7 @@ class _PreemptionMixin:
                                 **({"recently_used_banks": recent_banks} if recent_banks else {}),
                                 **({"avoid_close_threat": True}
                                    if repeated_underground_water or (urgent_water_melee and shore_threat_pos) else {}),
-                                **({"under_attack": True} if urgent_water_melee else {}),
+                                **({"under_attack": True} if urgent_water_melee or urgent_trident_shore else {}),
                             ),
                             raise_on_http_error=False,
                         )
@@ -582,8 +580,8 @@ class _PreemptionMixin:
                                 )
                                 self._action(
                                     "escape_to_shore",
-                                    lambda: self.combat_env.escape_deep_water_to_shore(
-                                        post_pos, keep_shield=keep_shield, shield_target_id=post_id, avoid_close_threat=True,
+                                    lambda: self._escape_to_shore(
+                                        st_after, post_pos, keep_shield=keep_shield, shield_target_id=post_id, avoid_close_threat=True,
                                     ),
                                     raise_on_http_error=False,
                                 )
@@ -596,7 +594,7 @@ class _PreemptionMixin:
                                 ):
                                     self._action(
                                         "escape_to_shore",
-                                        lambda: self.combat_env.escape_deep_water_to_shore(trigger.get("primary_pos")),
+                                        lambda: self._escape_to_shore(st_after, trigger.get("primary_pos")),
                                         raise_on_http_error=False,
                                     )
                             try:
@@ -1165,7 +1163,7 @@ class _PreemptionMixin:
                     "pos_after": error.args[1], "error": {"code": "respawned", "message": "撤退核验期间角色已换命，请按最新位置重新规划。"},
                 }, ensure_ascii=False)
             recovery = self._retreat_after_unsafe_exit(deadline, allow_cover=is_flee)
-            if recovery is not None and (recovery.get("respawned") or recovery.get("reason") != "unsafe_landing"):
+            if recovery is not None and (recovery.get("respawned") or recovery.get("reason") not in {"unsafe_landing", "no_safe_retreat"}):
                 return json.dumps(recovery, ensure_ascii=False)
             message = (
                 "撤退方向缺少安全落脚点，请改从有支撑的方向离开。"
@@ -1400,8 +1398,9 @@ class _PreemptionMixin:
                     event.get("type") in {"death", "death_loop", "spawn", "disconnected"} for event in fresh
                 ):
                     boundary_trigger["hurt_source"] = "mob_attack"
-
         hp = float(status.get("health") or 20.0)
+        if boundary_trigger and other_hurts and 0 < hp <= 4.0:
+            self._note_boundary_arrow_hurt(boundary_trigger, other_hurts[-1], fresh)
         food = int(status.get("food") or 20)
         needs_post_eat = (
             not (hot_floor_only or needs_hot_floor_guard or sonic_hurt)
@@ -1544,13 +1543,16 @@ class _PreemptionMixin:
                     and (bool(status.get("submerged")) or status.get("on_ground") is False)
                 )
                 surface_first = drowning or (continuing_water_escape and bool(status.get("submerged")))
-                urgent_water_melee = self._urgent_water_melee(status, hurts) and not any(
+                same_life_hurts = not any(
                     e.get("type") in {"death", "death_loop", "disconnected", "spawn"} for e in fresh
                 )
+                urgent_water_melee = same_life_hurts and self._urgent_water_melee(status, hurts)
+                urgent_trident_shore = same_life_hurts and bool(hurts) and _urgent_trident_shore(status, hurts[-1].get("source"))
                 forced_shore_b = (
                     self._water_hurt_streak >= 3 or no_water_reentry_b or drowning
                     or handled_water_in_tool or unstick_still_wet or self._swimming_at_low_health(status)
                     or continuing_water_escape or underwater_hot_floor or nearby_water_threat or urgent_water_melee
+                    or urgent_trident_shore
                     or (shore_threat_name == "creeper" and nh_dist <= 6.0)
                 )
                 esc_b_ok = False
@@ -1588,11 +1590,11 @@ class _PreemptionMixin:
                     )
                     shore_b = self._action(
                         "boundary_escape_to_shore",
-                        lambda: self.combat_env.escape_deep_water_to_shore(
-                            shore_threat_pos, keep_shield=has_shield_b, shield_target_id=shield_target_b,
+                        lambda: self._escape_to_shore(
+                            status, shore_threat_pos, keep_shield=has_shield_b, shield_target_id=shield_target_b,
                             **({"surface_first": True} if surface_first else {}),
                             **({"avoid_close_threat": True} if avoid_water_attacker else {}),
-                            **({"under_attack": True} if urgent_water_melee else {}),
+                            **({"under_attack": True} if urgent_water_melee or urgent_trident_shore else {}),
                             **({"sneak_on_magma": True} if underwater_hot_floor else {}),
                         ),
                         raise_on_http_error=False,

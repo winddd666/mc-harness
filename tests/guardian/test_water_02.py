@@ -115,13 +115,14 @@ def test_non_combat_fire_fall_hurt_skips_shield_spam_and_water_trident_equips_sh
 
     class _DisconnectedSubmergedBot:
         _last_event_seq = 0
+        health = 15.5
 
         def call(self, action, body=None, **kwargs):
             dead_water_calls.append(action)
             if action == "status":
                 return {
                     "pos": [0.5, 58.0, 0.5],
-                    "health": 10.0,
+                    "health": self.health,
                     "food": 20,
                     "alive": True,
                     "ready": True,
@@ -132,7 +133,7 @@ def test_non_combat_fire_fall_hurt_skips_shield_spam_and_water_trident_equips_sh
                 }
             if action == "events":
                 since = int((kwargs.get("params") or {}).get("since", 0))
-                rows = [{"seq": 1, "type": "hurt", "health": 10.0, "source": "trident", "source_entity": {"id": 44}}] if since < 1 else []
+                rows = [{"seq": 1, "type": "hurt", "health": self.health, "source": "trident", "source_entity": {"id": 44}}] if since < 1 else []
                 return {"events": rows, "last_seq": 1}
             if action == "inventory":
                 return {"items": [{"name": "shield", "count": 1}], "offhand": None}
@@ -144,6 +145,24 @@ def test_non_combat_fire_fall_hurt_skips_shield_spam_and_water_trident_equips_sh
     # Shield is equipped & raised BEFORE escape_water attempts retreat; once escape_water fails with not_connected,
     # NO follow-up escape_to_shore or post-failure status/equip/posture may fire.
     assert [a["action"] for a in inc_dc["actions"]] == ["equip_shield", "face_attacker", "raise_shield", "escape_water"]
+    assert dead_water_calls.count("equip") == 1 and dead_water_calls.count("posture") == 1
+    assert "find_blocks" not in dead_water_calls and "move_to" not in dead_water_calls
+
+    # The urgent path also stops issuing recovery actions after a disconnect.
+    class _UrgentSubmergedBot(_DisconnectedSubmergedBot):
+        health = 10.0
+
+    def disconnected_shore(*_args, **_kwargs):
+        raise ApiError("not_connected", "bot not connected")
+
+    dead_water_calls.clear()
+    urgent_bot = _UrgentSubmergedBot()
+    urgent_guard = GenerationGuard(urgent_bot, EventSink(lambda _: None), checkpoint=lambda: None)
+    with monkeypatch.context() as scope:
+        scope.setattr(urgent_guard.combat_env, "escape_deep_water_to_shore", disconnected_shore)
+        urgent_incident = urgent_guard.poll()
+    assert [a["action"] for a in urgent_incident["actions"]] == ["equip_shield", "face_attacker", "raise_shield", "escape_to_shore"]
+    assert urgent_incident["actions"][-1]["error"]["code"] == "not_connected"
     assert dead_water_calls.count("equip") == 1 and dead_water_calls.count("posture") == 1
     assert "find_blocks" not in dead_water_calls and "move_to" not in dead_water_calls
 
@@ -548,14 +567,15 @@ def test_water_retreat_turns_inward_at_geofence(submerged):
 
 
 @pytest.mark.parametrize("terrain", ["open", "roof", "lava", "drift", "new_life", "new_life_during_probe"])
-def test_w20_stalled_drowning_can_use_a_nearby_water_column_to_reach_air(terrain):
+@pytest.mark.parametrize("floor_y,oxygen", [(16, 4), (61, 0), (61, 4)])
+def test_stalled_drowning_can_use_a_nearby_water_column_to_reach_air(terrain, floor_y, oxygen):
     from mc_agent.skills.combat_env import CombatEnv, yaw_to_unit_xz
 
-    start = [241023.5, 16.2, 193556.3]
-    column = [241023.5, 17.2, 193557.5]
-    breathing = [241023.5, 18.9, 193557.5]
+    start = [241023.5, floor_y + 0.2, 193556.3]
+    column = [241023.5, floor_y + 1.2, 193557.5]
+    breathing = [241023.5, floor_y + 2.9, 193557.5]
     state = {
-        "pos": start, "dimension": "overworld", "last_death": {"t": 1}, "health": 3.17, "oxygen": 4,
+        "pos": start, "dimension": "overworld", "last_death": {"t": 1}, "health": 3.17, "oxygen": oxygen,
         "ready": True, "alive": True, "in_water": True, "submerged": True, "on_ground": False, "yaw": 0.0,
     }
     steps = []
@@ -571,16 +591,17 @@ def test_w20_stalled_drowning_can_use_a_nearby_water_column_to_reach_air(terrain
                 return {"blocks": []}
             if action == "get_block":
                 x, y, z = body["pos"]
+                relative_y = y - floor_y
                 if terrain == "new_life_during_probe" and state["pos"] == column:
                     state.update(last_death={"t": 2}, pos=[240965.5, 65, 193590.5])
-                if x == 241023 and z in {193556, 193557} and y in {16, 17}:
+                if x == 241023 and z in {193556, 193557} and relative_y in {0, 1}:
                     return {"name": "water"}
                 if x == 241023 and z == 193557:
-                    if y == 19 and terrain in {"roof", "lava"}:
+                    if relative_y == 3 and terrain in {"roof", "lava"}:
                         return {"name": "stone" if terrain == "roof" else "lava"}
-                    if y in {18, 19}:
+                    if relative_y in {2, 3}:
                         return {"name": "water"}
-                    if y in {20, 21}:
+                    if relative_y in {4, 5}:
                         return {"name": "air"}
                 return {"name": "stone"}
             if action == "look":
@@ -589,7 +610,7 @@ def test_w20_stalled_drowning_can_use_a_nearby_water_column_to_reach_air(terrain
                 dx, dz = yaw_to_unit_xz(body.get("yaw", state["yaw"]))
                 if body.get("forward") and dz > 0.9 and abs(dx) < 0.2:
                     steps.append("swim_to_column")
-                    state["pos"] = column if terrain != "drift" else [241024.1, 17.2, 193557.5]
+                    state["pos"] = column if terrain != "drift" else [241024.1, column[1], column[2]]
                     if terrain == "new_life":
                         state.update(last_death={"t": 2}, pos=[240965.5, 65, 193590.5])
                 elif not body.get("forward") and state["pos"] == column:

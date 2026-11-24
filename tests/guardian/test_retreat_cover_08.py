@@ -617,6 +617,8 @@ def test_flee_only_confirms_a_shaft_seal_after_both_cells_are_solid(monkeypatch,
             return dict(status)
 
         def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return self.status()
             if action == "inventory":
                 return {"items": [{"name": "cobblestone", "count": 8}]}
             if action == "get_block":

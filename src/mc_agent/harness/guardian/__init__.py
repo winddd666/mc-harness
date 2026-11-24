@@ -86,7 +86,7 @@ from mc_agent.harness.guardian._base import (
 from mc_agent.harness.guardian.freezing import _FreezingMixin
 from mc_agent.harness.guardian.spawn_handoff import _SpawnHandoffMixin
 from mc_agent.harness.guardian.shoot_guard import _ShootGuardMixin
-from mc_agent.harness.guardian.survival_fsm import _SurvivalEpisode, _SurvivalHandoffMixin
+from mc_agent.harness.guardian.survival_fsm import _SurvivalEpisode, _SurvivalHandoffMixin, _point
 from mc_agent.harness.guardian.recovery import _RecoveryMixin
 from mc_agent.harness.guardian.sensing import _SensingMixin
 from mc_agent.harness.guardian.poll_loop import _PollLoopMixin
@@ -152,6 +152,7 @@ class GenerationGuard(
 
 
     COMBAT_COVER_BUDGET_S = 3.5
+    COMBAT_COVER_POCKET_BUDGET_S = 6.0
 
 
     COVER_PLACEMENT_BUDGET_S = 2.1
@@ -234,6 +235,7 @@ class GenerationGuard(
         self.last_reaction = float("-inf")
         self._last_water_escape_at = float("-inf")
         self._last_water_escape_failed = False
+        self._last_wet_shore_failure: tuple[tuple[str, Any], tuple[float, ...], float] | None = None
         self._last_underground_water_preemption: tuple[tuple[Any, Any], float] | None = None
         self._last_surface_mining_water: tuple[
             tuple[Any, Any], float, tuple[float, ...], tuple[tuple[float, float, float], ...],
@@ -297,3 +299,55 @@ class GenerationGuard(
             "boundary_stabilizations": 0,
         }
 
+    def _escape_to_shore(
+        self, before: dict[str, Any], threat_pos: Sequence[float] | None, **options: Any,
+    ) -> dict[str, Any]:
+        result = self.combat_env.escape_deep_water_to_shore(threat_pos, **options)
+        self._last_wet_shore_failure = None
+        dimension, position = before.get("dimension"), result.get("pos_after")
+        if (
+            dimension and before.get("ready") is True and before.get("alive") is not False
+            and before.get("in_water") is True and result.get("ok") is False and result.get("in_water") is True
+            and not result.get("respawned") and not result.get("in_lava")
+            and result.get("mode") not in {"respawned", "not_ready", "entered_lava"}
+            and _point(position)
+        ):
+            self._last_wet_shore_failure = ((dimension, before.get("last_death")), tuple(position[:3]), time.monotonic())
+        return result
+
+    def _water_risk_for_unstick(self, status: dict[str, Any], risk: str | None) -> str | None:
+        failure = self._last_wet_shore_failure
+        if failure is None or risk not in {"sustained_submersion", "low_oxygen", "legacy_oxygen_hint"}:
+            return risk
+        life, failed_position, failed_at = failure
+        oxygen, health, position = status.get("oxygen"), status.get("health"), status.get("pos")
+        if (
+            (status.get("dimension"), status.get("last_death")) == life
+            and status.get("ready") is True and status.get("alive") is not False
+            and isinstance(health, (int, float)) and health > 6.0
+            and type(oxygen) in (int, float) and math.isfinite(oxygen)
+            and (oxygen if oxygen <= 20 else oxygen / 15) > 6.0
+            and time.monotonic() - failed_at < self.WATER_ESCAPE_RETRY_WINDOW_S
+            and _point(position) and math.dist(position[:3], failed_position) <= 2.5
+        ):
+            return None
+        return risk
+
+    def _note_boundary_arrow_hurt(
+        self, trigger: ThreatTrigger, hit: dict[str, Any], fresh: Sequence[dict[str, Any]],
+    ) -> None:
+        shooter_id, shooter_name = trigger.get("primary_entity_id"), trigger.get("primary_type")
+        if (
+            trigger.get("source") not in {"boundary_threat", "pre_hurt_ranged"}
+            or shooter_name not in {"skeleton", "stray", "bogged", "pillager"}
+            or not isinstance(shooter_id, int)
+            or hit.get("source") != "arrow"
+            or any(e.get("type") in {"death", "death_loop", "spawn", "disconnected"} for e in fresh)
+        ):
+            return
+        attribution = hit.get("source_entity") or hit.get("likely_attacker")
+        if attribution is not None and not isinstance(attribution, dict):
+            return
+        name, _, target_id, _ = self._extract_hostile_info({"nearest_hostile": attribution})
+        if name in {"", shooter_name} and target_id in {None, shooter_id}:
+            trigger["hurt_source"] = "arrow"

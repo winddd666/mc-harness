@@ -278,11 +278,11 @@ class _SensingMixin:
 
         def escape() -> dict[str, Any]:
             if not urgent:
-                return self.combat_env.escape_deep_water_to_shore(threat_pos, **options)
+                return self._escape_to_shore(landing, threat_pos, **options)
             try:
                 with self.bot.limit_until(time.monotonic() + 2.5):
-                    return self.combat_env.escape_deep_water_to_shore(
-                        threat_pos, under_attack=True, expected_life=(before.get("dimension"), before.get("last_death")), **options,
+                    return self._escape_to_shore(
+                        landing, threat_pos, under_attack=True, expected_life=(before.get("dimension"), before.get("last_death")), **options,
                     )
             except _RecoveryBudgetExceeded:
                 self.combat_env._best_effort_stop(timeout_s=0.25)

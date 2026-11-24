@@ -136,6 +136,18 @@ READ_ONLY_POLL_ENDPOINTS = frozenset({"status", "inventory", "events"})
 HOT_FLOOR_WATCH_TOOLS = frozenset({"mc_move_to", "mc_skill_mine_dfs", "mc_skill_staircase", "mc_skill_combat"})
 
 
+def _urgent_trident_shore(status: dict[str, Any], hurt_source: Any) -> bool:
+    health = status.get("health")
+    submerged = status.get("submerged") is True
+    # Submerged swimmers need enough time to leave the water before the next hit.
+    limit = 14.0 if submerged else 10.0
+    return (
+        str(hurt_source or "").strip().lower() == "trident" and status.get("in_water") is True
+        and (submerged or status.get("on_ground") is False)
+        and isinstance(health, (int, float)) and 0.0 < health < limit
+    )
+
+
 class ReflexPreempted(BaseException):
     """Internal signal raised to unwind an active macro skill into 0-LLM subcortical takeover."""
 
@@ -204,6 +216,8 @@ class _StationaryWarning:
     close_melee_observation: tuple[tuple[float, ...], tuple[Any, ...]] | None = None
     failed_cover: bool = False
     shielded_retreat: bool = False
+    failed_blast_cover: bool = False
+    health: float | None = None
 
 
 @dataclass(frozen=True)

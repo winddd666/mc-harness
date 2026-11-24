@@ -1,4 +1,5 @@
 import json
+import time
 
 import httpx
 import pytest
@@ -9,6 +10,70 @@ from mc_agent.harness.guardian import GenerationGuard
 from mc_agent.harness.mc_tools import McToolset
 from mc_agent.skills.combat_env import CombatEnv
 from mc_agent.skills.mining_dfs import ShaftEdge, ShaftNode
+
+
+@pytest.mark.parametrize("scene", ["no_threat", "stalled_fallback", "unknown_fallback", "not_ready", "unknown_position"])
+def test_bug195_unsafe_second_leg_reports_the_last_observed_footing(monkeypatch, scene):
+    origin = [-40969.5, 64, 18990.5]
+    after_step = [-40969.5, 64, 18989.4]
+    status = {
+        "pos": origin, "dimension": "overworld", "last_death": {"t": 1},
+        "ready": True, "alive": True, "health": 13.3, "on_ground": True,
+        "in_water": False, "in_lava": False,
+    }
+    controls, fallbacks, events = [], [], []
+
+    class FleeBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "control":
+                controls.append(body)
+                status["pos"] = after_step
+                if scene == "not_ready":
+                    status["ready"] = False
+                if scene == "unknown_position":
+                    status.pop("pos")
+                if scene in {"stalled_fallback", "unknown_fallback"}:
+                    status["nearest_hostile"] = {
+                        "id": 42, "name": "zombie", "dist": 2.0, "pos": [-40969.5, 64, 18991.4],
+                    }
+                return {"ok": True}
+            pytest.fail(f"Unexpected action while retreating: {action}")
+
+    def probe(_env, start, _yaw, distance, **_options):
+        return (64, False) if start == origin and distance == 1.65 else None
+
+    def fallback(*_args, **_options):
+        fallbacks.append(True)
+        result = {"ok": False, "mode": "flee", "reason": "no_safe_retreat"}
+        if scene == "stalled_fallback":
+            result.update(pos_after=after_step, moved_dist=0.0, on_ground=True)
+        return result
+
+    monkeypatch.setattr(CombatEnv, "probe_retreat", probe)
+    monkeypatch.setattr(CombatEnv, "has_safe_footing", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(CombatEnv, "flee", fallback)
+    bot = FleeBot()
+    guard = GenerationGuard(bot, EventSink(events.append), checkpoint=lambda: None)
+
+    def retreat():
+        pulse = {"forward": True, "sprint": True, "yaw": 0.0, "ms": 450, "stop_on": ["death"]}
+        bot.call("control", pulse)
+        return json.dumps(bot.call("control", pulse))
+
+    result = json.loads(guard.run_tool_with_reflex("mc_skill_flee", retreat))
+    assert result["ok"] is False and result["error"]["code"] == "unsafe_landing"
+    control, = controls
+    assert control["ms"] == 220 and control["sprint"] is False
+    assert [e["type"] for e in events if e["type"].startswith("guardian.flee_")] == [
+        "guardian.flee_exit_shortened", "guardian.flee_exit_blocked",
+    ]
+    assert fallbacks == ([True] if scene in {"stalled_fallback", "unknown_fallback"} else [])
+    if scene in {"no_threat", "stalled_fallback"}:
+        assert result["pos_after"] == after_step and result["on_ground"] is True
+    else:
+        assert "pos_after" not in result
 
 
 class RetreatBot:
@@ -24,7 +89,7 @@ class RetreatBot:
             return self.status()
         self.writes.append(endpoint)
         if endpoint == "control":
-            self.state["pos"] = [2.5, 72, 3619.5]
+            self.state["pos"] = [2.5, self.state["pos"][1], 3619.5]
         if endpoint == "move_to":
             self.state["pos"] = [body["x"], body["y"], body["z"]]
         return {"ok": True}
@@ -102,6 +167,56 @@ def test_guarded_retreat_can_resume_after_a_bounded_landing_recheck(monkeypatch,
     else:
         assert result["reason"] == "unsafe_landing"
         assert result.get("in_water") is (True if landing == "water" else None)
+
+
+@pytest.mark.parametrize("landing", ["dry", "shielded", "water", "new_life", "busy", "drifts_again", "blocked_route"])
+def test_bug152_reprobes_the_first_retreat_from_the_confirmed_knockback_landing(monkeypatch, landing):
+    bot = RetreatBot()
+    airborne = {
+        **bot.state, "on_ground": False, "health": 3.17, "blocking": landing == "shielded",
+    }
+    initial_ground = [4.5, 72, 3619.5]
+    shifted_ground = [4.1, 71, 3619.5]
+    bot.state.update(airborne, on_ground=True)
+    probes = []
+
+    def probe(origin, yaw, distance, **options):
+        probes.append(origin)
+        if origin == initial_ground:
+            bot.state.update(pos=shifted_ground)
+            if landing == "water":
+                bot.state["in_water"] = True
+            elif landing == "new_life":
+                bot.state["last_death"] = {"t": 2}
+            elif landing == "busy":
+                bot.state["busy"] = "attack"
+        elif landing == "drifts_again":
+            bot.state["pos"] = [3.7, 71, 3619.5]
+        elif landing == "blocked_route":
+            return None
+        return int(origin[1]), False
+
+    guard = GenerationGuard(bot, EventSink(lambda _: None), checkpoint=lambda: None)
+    guard._last_melee_hurt_at = time.monotonic()
+    monkeypatch.setattr(guard.combat_env, "arena_snapshot", lambda *_args: {"enclosure": "surface"})
+    monkeypatch.setattr(guard.combat_env, "probe_retreat", probe)
+
+    result = guard._defend_or_flee(airborne, {"pos": [5.5, 72, 3619.5]}, {})
+
+    if landing in {"dry", "shielded"}:
+        assert probes == [initial_ground, shifted_ground]
+        assert bot.writes == ["look", "control"]
+        assert result["ok"] and result["replanned_after_knockback"]
+        assert result["pos_after"][1] == shifted_ground[1]
+    else:
+        if landing == "blocked_route":
+            assert probes[0] == initial_ground and probes[1:] and all(p == shifted_ground for p in probes[1:])
+            assert result.get("reason") == "no_safe_retreat"
+        else:
+            assert probes == ([initial_ground, shifted_ground] if landing == "drifts_again" else [initial_ground])
+        assert bot.writes == []
+        assert not result["ok"]
+        assert bool(result.get("respawned")) is (landing == "new_life")
 
 
 @pytest.mark.parametrize("during_probe", ["dry", "lava", "new_life"])
