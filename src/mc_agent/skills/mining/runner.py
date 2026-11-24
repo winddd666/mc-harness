@@ -155,7 +155,7 @@ class _RunnerMixin:
                 self._report_explore_depth(
                     result, target_y=self.target_y, budget=budget, ascent_levels=scoped.confirmed_ascent_levels,
                 )
-                self._report_explore_yield(result, scoped, target=profile["profile_key"])
+                self._report_explore_yield(result, scoped, target=profile["profile_key"], requested_y=profile["target_y"])
             if self.drop_receipts:
                 result["target_drop_receipts"] = list(self.drop_receipts.values())
             if scoped.ore_breaks:
@@ -288,7 +288,7 @@ class _RunnerMixin:
                         result, target_y=int(profile["target_y"]), budget=budget,
                         ascent_levels=scoped.confirmed_ascent_levels,
                     )
-                self._report_explore_yield(result, scoped, target=profile["profile_key"])
+                self._report_explore_yield(result, scoped, target=profile["profile_key"], requested_y=profile["target_y"])
             if is_climb and scoped.positions:
                 start_y, end_y = scoped.positions[0][1], scoped.positions[-1][1]
                 target_height, climb_floor = (
@@ -870,6 +870,8 @@ class _RunnerMixin:
         pruned_stale_ascent = not replan_layer and self._scan_for_explore_target(
             cur_pos, target_y=requested_y, target_blocks=target_blocks, max_tier=max_tier0, geofence=geofence,
         )
+        if stalled := self._blocked_ancient_debris_retry(profile):
+            return stalled
 
         if not self._switch_to_dry_collar_after_preemption(st0, cur_pos, geofence=geofence):
             return self._water_reentry_refusal(act, st0)

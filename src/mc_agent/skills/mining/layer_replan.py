@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import math
+import time
 from dataclasses import replace
 from typing import Any
 
 from mc_agent.errors import ApiError
 
 from ._base import (
-    DIRECTIONS, LAYER_SWITCH_MIN_DELTA, OFFSET_RETRY_STEPS, SCAN_BAND, BranchSpec, ShaftEdge, ShaftNode,
-    _floor_pos, _interpolate_cells,
+    DIG_TIMEOUT_COOLDOWN_S, DIRECTIONS, LAYER_SWITCH_MIN_DELTA, OFFSET_RETRY_STEPS, RADAR_SPINE_DESCEND_MIN_DELTA,
+    SCAN_BAND, BranchSpec, ShaftEdge, ShaftNode, _floor_pos, _interpolate_cells,
 )
 from ._budget import _BudgetSession
 
 
 _DRY_SLICES_BEFORE_HINT = 3
+_ANCIENT_DEBRIS_STALL_LIMIT = 3
+_ANCIENT_DEBRIS_DRY_EXITS = frozenset({
+    "dig_cell_avoided", "movement_not_confirmed", "needs_descent", "no_progress", "shaft_exhausted",
+    "shaft_rejoin_blocked", "time_slice", "time_slice_progress",
+})
 
 
 class _LayerReplanMixin:
@@ -40,7 +47,7 @@ class _LayerReplanMixin:
             pass
         return 0 if offset and remaining < steps else min(steps, remaining)
 
-    def _report_explore_yield(self, result: dict[str, Any], scoped: _BudgetSession, *, target: str) -> None:
+    def _report_explore_yield(self, result: dict[str, Any], scoped: _BudgetSession, *, target: str, requested_y: int) -> None:
         status = scoped.last_status
         collar = self.nodes.get(self.collar_node_id)
         context = (target, self.target_y, collar.anchor if collar else None, status.get("last_death"))
@@ -77,6 +84,64 @@ class _LayerReplanMixin:
             self._last_stalled_move = approach
         else:
             self._last_stalled_move = None
+
+        self._track_ancient_debris_stall(result, scoped, target=target, requested_y=requested_y)
+
+    def _ancient_debris_context(self, status: dict[str, Any], target_y: int) -> tuple[Any, ...]:
+        rep = (self.locked_cluster or {}).get("rep")
+        return target_y, status.get("last_death"), tuple(rep) if rep else None
+
+    @staticmethod
+    def _ancient_debris_stall_receipt(count: int) -> dict[str, Any]:
+        hint = "此下界路线已连续多片停留在古代残骸目标层上方。请从另一个已确认干燥的踏点进入，或沿已记录矿道回撤后再规划。"
+        return {"ok": False, "requires_replan": True, "stop_reason": "ancient_debris_stalled",
+                "stalled_slices": count, "message": hint, "recovery_hint": hint}
+
+    def _track_ancient_debris_stall(
+        self, result: dict[str, Any], scoped: _BudgetSession, *, target: str, requested_y: int,
+    ) -> None:
+        if result.get("stop_reason") == "ancient_debris_stalled":
+            return  # A rejected retry did not add another mining attempt.
+        previous = self._ancient_debris_streak
+        self._ancient_debris_streak = None
+        status = scoped.last_status
+        if (
+            target != "ancient_debris" or self._ledger_dimension != "the_nether" or not self.matches_dimension(status)
+            or not scoped.first_pos or not scoped.positions or self._short_walk_stance_error(status, 0.0)
+            or result.get("stop_reason") not in _ANCIENT_DEBRIS_DRY_EXITS
+            or result.get("target_gained") != 0 or result.get("target_gained_known") is False
+        ):
+            return
+        start, end = _floor_pos(scoped.first_pos), scoped.positions[-1]
+        if start[1] <= requested_y + RADAR_SPINE_DESCEND_MIN_DELTA or end[1] < start[1]:
+            return
+        context = self._ancient_debris_context(status, requested_y)
+        cluster = context[-1]
+        if cluster is not None and math.dist(start, cluster) - math.dist(end, cluster) >= 2.0:
+            return
+        count = previous[2] + 1 if previous is not None and previous[:2] == (context, start) else 1
+        self._ancient_debris_streak = (context, end, count, time.monotonic() + DIG_TIMEOUT_COOLDOWN_S)
+        if count >= _ANCIENT_DEBRIS_STALL_LIMIT:
+            result["previous_stop_reason"] = result["stop_reason"]
+            result.update(self._ancient_debris_stall_receipt(count))
+
+    def _blocked_ancient_debris_retry(self, profile: dict[str, Any]) -> dict[str, Any] | None:
+        previous = self._ancient_debris_streak
+        if profile["profile_key"] != "ancient_debris" or self._ledger_dimension != "the_nether" or previous is None:
+            return None
+        context, end, count, cooldown_until = previous
+        if count < _ANCIENT_DEBRIS_STALL_LIMIT:
+            return None
+        status = self.bot.status()
+        if (
+            time.monotonic() >= cooldown_until or not self.matches_dimension(status) or self._short_walk_stance_error(status, 0.0)
+            or self._ancient_debris_context(status, profile["target_y"]) != context or _floor_pos(status["pos"]) != end
+        ):
+            self._ancient_debris_streak = None
+            return None
+        pos = status.get("raw_pos", status["pos"])
+        return dict(self._ancient_debris_stall_receipt(count), action="explore", target="ancient_debris",
+                    target_gained=0, pos_before=pos, pos_after=pos, tree=self.snapshot())
 
     def _scan_for_explore_target(
         self, anchor: tuple[int, int, int], *, target_y: int, target_blocks: tuple[str, ...],
