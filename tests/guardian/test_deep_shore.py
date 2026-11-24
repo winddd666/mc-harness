@@ -1,7 +1,79 @@
+import httpx
 import pytest
 
 from mc_agent.errors import ApiError
 from mc_agent.skills.combat_env import CombatEnv
+
+
+@pytest.mark.parametrize("scene", ["far_only", "after_ascent", "near_bank", "new_life", "lost_status", "breathing"])
+def test_bug098_critical_submerged_miner_checks_local_bank_before_distant_shore(scene):
+    rim = [32959.3, 16.2, -20008.1]
+    distant_bank = (32937, 15, -20009)
+    nearby_bank = (32960 if scene == "lost_status" else 32961, 16, -20009)
+    terrain = {distant_bank: "grass_block"}
+    if scene in {"near_bank", "lost_status"}:
+        terrain[nearby_bank] = "stone"
+    status = {
+        "pos": rim if scene != "after_ascent" else [32959.3, 3.0, -20008.1],
+        "health": 12, "oxygen": 20 if scene in {"after_ascent", "breathing"} else 0,
+        "ready": True, "alive": True, "on_ground": False, "in_water": True,
+        "submerged": scene != "breathing", "dimension": "overworld", "last_death": {"t": 1},
+    }
+    moves, forward_pulses, scans = [], [], []
+
+    class MinePoolBot:
+        def status(self):
+            return dict(status)
+
+        def call(self, endpoint, body=None, **kwargs):
+            if endpoint == "status":
+                if scene == "lost_status" and moves:
+                    raise httpx.ReadTimeout("shore approach status not received")
+                return self.status()
+            if endpoint == "get_block":
+                x, y, z = body["pos"]
+                for (bx, by, bz), block in terrain.items():
+                    if (x, z) == (bx, bz):
+                        return {"name": "air" if y > by else block if y == by else "water"}
+                return {"name": "water"}
+            if endpoint == "find_blocks":
+                scans.append(body["radius"])
+                if scene == "new_life":
+                    status.update(last_death={"t": 2}, pos=[32867.5, 63.1, -20030.5], in_water=False, submerged=False)
+                return {"blocks": [{"name": block, "pos": pos} for pos, block in terrain.items() if block in body["types"]]}
+            if endpoint == "control":
+                if body.get("forward"):
+                    forward_pulses.append(body)
+                elif scene == "after_ascent":
+                    status.update(pos=rim, oxygen=5)
+            if endpoint == "move_to":
+                point = [body["x"], body["y"], body["z"]]
+                moves.append(point)
+                if scene != "lost_status":
+                    status.update(pos=point, in_water=False, submerged=False, on_ground=True)
+            return {"ok": True}
+
+    env = CombatEnv(MinePoolBot())
+    if scene == "after_ascent":
+        env.remember_dry_bank({**status, "pos": [32937.5, 16, -20008.5], "in_water": False, "submerged": False, "on_ground": True})
+    result = env.escape_deep_water_to_shore(surface_first=scene not in {"after_ascent", "breathing"})
+
+    assert not forward_pulses
+    if scene in {"near_bank", "lost_status", "breathing"}:
+        bank_x, bank_y, bank_z = distant_bank if scene == "breathing" else nearby_bank
+        assert moves == [[bank_x + 0.5, bank_y + 1, bank_z + 0.5]]
+        if scene == "lost_status":
+            assert result["mode"] == "not_ready" and result["in_water"] and not result["ok"]
+        else:
+            assert result["ok"] and not result["in_water"]
+    elif scene == "new_life":
+        assert not moves and result["mode"] == "respawned"
+    else:
+        assert not moves and result["shore_target"] is None
+        assert result["reason"] == "deep_shore_unconfirmed" and result["pos_after"] == rim
+        assert result["in_water"] and not result["ok"]
+    if scene != "breathing":
+        assert scans and max(scans) <= 8
 
 
 @pytest.mark.parametrize(

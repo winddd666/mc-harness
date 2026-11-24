@@ -56,6 +56,7 @@ class _WaterShoreMixin:
         deadline: float | None = None,
         excluded_shores: Collection[tuple[float, ...]] = (),
         prefer_shallow: bool = False,
+        max_distance: float = math.inf,
     ) -> list[float] | None:
         """Query `find_blocks` for nearby solid shoreline with 2-high passable headroom."""
         start_x, start_y, start_z = map(float, pos0[:3])
@@ -103,7 +104,8 @@ class _WaterShoreMixin:
                 cx, cy, cz = int(rpos[0]), int(rpos[1]), int(rpos[2])
                 if cy < min_y or (max_y is not None and cy > max_y):
                     continue
-                if (cx + 0.5, float(cy + 1), cz + 0.5) in excluded_shores:
+                bank = (cx + 0.5, float(cy + 1), cz + 0.5)
+                if bank in excluded_shores or math.hypot(bank[0] - start_x, bank[2] - start_z) > max_distance:
                     continue
                 if not _is_solid_ground(_clean_block_name(row.get("name"))):
                     continue
@@ -563,11 +565,9 @@ class _WaterShoreMixin:
         # The surge can change both the shoreline height and the bot's horizontal position.
         search_pos = search_status.get("pos") or pos0
         shore_x, shore_y, shore_z = map(float, search_pos[:3])
-        low_air = (
-            surface_first and search_status.get("in_water") and search_status.get("submerged") is True
-            and water_oxygen_below(search_status, 5)
-        )
-        urgent_escape = under_attack or low_air
+        submerged = search_status.get("in_water") and search_status.get("submerged") is True
+        low_air = submerged and water_oxygen_below(search_status, 5)
+        urgent_escape = under_attack or (surface_first and low_air)
         by = math.floor(shore_y + 0.05)
         now = time.monotonic()
         self._stalled_water_shores = {
@@ -592,10 +592,9 @@ class _WaterShoreMixin:
         if stalled_shores:
             actions.append("shore_lip_stalled")
         excluded_shores = stalled_shores.union(recently_used_banks)
-        shallow_bank_only = (
-            shore_y < 55 and search_status.get("in_water") and search_status.get("submerged") is True
-            and any(bank[1] - shore_y > 1.25 for bank in stalled_shores)
-        )
+        deep_submerged = shore_y < 55 and submerged
+        shallow_bank_only = deep_submerged and any(bank[1] - shore_y > 1.25 for bank in stalled_shores)
+        local_bank_only = shallow_bank_only or (deep_submerged and water_oxygen_below(search_status, 6))
 
         def return_to_dry_bank(*, max_dist: float, max_height: float) -> list[float] | None:
             if self._last_dry_bank is None:
@@ -622,17 +621,17 @@ class _WaterShoreMixin:
         if shore_target is None:
             try:
                 shore_target = self._find_walkable_shore_target(
-                    search_pos, block_types=SHORE_LAND_BLOCKS, max_radius=max_radius, min_y=by - 1,
+                    search_pos, block_types=SHORE_LAND_BLOCKS, max_radius=8 if local_bank_only else max_radius, min_y=by - 1,
                     max_y=math.floor(shore_y + 1.25) - 1 if shallow_bank_only else by + 2,
                     threat_pos=threat_pos, avoid_close_threat=avoid_close_threat, excluded_shores=excluded_shores,
-                    prefer_shallow=shallow_bank_only or (not search_status.get("submerged") and (not has_threat or avoid_close_threat)),
-                    **({"deadline": time.monotonic() + 0.7} if shallow_bank_only else {}),
+                    prefer_shallow=local_bank_only or (not search_status.get("submerged") and (not has_threat or avoid_close_threat)),
+                    **({"deadline": time.monotonic() + 0.7, "max_distance": 3.5} if local_bank_only else {}),
                 )
             except _TerrainProbeExpired:
                 shore_target = None
 
         # 2. Radial fallback if find_blocks yielded no dry surface spot.
-        if shore_target is None and not shallow_bank_only:
+        if shore_target is None and not local_bank_only:
             base_yaw = (
                 aim_yaw_pitch(threat_pos, search_pos)[0]
                 if has_threat
@@ -662,7 +661,7 @@ class _WaterShoreMixin:
 
         if shore_target is None:
             shore_target = return_to_dry_bank(
-                max_dist=3.5 if shallow_bank_only else 36.0, max_height=1.25 if shallow_bank_only else 2.0,
+                max_dist=3.5 if local_bank_only else 36.0, max_height=1.25 if shallow_bank_only else 2.0,
             )
 
         if shore_target is None:
@@ -674,8 +673,9 @@ class _WaterShoreMixin:
 
         # 3. Move to shore target (plus shoreline lip jump) or swim up and away from threat.
         shore_path_unreachable = False
-        if shallow_bank_only:
-            if shore_target is not None and not (shore_bank_in_reach(search_pos, shore_target) and self._dry_bank_is_walkable(shore_target)):
+        if local_bank_only:
+            height_limit = 1.25 if shallow_bank_only else 3.0
+            if shore_target is not None and not (shore_bank_in_reach(search_pos, shore_target, max_height=height_limit) and self._dry_bank_is_walkable(shore_target)):
                 shore_target = None
             current = self._safe_status(timeout_s=0.25)
             interruption = interrupted_water_escape(current)
@@ -690,7 +690,7 @@ class _WaterShoreMixin:
                         "actions": actions, "pos_after": current.get("pos")}
         if shore_target is not None:
             shore_dist = math.hypot(shore_target[0] - shore_x, shore_target[2] - shore_z)
-            limit_pathfinder_wait = shallow_bank_only or urgent_escape or ((has_threat or shield_target_id is not None) and shore_dist <= 5.0)
+            limit_pathfinder_wait = local_bank_only or urgent_escape or ((has_threat or shield_target_id is not None) and shore_dist <= 5.0)
 
             def hop_to_shore(position: Sequence[float], *, ms: int, sprint: bool) -> None:
                 try:
@@ -748,7 +748,7 @@ class _WaterShoreMixin:
                     shore_path_unreachable = isinstance(err, ApiError) and err.code in {"path_not_found", "no_path"}
                     if isinstance(err, httpx.HTTPError):
                         self._best_effort_stop(timeout_s=0.5 if limit_pathfinder_wait else None)
-                st_mid = self._safe_status(st_mid)
+                st_mid = self._safe_status({**st_mid, "ready": False}, timeout_s=0.25) if local_bank_only else self._safe_status(st_mid)
 
             interruption = interrupted_water_escape(st_mid)
             if interruption is not None:
@@ -765,7 +765,7 @@ class _WaterShoreMixin:
                 if lip_distance <= 0.3 and lip_height >= 0.75:
                     # The path ended below the bank, with no useful heading for a forward jump.
                     actions.append("shore_lip_directly_below")
-                elif not shallow_bank_only or (not shore_path_unreachable and 0 <= lip_height <= 1.25):
+                elif not local_bank_only or (not shore_path_unreachable and lip_distance <= 1.8 and 0 <= lip_height <= 1.25):
                     shallow_lip = 0.6 < lip_distance <= 1.8 and 0.0 <= lip_height <= 1.25
                     # A failed short hop can leave the bot pressed against the same low bank.
                     sustained_climb = (
@@ -776,7 +776,7 @@ class _WaterShoreMixin:
                     else:
                         lip_ms = 1150 if lip_height > 0.05 else 850
                     hop_to_shore(mid_pos, ms=lip_ms, sprint=not sustained_climb)
-        elif not shallow_bank_only:
+        elif not local_bank_only:
             st_mid = self._safe_status(st0)
             interruption = interrupted_water_escape(st_mid)
             if interruption is not None:
@@ -951,7 +951,7 @@ class _WaterShoreMixin:
             "actions": actions,
             "pos_after": pos_end,
             **({"reason": "shore_landing_unconfirmed"} if not still_wet and not landed else {}),
-            **({"reason": "deep_shore_unconfirmed"} if shallow_bank_only and shore_target is None and still_wet else {}),
+            **({"reason": "deep_shore_unconfirmed"} if local_bank_only and shore_target is None and still_wet else {}),
         }
 
 

@@ -171,6 +171,8 @@ def test_w20_drowning_does_not_reselect_the_same_high_bank_after_drifting(monkey
                 return self.status()
             if action == "get_block":
                 x, y, z = body["pos"]
+                if (x, z) == (int(high_bank[0]), int(high_bank[2])) and y >= high_bank[1] - 1:
+                    return {"name": "stone" if y == high_bank[1] - 1 else "air"}
                 if (x, z) == (int(alternative[0]), int(alternative[2])) and y >= alternative[1] - 1:
                     return {"name": "stone" if y == alternative[1] - 1 else "air"}
                 return {"name": "water"}
@@ -190,7 +192,9 @@ def test_w20_drowning_does_not_reselect_the_same_high_bank_after_drifting(monkey
     first = env.escape_deep_water_to_shore(surface_first=True)
     assert first["shore_target"] == high_bank and first["in_water"] is True
 
-    y, z = {"higher": (17.0, 193554.5), "other_side": (16.2, 193549.5)}.get(reentry, (16.2, 193559.4))
+    y, z = {
+        "higher": (17.0, 193554.5), "other_side": (16.2, 193549.5), "same_approach": (16.2, 193559.4),
+    }.get(reentry, (16.2, 193554.5))
     status.update(pos=[241023.5, y, z], oxygen=4)
     if reentry == "new_life":
         status["last_death"] = {"t": 2}
