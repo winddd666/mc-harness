@@ -526,14 +526,17 @@ class _ActionsMixin:
             except Exception:
                 best_pick, best_tier, held_name = None, 0, None
             if best_tier < req_tier:
+                next_pick = {1: "wooden_pickaxe", 2: "stone_pickaxe", 3: "iron_pickaxe", 4: "diamond_pickaxe"}.get(req_tier, "wooden_pickaxe")
+                hint = f"禁止再换坐标强挖 {bname}！请先调 mc_skill_craft_gear(item='{next_pick}')（缺木先调 mc_skill_harvest_logs）。"
                 return json.dumps(
                     {
                         "ok": False,
+                        "requires_replan": True,
                         "error": {
                             "code": "tool_tier_insufficient",
                             "message": (
                                 f"禁止用当前工具强挖 {bname}（会直接碎裂无掉落物）！"
-                                f"至少需要等级 {req_tier} 的镐，当前背包最高仅 {best_pick or '无镐'}，请先合成对应镐。"
+                                f"至少需要等级 {req_tier} 的镐，当前背包最高仅 {best_pick or '无镐'}。{hint}"
                             ),
                         },
                     },

@@ -232,6 +232,8 @@ def _spread_overworld(
     )
     status: dict[str, Any] = {}
     failed_reads = 0
+    prev_y: float | None = None
+    stable_ticks = 0
     deadline = time.monotonic() + 12.0
     while time.monotonic() < deadline:
         time.sleep(0.8)
@@ -255,9 +257,22 @@ def _spread_overworld(
             or not all(isinstance(value, (int, float)) and math.isfinite(value) for value in pos[:3])
             or math.hypot(pos[0] - x, pos[2] - z) > radius * 1.5
         ):
+            prev_y = None
+            stable_ticks = 0
             continue
         if status.get("on_ground") is True or status.get("in_water") or status.get("in_lava"):
             return list(map(float, pos[:3])), status
+        cur_y = float(pos[1])
+        stable_ticks = (stable_ticks + 1) if (prev_y is not None and abs(cur_y - prev_y) < 0.05) else 0
+        prev_y = cur_y
+        if stable_ticks >= 2 and abs(cur_y - round(cur_y)) <= 0.05:
+            try:
+                below = bot.call("get_block", {"x": math.floor(pos[0]), "y": math.floor(cur_y) - 1, "z": math.floor(pos[2])}, timeout_s=2.0, allow_reauth=False)
+                bname = str((below or {}).get("name") or "").removeprefix("minecraft:")
+            except Exception:
+                bname = ""
+            if bname and bname not in {"air", "cave_air", "void_air", "water", "flowing_water", "lava", "flowing_lava", "unknown"}:
+                return list(map(float, pos[:3])), {**status, "on_ground": True}
     stance = {
         key: status[key] for key in ("pos", "dimension", "ready", "alive", "on_ground", "in_water", "in_lava")
         if key in status
