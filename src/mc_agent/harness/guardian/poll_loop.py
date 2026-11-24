@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from mc_agent.harness.guardian._base import (
     deepcopy,
-    dataclass,
-    replace,
-    json,
     math,
     threading,
     time,
@@ -741,16 +738,19 @@ class _PollLoopMixin:
                     and "shore_lip_jump" in (shore_res.get("actions") or [])
                 )
                 shore_pos = shore_res.get("shore_target" if jump_pending else "pos_after")
+                melee_shore_handoff = (melee_shore or close_drowned_hit) and hurt_src_w in MELEE_HURT_SOURCES
+                drowning_shore_handoff = drowning and shore_succeeded and 0 < hp_cur <= LOW_HP_BUNKER_MAX
                 if (
-                    (melee_shore or close_drowned_hit) and hurt_src_w in MELEE_HURT_SOURCES
+                    (melee_shore_handoff or drowning_shore_handoff)
                     and not (has_shield or has_melee_weapon)
                     and isinstance(inv, dict) and isinstance(inv.get("items"), list)
                     and (jump_pending or (shore_succeeded and shore_res.get("in_water") is False))
                     and isinstance(shore_pos, (list, tuple))
                 ):
-                    attacker_id = (att_w_dict or {}).get("id")
+                    attacker_id = (att_w_dict or {}).get("id") if melee_shore_handoff else None
                     followup = self._disengage_landed_pursuer(
-                        status, shore_pos, attacker_id if isinstance(attacker_id, int) else None, wait_for_shore=True,
+                        status, shore_pos, attacker_id if isinstance(attacker_id, int) else None,
+                        wait_for_shore=True, max_health=8.0 if melee_shore_handoff else 4.0,
                     )
                     if followup is not None:
                         actions.append(followup)
