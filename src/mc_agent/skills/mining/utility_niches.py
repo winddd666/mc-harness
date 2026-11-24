@@ -1,4 +1,4 @@
-"""Prepare bounded, enclosed work sites beside recorded mining corridors."""
+"""Manage work sites and lighting along recorded mining corridors."""
 
 from __future__ import annotations
 
@@ -7,8 +7,12 @@ import time
 from typing import Any
 
 from mc_agent.errors import ApiError
+from mc_agent.skills.combat_env import _hitbox_columns
 
-from ._base import AIR_BLOCKS, DIRECTIONS, PASSABLE_BLOCKS, PICKAXE_TIERS, _extract_item_remaining_durability, _floor_pos
+from ._base import (
+    AIR_BLOCKS, DIRECTIONS, PASSABLE_BLOCKS, PICKAXE_TIERS, ShaftNode,
+    _compute_empty_slots, _extract_item_remaining_durability, _floor_pos, _inventory_snapshot_and_counts, _total_planks,
+)
 from ._budget import _BudgetSession, _MiningMovementInterrupted
 
 # These blocks are recognized as stable enclosure by the workbench skill.
@@ -20,9 +24,102 @@ _AXES = ((1, 0), (0, 1))
 _MIN_NICHE_BUDGET_S = 10.0
 _RECEIPT_RESERVE_S = 3.0
 _RECRAFT_TABLE_TTL_S = 180.0
+_TORCH_BLOCKS = frozenset({"torch", "wall_torch"})
 
 
 class _UtilityNicheMixin:
+    def _maybe_place_torch_at_node(self, node: ShaftNode) -> bool:
+        scoped = self._budget_session
+        if node.torch_placed or scoped is None or scoped.deadline - time.monotonic() < 8.0:
+            return False
+        try:
+            inventory, counts = _inventory_snapshot_and_counts(self.bot)
+            if not (counts.get("torch") or counts.get("coal") or counts.get("charcoal")):
+                return False
+            status = self.bot.status()
+            if not self._shaft_lighting_stance(status):
+                return False
+            site = self._shaft_torch_site(node, status["pos"])
+            if site is None:
+                return False
+            cell, lit = site
+            if not lit:
+                if not self._same_shaft_lighting_stance(status) or scoped.deadline - time.monotonic() < 3.0:
+                    return False
+                if not counts.get("torch"):
+                    if not self._craft_shaft_torches(counts, inventory) or not self._same_shaft_lighting_stance(status):
+                        return False
+                    if scoped.deadline - time.monotonic() < 3.0:
+                        return False
+                placed = self.bot.call("place", {"item": "torch", "pos": list(cell)}, timeout_s=2.0)
+                if cause := placed.get("interrupted_by"):
+                    raise _MiningMovementInterrupted(str(cause), placed.get("pos"))
+                lit = self._get_block_name(cell) in _TORCH_BLOCKS
+            node.torch_placed = lit
+            return lit
+        except ApiError as exc:
+            if exc.code in {"hurt", "dead", "death", "interrupted", "not_ready"}:
+                cause = exc.context.get("cause") if exc.code == "interrupted" else exc.code
+                raise _MiningMovementInterrupted(str(cause), exc.context.get("pos")) from exc
+            return False
+
+    def _shaft_lighting_stance(self, status: dict[str, Any]) -> bool:
+        health = status.get("health")
+        return (
+            self.matches_dimension(status) and status.get("alive") is True
+            and isinstance(health, (int, float)) and health > 0 and self._short_walk_stance_error(status, 0.0) is None
+            and not status.get("busy") and not status.get("nearest_hostile")
+        )
+
+    def _same_shaft_lighting_stance(self, status: dict[str, Any]) -> bool:
+        current = self.bot.status()
+        return (
+            self._shaft_lighting_stance(current) and current["pos"] == status["pos"]
+            and current["health"] >= status["health"] and current.get("last_death") == status.get("last_death")
+        )
+
+    def _shaft_torch_site(
+        self, node: ShaftNode, pos: list[float],
+    ) -> tuple[tuple[int, int, int], bool] | None:
+        edge = node.edge_from_parent
+        # The head cell of the current stance is occupied. The last recorded step can hold a wall torch.
+        feet_cells = [node.anchor, *(reversed(edge.waypoints[-3:-1]) if edge else ())]
+        occupied = _hitbox_columns(pos[0], pos[2])
+        cache: dict[tuple[int, int, int], str] = {}
+        for x, y, z in feet_cells:
+            cell = (x, y + 1, z)
+            if (
+                (x, z) in occupied or math.dist(pos, (x + 0.5, y + 1.5, z + 0.5)) > 2.5
+                or self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_lighting")
+                or not self._level_walk_is_clear((x, y, z), (x, y, z), cache=cache)
+            ):
+                continue
+            block = self._get_block_name(cell, cache)
+            if block in _TORCH_BLOCKS:
+                return cell, True
+            if block in AIR_BLOCKS and any(
+                self._is_solid_floor((x + dx, y + 1, z + dz), cache) for dx, dz in DIRECTIONS.values()
+            ):
+                return cell, False
+        return None
+
+    def _craft_shaft_torches(self, counts: dict[str, int], inventory: dict[str, Any]) -> bool:
+        fuel = counts.get("coal", 0) + counts.get("charcoal", 0)
+        iron_ingots = counts.get("iron_ingot", 0)
+        first_iron_pick = not counts.get("iron_pickaxe") and iron_ingots + counts.get("raw_iron", 0) >= 3
+        free_slots = _compute_empty_slots(inventory)
+        if not fuel or (first_iron_pick and iron_ingots < 3 and fuel == 1) or free_slots < 1:
+            return False
+        if counts.get("stick", 0) <= (2 if first_iron_pick else 0):
+            planks_needed = 6 if first_iron_pick and not counts.get("crafting_table") else 2
+            if _total_planks(counts) < planks_needed or (not counts.get("stick") and free_slots < 2):
+                return False
+            sticks = self.bot.call("craft", {"item": "stick", "count": 4}, timeout_s=2.0)
+            if sticks.get("crafted") != "stick" or sticks.get("gained", 0) < 4:
+                return False
+        torches = self.bot.call("craft", {"item": "torch", "count": 4}, timeout_s=2.0)
+        return torches.get("crafted") == "torch" and torches.get("gained", 0) >= 4
+
     def _craft_burner_pickaxe(self, scoped: _BudgetSession | None) -> dict[str, Any]:
         if scoped is None:
             return self.skills.craft_gear(item="stone_pickaxe", count=1)
