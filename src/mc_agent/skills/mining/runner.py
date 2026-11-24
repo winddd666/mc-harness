@@ -396,7 +396,6 @@ class _RunnerMixin:
                 except (_MiningDeadline, ApiError, httpx.HTTPError):
                     pass
 
-
     def _track_locked_cluster_yield(self, result: dict[str, Any], *, attempted: bool) -> None:
         if result.get("target_gained", 0) > 0:
             self._last_locked_rep = None
@@ -425,6 +424,9 @@ class _RunnerMixin:
                 if distance < min(previous_best, math.dist(before[:3], rep)) - 2.0:
                     self._locked_rep_dry_calls = 0
                     return
+        if result.get("target_gained_known") is False:
+            self._locked_rep_dry_calls = 0
+            return
         self._locked_rep_dry_calls += 1
         if self._locked_rep_dry_calls >= 2:
             self._mark_ore_unreachable(rep, "stalled_locked_cluster")
@@ -435,7 +437,6 @@ class _RunnerMixin:
             if isinstance(result.get("radar_summary"), dict):
                 result["radar_summary"]["locked_cluster"] = None
                 result["radar_summary"]["cluster_size"] = 0
-
 
     @staticmethod
     def _report_target_inventory(
