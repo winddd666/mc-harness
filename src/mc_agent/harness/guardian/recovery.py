@@ -3,83 +3,38 @@
 from __future__ import annotations
 
 from mc_agent.harness.guardian._base import (
-    contextmanager,
-    ContextVar,
     copy,
-    deepcopy,
-    dataclass,
-    replace,
     json,
     math,
-    threading,
     time,
     Any,
     Callable,
     Sequence,
     httpx,
-    BotSession,
     ApiError,
     RequestCancelled,
     RunTimedOut,
-    CARDINAL_VECTORS,
     CORNERED_PIGLIN_MAX_HEALTH,
     CORNERED_PIGLIN_REACH,
     LONE_COUNTERKILL_MOBS,
-    MELEE_WEAPON_ORDER,
     PRE_HURT_MELEE_MOBS,
     RANGED_MOBS,
     SUBCORTICAL_COMBAT_BUDGET_S,
-    WARDEN_EVADE_DISTANCE,
     CombatController,
-    CombatControllerSlot,
     CombatEnv,
     SubcorticalInstinctController,
     ThreatTrigger,
     _CombatFortificationInterrupted,
-    _TerrainProbeExpired,
-    aim_yaw_pitch,
-    footing_blocks,
-    shot_release_confirmed,
     melee_clear_for_projectile_cover,
     ranged_retreat_positions,
-    retreat_made_progress,
-    yaw_to_unit_xz,
     MacroSkills,
-    _inventory_counts_from_raw,
     best_melee_weapon_in_inv,
-    ray_wall_blocker,
-    SAFE_FOOD_PRIORITY,
     auto_equip_survival_gear,
-    water_oxygen_below,
-    IN_WALL_HURT_SOURCES,
     LOW_HP_BUNKER_MAX,
     RANGED_HURT_SOURCES,
     MELEE_HURT_SOURCES,
-    BLAST_HURT_SOURCES,
-    LAVA_HURT_SOURCES,
-    FIRE_HURT_SOURCES,
-    NO_DIG_COVER_REASONS,
-    NON_COMBAT_HURT_SOURCES,
-    MINING_WATER_WATCH_TOOLS,
-    GATHERING_TOOLS,
-    NON_PREEMPTABLE_TOOLS,
-    ACTION_LOCK_ENDPOINTS,
-    READ_ONLY_POLL_ENDPOINTS,
-    HOT_FLOOR_WATCH_TOOLS,
-    ReflexPreempted,
     _RecoveryBudgetExceeded,
-    _UnstickTransportInterrupted,
     _WaterRecoveryEnteredLava,
-    _UnsafeUnstickExit,
-    _UnsafeFleeExit,
-    _UnsafeCombatStep,
-    _UnsafeCreeperAttack,
-    _UnsafeCreeperMove,
-    _UnsafeDig,
-    _MiningLandingDenied,
-    _UnsafeFoodUse,
-    _StationaryWarning,
-    _MiningMeleeSite,
     _GuardSession,
 )
 
@@ -361,6 +316,7 @@ class _RecoveryMixin:
     def _settle_dry_landing(
         self, before: dict[str, Any], after: dict[str, Any], bot: _GuardSession, *, deadline: float,
         checks: int = 2, can_wait: Callable[[dict[str, Any]], bool] | None = None,
+        status_timeout_s: float = 0.25,
     ) -> dict[str, Any]:
         for _ in range(checks):
             if (
@@ -368,13 +324,13 @@ class _RecoveryMixin:
                 or any(after.get(key) for key in ("in_water", "in_lava", "submerged"))
                 or after.get("alive") is False or after.get("ready") is False
                 or any(after.get(key) != before.get(key) for key in ("last_death", "dimension"))
-                or deadline - time.monotonic() < 0.35
+                or deadline - time.monotonic() < 0.1 + status_timeout_s
                 or (can_wait is not None and not can_wait(after))
             ):
                 break
             time.sleep(0.1)
             try:
-                after = bot.call("status", method="GET", timeout_s=0.25, allow_reauth=False)
+                after = bot.call("status", method="GET", timeout_s=status_timeout_s, allow_reauth=False)
             except (ApiError, httpx.HTTPError):
                 break
         return after
@@ -1213,20 +1169,54 @@ class _RecoveryMixin:
 
         self._blocked_bunker = None
 
+        def safe_landing(candidate: dict[str, Any]) -> bool:
+            hp = candidate.get("health")
+            return (
+                site[2] is not None and self._bunker_site(candidate) == site and self._same_life(status, candidate)
+                and isinstance(hp, (int, float)) and hp > 0 and hp == status.get("health")
+                and not any(candidate.get(key) for key in ("in_water", "submerged", "in_lava", "on_fire", "busy"))
+            )
+
         def checked_bunker() -> dict[str, Any]:
-            if budget_s is None:
-                result = self._skills().dig_safety_bunker(urgent=True)
-            else:
-                result = self._run_recovery_macro(
-                    status, lambda skills: skills.dig_safety_bunker(urgent=True), budget_s=budget_s,
+            # The retry shares the original macro budget and only rechecks a pre-dig rejection.
+            deadline = time.monotonic() + budget_s if budget_s is not None else float("inf")
+            before = status
+            for attempt in range(2):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return {"ok": False, "reason": "time_budget"}
+                if budget_s is None:
+                    result = self._skills().dig_safety_bunker(urgent=True)
+                else:
+                    result = self._run_recovery_macro(
+                        before, lambda skills: skills.dig_safety_bunker(urgent=True), budget_s=remaining,
+                    )
+                if result.get("respawned") or result.get("error") == "dead":
+                    return {**result, "ok": False, "respawned": True}
+                recheck = (
+                    attempt == 0 and result.get("reason") == "not_grounded"
+                    and not (result.get("dug") or result.get("roof_placed") or result.get("life_unavailable"))
                 )
-            if result.get("respawned") or result.get("error") == "dead":
-                return {**result, "ok": False, "respawned": True}
-            after = self.bot.call("status", method="GET", timeout_s=0.45)
-            if after.get("alive") is False or any(after.get(key) != status.get(key) for key in ("last_death", "dimension")):
-                return {**result, "ok": False, "respawned": True}
-            if after.get("ready") is False:
-                return {**result, "ok": False, "life_unavailable": True}
+                if recheck:
+                    landing_deadline = min(deadline, time.monotonic() + 0.3)
+                    try:
+                        with self.bot.limit_until(landing_deadline):
+                            after = self.bot.call("status", method="GET", timeout_s=0.08)
+                            after = self._settle_dry_landing(
+                                status, after, self.bot, deadline=landing_deadline,
+                                can_wait=safe_landing, status_timeout_s=0.08,
+                            )
+                    except _RecoveryBudgetExceeded:
+                        return result
+                else:
+                    after = self.bot.call("status", method="GET", timeout_s=0.45)
+                if after.get("alive") is False or any(after.get(key) != status.get(key) for key in ("last_death", "dimension")):
+                    return {**result, "ok": False, "respawned": True}
+                if after.get("ready") is False:
+                    return {**result, "ok": False, "life_unavailable": True}
+                if not recheck or after.get("on_ground") is not True or not safe_landing(after):
+                    break
+                before = after
             return result
 
         action = self._action("emergency_bunker", checked_bunker)
