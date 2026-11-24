@@ -23,7 +23,7 @@ def test_recraft_timeout_reports_owned_table_and_unblocks_recorded_return(monkey
         {"name": "stick", "count": 4, "slot": 11},
         {"name": "crafting_table", "count": 1, "slot": 12},
     ])
-    for x, y, z in (start, table, other_end):
+    for x, y, z in (start, table):
         world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
     if scenario == "preexisting":
         world.blocks[table] = "crafting_table"
@@ -66,13 +66,17 @@ def test_recraft_timeout_reports_owned_table_and_unblocks_recorded_return(monkey
 
         def recraft(**kwargs):
             engine.bot.status()
-            assert engine._try_recraft_burner_pickaxe(_inventory_counts(engine.bot))
+            ok = engine._try_recraft_burner_pickaxe(_inventory_counts(engine.bot))
+            assert (not ok) if scenario == "no_item_spent" else ok
             return {"ok": True, "stop_reason": "time_slice_progress"}
 
         with monkeypatch.context() as fixture:
             fixture.setattr(engine, "_run", recraft)
             first = engine.run(target="iron", max_duration_s=24)
 
+        if scenario == "no_item_spent":
+            assert not first.get("pending_workbench_cleanup")
+            return
         assert world.craft_log.count(("stone_pickaxe", 1)) == 1
         if scenario == "normal":
             assert world.block_at(table) == "air" and world._count("crafting_table") == 1
@@ -84,6 +88,7 @@ def test_recraft_timeout_reports_owned_table_and_unblocks_recorded_return(monkey
         assert first.get("pending_workbench_cleanup", []) == ([list(table)] if confirmed_placement else [])
         if scenario == "replaced":
             world.blocks[table] = "furnace"
+        world.blocks[other_end] = world.blocks[(other_end[0], other_end[1] + 1, other_end[2])] = "air"
         collar = engine._create_node(kind="collar", anchor=other_end, parent_id=None, edge_from_parent=None, branches=[])
         tip = engine._create_node(
             kind="spine", anchor=start, parent_id=collar.node_id,
