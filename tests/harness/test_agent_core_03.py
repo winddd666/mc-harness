@@ -176,18 +176,14 @@ def test_target_drop_verification_cobble_cap_turn_away_and_jump_pickup(
             return httpx.Response(200, json={"ok": True, "result": {"pos": [1.5, 41.0, 0.5]}})
         raise AssertionError(action)
 
-    # A) Cobble capped <=192 after turning away (look yaw=pi); incidental dirt does NOT yield ok=True
+    # A) BUG-029: mine_blocks no longer does unverified in-place drops before digging;
+    #    incidental dirt does NOT yield ok=True and clutter at feet is skipped.
     with BotSession("tok", bot_username="Bot", transport=httpx.MockTransport(handler)) as bot_mine:
         skills_mine = MacroSkills(bot_mine)
         res_a = skills_mine.mine_blocks(["iron_ore"], count=1, radius=16)
 
-    look_idx = next(i for i, (act, _) in enumerate(state_a["actions"]) if act == "look")
-    drop_idx = next(i for i, (act, _) in enumerate(state_a["actions"]) if act == "drop")
-    assert look_idx < drop_idx
-    assert abs(state_a["actions"][look_idx][1]["yaw"] - math.pi) < 1e-4
-    cobble_left = sum(int(r["count"]) for r in state_a["items"] if r["name"] == "cobblestone")
-    assert cobble_left <= 192
-    assert state_a["moves"] == []  # Auto-dropped clutter dirt/cobblestone at feet were skipped
+    assert state_a["drops"] == []
+    assert state_a["moves"] == []  # Clutter dirt/cobblestone at feet were skipped
     assert res_a["ok"] is False
     assert res_a["error"] == "no_drops_collected"
     assert res_a["incidental_gained"] == {"dirt": 1}
