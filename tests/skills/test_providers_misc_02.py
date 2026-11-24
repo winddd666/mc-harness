@@ -685,7 +685,7 @@ def test_new_utility_uses_side_recess_and_keeps_both_passages_open(item, flank) 
     from mc_agent.harness.mc_tools import McToolset
 
     shelf = item == "furnace" and flank == "feet_blocked"
-    placement_allowed = flank == "recess" or shelf
+    placement_allowed = flank in {"recess", "head_blocked"} or shelf
     side = [0, -53 if shelf else -54, 1]
     side_air = {
         "recess": (-54, -53), "closed": (), "feet_blocked": (-53,),

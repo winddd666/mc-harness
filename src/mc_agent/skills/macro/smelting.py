@@ -1248,7 +1248,7 @@ class _SmeltingMixin:
 
 
     def _prepare_merchant_window(
-        self, entity_id: int, observed: dict[str, Any] | None = None, *, approach_limit: float = 4.0,
+        self, entity_id: int, observed: dict[str, Any] | None = None, *, approach_limit: float = 8.0,
     ) -> None:
         def position(value: Any) -> list[float]:
             if not isinstance(value, (list, tuple)) or len(value) < 3 or not all(
@@ -1277,7 +1277,7 @@ class _SmeltingMixin:
             try:
                 moved = self.bot.call(
                     "move_to",
-                    {"x": pos[0], "y": pos[1], "z": pos[2], "range": 1.5, "timeout": timeout_ms, "stop_on": ["hurt", "death"]},
+                    {"entity_id": entity_id, "range": 1.5, "timeout": timeout_ms, "stop_on": ["hurt", "death"]},
                     timeout_s=timeout_s,
                 )
             except ApiError as err:
@@ -1290,7 +1290,7 @@ class _SmeltingMixin:
             if dist <= 2.5:
                 return
         raise ApiError(
-            "out_of_reach", "请沿安全路线靠近该村民至 2.5 米内，再打开交易窗口。",
+            "out_of_reach", "请用 mc_move_to(entity_id=...) 追踪当前村民至 2.5 米内，不要使用旧坐标，再打开交易窗口。",
             context={"entity_id": entity_id, "dist": round(dist, 2), "pos": pos},
         )
 

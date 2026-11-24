@@ -389,7 +389,7 @@ class _GatherMixin:
                     if err.code in _PICKUP_INTERRUPTION_CODES:
                         result["error"] = row["approach_error"]
                         break
-                time.sleep(min(0.05 if dig_pickup else 0.2, max(0.0, session.deadline - time.monotonic())))
+                time.sleep(min(0.35 if dig_pickup and target_items & {"cobblestone", "cobbled_deepslate"} else 0.05 if dig_pickup else 0.2, max(0.0, session.deadline - time.monotonic())))
                 if dig_pickup:
                     row["pos"] = moved.get("pos") or origin
                     result["pos_after"] = row["pos"]
@@ -669,6 +669,11 @@ class _GatherMixin:
                 expected_drops, 4.5, 2, max_duration_s=min(3.0, mine_deadline - time.monotonic()),
                 single_attempt=True, dig_pickup=True,
             )
+            if not harvesting_logs and expected_drops & {"cobblestone", "cobbled_deepslate"} and not last_drop_scan["attempts"] and not last_drop_scan["skipped"] and not last_drop_scan.get("error") and mine_deadline - time.monotonic() > 2.0:
+                time.sleep(0.35)
+                _merge_confirmed_inventory_gain()
+                if _target_gain_sum(gained) - batch_start_gain < batch_count:
+                    last_drop_scan = self._collect_target_drops(expected_drops, 4.5, 2, max_duration_s=min(3.0, mine_deadline - time.monotonic()), single_attempt=True, dig_pickup=True)
             last_bot_pos = last_drop_scan.get("pos_after") or last_bot_pos
             _merge_counts(gained, last_drop_scan["gained"])
             if last_drop_scan["attempts"]:
@@ -683,6 +688,7 @@ class _GatherMixin:
         log_approach: dict[str, Any] | None = None
         trunk_queue: list[dict[str, Any]] = []
         unreachable_columns: set[tuple[int, int]] = set()
+        leaf_retries: set[tuple[int, int]] = set()
         log_targets = _HarvestLogTargets(session, self._failed_log_columns) if approach_elevated_logs and session else None
         try:
             dig_call_params = inspect.signature(self.bot.call).parameters
@@ -736,6 +742,7 @@ class _GatherMixin:
                     candidates = log_targets.select(candidates, st, above_tol)
                     if not candidates:
                         break
+                    candidates.sort(key=lambda b: abs(b["pos"][1] - feet_y) > 2)
                     if normalize_dimension(st.get("dimension")) == "overworld" and all(
                         b["pos"][1] > bot_y + above_tol and math.dist(standing, b["pos"]) > 4.0 for b in candidates
                     ):
@@ -873,6 +880,29 @@ class _GatherMixin:
                     if harvesting_logs and err.code in {"path_not_found", "no_path", "out_of_reach"}:
                         avoid_secs = 60.0
                         column = (pos[0], pos[2])
+                        if column not in leaf_retries and st.get("on_ground") is True and not st.get("in_water") and not st.get("in_lava") and normalize_dimension(st.get("dimension")) == "overworld":
+                            leaf_retries.add(column)
+                            live = self.bot.status()
+                            if live.get("pos") and live.get("on_ground") is True and live.get("dimension") == st.get("dimension") and live.get("last_death") == st.get("last_death"):
+                                x, y, z = map(math.floor, live["pos"])
+                                dx, dz = pos[0] - x, pos[2] - z
+                                sx, sz = ((1 if dx > 0 else -1), 0) if abs(dx) >= abs(dz) else (0, (1 if dz > 0 else -1))
+                                if (dx or dz) and not (self.geofence and self.geofence.check_point(x + sx + .5, z + sz + .5, action="mc_dig")):
+                                    cleared = False
+                                    for h in (0, 1):
+                                        leaf = (x + sx, y + h, z + sz)
+                                        if not self._is_block_avoided(leaf) and _cached_block_name(self.bot, *leaf).endswith("_leaves"):
+                                            try:
+                                                cut = self.bot.call("dig", {"pos": list(leaf), "collect": False, "stop_on": ["hurt", "death"]})
+                                            except ApiError as leaf_error:
+                                                if leaf_error.code in _PICKUP_INTERRUPTION_CODES:
+                                                    return {"ok": False, "requires_replan": True, "dug_count": dug_count, "gained": gained, "stop_reason": "approach_interrupted"}
+                                                continue
+                                            if cut.get("interrupted_by"):
+                                                return {"ok": False, "requires_replan": True, "dug_count": dug_count, "gained": gained, "stop_reason": "approach_interrupted"}
+                                            cleared = True
+                                    if cleared:
+                                        continue
                         unreachable_columns.add(column)
                         if log_targets is not None:
                             log_targets.remember_failure(st, pos)

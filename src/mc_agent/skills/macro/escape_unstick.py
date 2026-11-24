@@ -4,37 +4,17 @@ from __future__ import annotations
 
 from mc_agent.skills.macro._base import (
     copy,
-    partial,
     inspect,
     math,
-    re,
     time,
     SimpleNamespace,
     Any,
-    Callable,
     httpx,
     BotSession,
     ApiError,
-    AuthError,
-    DeathLoopCooldownError,
-    RECIPES_1_21,
-    assess_world_target,
     normalize_dimension,
-    resolve_item_alias,
-    check_and_stabilize,
-    material_shortage,
-    explain_craft_error,
-    MAX_LOCAL_RECOVERY_ATTEMPTS,
     LOG_TYPES,
     NETHER_STEM_TYPES,
-    BED_BLOCK_TYPES,
-    VILLAGE_LANDMARK_BLOCKS,
-    VILLAGE_SURVEY_CLUTTER,
-    SURFACE_SCOUT_DIRECTIONS,
-    SURFACE_SCOUT_ENTITIES,
-    SURFACE_SCOUT_LANDMARKS,
-    NETHER_SCOUT_TARGET_BLOCKS,
-    NETHER_SCOUT_TARGET_ENTITIES,
     NETHER_TUNNEL_UNSUPPORTED_FLOORS,
     SURFACE_SCOUT_PATH_ERRORS,
     rejected_find_block,
@@ -663,7 +643,7 @@ class _EscapeUnstickMixin:
         _try_dig_if_solid(bx, by + 2, bz, retries=2)
 
         # Probe each exit against the same support rules as the Guardian.
-        from ..combat_env import CombatEnv
+        from ..combat_env import CombatEnv, HAZARD_BLOCK_TYPES, _is_solid_ground
 
         def _read_status() -> dict[str, Any]:
             if isinstance(self.bot, BotSession):
@@ -679,6 +659,26 @@ class _EscapeUnstickMixin:
             except (_UnstickDeadline, ApiError, httpx.HTTPError):
                 pass
         exit_pos = exit_status.get("pos")
+        underground = bool(exit_pos and normalize_dimension(exit_status.get("dimension")) == "overworld" and self._requires_safe_workbench_site(exit_status))
+        centered = False
+        if underground and not timed_out and exit_status.get("alive") is not False and not exit_status.get("in_water") and not exit_status.get("in_lava") and exit_status.get("ready") is not False and not exit_status.get("busy"):
+            cx, cy, cz = map(math.floor, exit_pos)
+            center = [cx + .5, cy, cz + .5]
+            try:
+                floor = _clean_block(_call("get_block", {"pos": [cx, cy - 1, cz]}).get("name"))
+                if math.dist(exit_pos, center) > .15 and floor not in {"", "unknown"} and floor not in HAZARD_BLOCK_TYPES and _is_solid_ground(floor) and all(
+                    _clean_block(_call("get_block", {"pos": [cx, cy + h, cz]}).get("name")) in {"air", "cave_air", "void_air"} for h in (0, 1)
+                ) and not (self.geofence and self.geofence.check_point(center[0], center[2], action="mc_move_to")):
+                    receipt = _call("move_to", {"x": center[0], "y": cy, "z": center[2], "range": .1, "timeout": 1500, "stop_on": ["hurt", "death"]})
+                    live = _read_status()
+                    centered = not receipt.get("interrupted_by") and _same_usable_stance(exit_status, live) and math.dist(live["pos"], center) <= .2
+                    exit_status, exit_pos = live, live.get("pos")
+                    if receipt.get("interrupted_by") or not centered:
+                        return _finish({"ok": False, "dug": dug, "pos_before": pos_before, "pos_after": exit_pos, "requires_replan": True, "error": {"code": "movement_not_confirmed"}})
+            except (_UnstickDeadline, ApiError, httpx.HTTPError):
+                if not timed_out:
+                    exit_status = _read_status()
+                    exit_pos = exit_status.get("pos")
         if (
             exit_pos and not timed_out and exit_status.get("on_ground") is not False
             and exit_status.get("alive") is not False and exit_status.get("ready") is not False
@@ -719,6 +719,40 @@ class _EscapeUnstickMixin:
         short_target = None
         if exit_move is None and not timed_out:
             short_target = _short_unstick_target(self.bot, self.geofence, st, exit_status, deadline)
+
+        if short_target is None and exit_move is None and underground and not timed_out and _same_usable_stance(st, exit_status):
+            # A one-wide mine may have only a supported one-block landing, not a 2.2m runway.
+            for dx, dz, yaw in ((1, 0, -math.pi / 2), (0, -1, 0.0), (-1, 0, math.pi / 2), (0, 1, math.pi)):
+                if timed_out:
+                    break
+                x, y, z = map(math.floor, exit_pos)
+                cells = [(x + dx, y + h, z + dz) for h in (0, 1)]
+                target = [x + dx + .5, y, z + dz + .5]
+                length = math.hypot(target[0] - exit_pos[0], target[2] - exit_pos[2])
+                yaw = _yaw_toward(exit_pos[0], exit_pos[2], target[0], target[2])
+                # A full-width sweep treats the rising step as a collision before the jump.
+                # Verify both columns directly: support, two-block landing, and jump headroom.
+                upper = [target[0], y + 1, target[2]]
+                dry = {"air", "cave_air", "void_air"}
+                if length <= 1.2 and probe.has_safe_footing(upper) and all(
+                    _clean_block(_call("get_block", {"pos": list(cell)}).get("name")) in dry
+                    for cell in ((x, y + 2, z), (x + dx, y + 1, z + dz), (x + dx, y + 2, z + dz))
+                ) and not (self.geofence and self.geofence.check_point(upper[0], upper[2], action="mc_move_to")):
+                    short_target = upper
+                    break
+                if any(_clean_block(_call("get_block", {"pos": list(cell)}).get("name")) not in set(STAIR_FILLER_BLOCKS) | {"air", "cave_air", "void_air"} for cell in cells):
+                    continue
+                projected_clear.update(cells)
+                probe.invalidate_block_cache()
+                route = probe.probe_retreat(exit_pos, yaw, length)
+                projected_clear.clear()
+                probe.invalidate_block_cache()
+                if route == (y, False):
+                    for cell in cells:
+                        _try_dig_if_solid(*cell)
+                    if probe.probe_retreat(exit_pos, yaw, length) == route:
+                        short_target = target
+                        break
 
         st_after = exit_status
         short_dispatched = False
@@ -768,7 +802,9 @@ class _EscapeUnstickMixin:
         }
         if short_target is not None:
             result.update(exit_target=short_target, exit_confirmed=short_confirmed, move=mv_res)
-        if exit_move is None and not short_confirmed and not timed_out:
+        if centered and short_target is None and exit_move is None and not timed_out:
+            result.update(ok=True, centered=True, exit_confirmed=True)
+        elif exit_move is None and not short_confirmed and not timed_out:
             result["ok"] = False
             result["requires_replan"] = True
             result["error"] = {

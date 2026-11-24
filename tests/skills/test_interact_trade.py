@@ -2,7 +2,7 @@ from tests.skills._common import *  # noqa: F401,F403
 from tests.skills._common import _SurfaceScoutBackend
 
 @pytest.mark.parametrize("scene", [
-    "view_approach", "view_moved", "view_unconfirmed", "view_far",
+    "view_approach", "view_moved", "view_unconfirmed", "view_far", "view_six",
     "trade_near", "trade_approach", "trade_fence", "trade_walks_after_view", "trade_open_failure",
     "trade_offer_changed", "trade_partial", "trade_timeout",
 ])
@@ -13,7 +13,7 @@ def test_merchant_window_rechecks_approach_and_never_replays_uncertain_trade(mon
     clock = [0.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     initial_distance = {
-        "view_approach": 3.5, "view_unconfirmed": 3.5, "view_far": 6.0, "trade_approach": 12.0, "trade_fence": 12.0,
+        "view_six": 6.0, "view_approach": 3.5, "view_unconfirmed": 3.5, "view_far": 9.0, "trade_approach": 12.0, "trade_fence": 12.0,
     }.get(scene, 2.0)
     merchant = [initial_distance, 64.0, 0.0]
     pos = [0.0, 64.0, 0.0]
@@ -31,8 +31,8 @@ def test_merchant_window_rechecks_approach_and_never_replays_uncertain_trade(mon
             result = {"pos": list(pos), "alive": True, "on_ground": True}
         elif route == "move_to":
             assert body == {
-                "x": merchant[0], "y": merchant[1], "z": merchant[2], "range": 1.5,
-                "timeout": 4200 if scene == "trade_approach" else 1800, "stop_on": ["hurt", "death"],
+                "entity_id": 17, "range": 1.5,
+                "timeout": 4200 if scene in {"trade_approach", "view_six"} else 1800, "stop_on": ["hurt", "death"],
             }
             if scene != "view_unconfirmed":
                 pos[0] = merchant[0] - 1.5
@@ -78,11 +78,11 @@ def test_merchant_window_rechecks_approach_and_never_replays_uncertain_trade(mon
 
     with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
         tools = McToolset(bot, geofence=VoidGeofence(radius=16 if scene == "trade_fence" else 32))
-        raw = tools.mc_window_view(entity_id=17) if scene.startswith("view") else tools.mc_skill_trade(entity_id=17, option=0)
+        raw = json.dumps(tools.skills.merchant_window_view(17, None, max_duration_s=14)) if scene == "view_six" else tools.mc_window_view(entity_id=17) if scene.startswith("view") else tools.mc_skill_trade(entity_id=17, option=0)
         result = json.loads(raw)
 
     assert calls.count("move_to") == int(scene in {
-        "view_approach", "view_moved", "view_unconfirmed", "trade_approach",
+        "view_approach", "view_moved", "view_unconfirmed", "view_six", "trade_approach",
         "trade_walks_after_view", "trade_open_failure", "trade_offer_changed",
     })
     no_trade = scene.startswith("view") or scene == "trade_fence"
