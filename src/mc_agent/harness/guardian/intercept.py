@@ -123,7 +123,6 @@ class _InterceptMixin:
         actor_call = orig_call
         if deadline is not None:
             actor_call = _GuardSession(self.raw_bot, self.bot.checkpoint, deadline=deadline, call_override=orig_call).call
-
         unstick_failure: _UnstickTransportInterrupted | None = None
         if check_unstick_exit:
             call_unstick = actor_call
@@ -158,10 +157,9 @@ class _InterceptMixin:
         blocked_collar_approaches: set[tuple[float, float]] = set()
         watch_terrain_damage = check_support_dig or watch_mining_water
         watch_low_oxygen = watch_mining_water or check_unstick_exit
+        drowned_threat_range = 6.0 if watch_scout_water or watch_mining_water else None
         if watch_move_water:
             drowned_threat_range = self.MOVE_DROWNED_THREAT_RANGE
-        else:
-            drowned_threat_range = 6.0 if watch_scout_water or watch_mining_water else None
         def terrain_damage_trigger(
             status: dict[str, Any], call: Callable[..., dict[str, Any]], *, movement_lava=False, check_hot_floor=False,
         ) -> ThreatTrigger | None:
@@ -370,6 +368,8 @@ class _InterceptMixin:
                         if last_terrain_health is not None and cur_hp < last_terrain_health:
                             terrain = terrain_damage_trigger(st, orig_call)
                         last_terrain_health = float(cur_hp)
+                        if terrain is None and watch_mining_water and move_start is not None and self._same_life(move_start[1], st):
+                            terrain = self._nether_move_over_lava(st, orig_call)
                     if terrain is not None and not stop_evt.is_set():
                         pending_trigger.append(terrain)
                         stop_watched_action(terrain)
@@ -668,10 +668,11 @@ class _InterceptMixin:
                     raise
                 if check_combat_step and pending_trigger and not self._in_reflex:
                     raise ReflexPreempted(pending_trigger[0])
-                if check_unstick_exit and clean_path == "status" and not unstick_start and isinstance(observed, dict):
-                    unstick_start.update(observed)
-                if check_move_safety and clean_path == "status" and isinstance(observed, dict):
-                    move_start = (time.monotonic(), observed)
+                if clean_path == "status" and isinstance(observed, dict):
+                    if check_unstick_exit and not unstick_start:
+                        unstick_start.update(observed)
+                    if check_move_safety or (watch_mining_water and move_start is None):
+                        move_start = (time.monotonic(), observed)
                 return observed
             if track_move and isinstance(body, dict) and move_start is not None:
                 observed_at, observed = move_start
@@ -977,4 +978,3 @@ class _InterceptMixin:
                 continue
             return event
         return None
-

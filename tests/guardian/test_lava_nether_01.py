@@ -3,7 +3,8 @@ from tests.guardian._common import _goal_bot
 
 
 @pytest.mark.parametrize("landing", ["lava", "dry", "unreadable", "new_life", "slow"])
-def test_nether_move_stops_when_a_fast_fall_has_lava_below(monkeypatch, landing):
+@pytest.mark.parametrize("tool", ["mc_move_to", "mc_skill_mine_dfs", "mc_skill_mine_blocks"])
+def test_nether_tool_stops_when_a_fast_fall_has_lava_below(monkeypatch, landing, tool):
     from threading import Event, current_thread
 
     state = {
@@ -13,7 +14,9 @@ def test_nether_move_stops_when_a_fast_fall_has_lava_below(monkeypatch, landing)
     moves = []
     seen = Event()
     stopped = Event()
-    target = [3795, 61]
+    mining = tool != "mc_move_to"
+    endpoint = "dig" if mining else "move_to"
+    target = {"pos": [3772, 46, 44]} if mining else {"x": 3795, "z": 61}
 
     class FortressBot:
         def call(self, endpoint, body=None, **kwargs):
@@ -21,7 +24,7 @@ def test_nether_move_stops_when_a_fast_fall_has_lava_below(monkeypatch, landing)
                 if moves and current_thread().name == "mc-creeper-watch" and landing in {"new_life", "slow"}:
                     seen.set()
                 return dict(state)
-            if endpoint == "move_to":
+            if endpoint == ("dig" if mining else "move_to"):
                 moves.append(endpoint)
                 state.update(pos=[3789.2, 40.3, 45.7], on_ground=False, velocity=[2.0, -13.0, 0])
                 if landing == "new_life":
@@ -34,6 +37,8 @@ def test_nether_move_stops_when_a_fast_fall_has_lava_below(monkeypatch, landing)
                     assert seen.wait(1.7)
                 return {"ok": True, "pos": state["pos"]}
             if endpoint == "get_block":
+                if not moves:
+                    return {"name": "air"}
                 assert landing not in {"new_life", "slow"}
                 seen.set()
                 if landing == "unreadable":
@@ -56,17 +61,19 @@ def test_nether_move_stops_when_a_fast_fall_has_lava_below(monkeypatch, landing)
         state.update(pos=[3795.8, 38, 47.1], on_ground=True)
         return {"ok": True, "in_lava": False, "pos_after": state["pos"]}
 
-    def move():
+    def invoke():
         bot.call("status", method="GET")
-        return json.dumps(bot.call("move_to", {"x": target[0], "z": target[1], "stop_on": ["death"]}))
+        return json.dumps(bot.call(endpoint, {**target, "stop_on": ["death"]}))
 
     monkeypatch.setattr(guard.combat_env, "escape_lava", escape)
-    result = json.loads(guard.run_tool_with_reflex("mc_move_to", move))
+    result = json.loads(guard.run_tool_with_reflex(tool, invoke))
     if landing == "lava":
-        assert moves == ["move_to", "stop", "escape"]
+        assert moves == [endpoint, "stop", "escape"]
         assert result["reflex_mode"] == "lava_escape" and result["action_released"]
+        if mining:
+            assert result["last_work_action"] == {"endpoint": "dig", "target": target["pos"]}
     else:
-        assert moves == ["move_to"] and result["ok"]
+        assert moves == [endpoint] and result["ok"]
 
 @pytest.mark.parametrize("api_error", [False, True])
 def test_hurt_interrupted_move_enters_lava_reflex_with_distant_hostile(monkeypatch, api_error):
