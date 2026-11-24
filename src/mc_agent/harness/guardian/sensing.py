@@ -330,11 +330,11 @@ class _SensingMixin:
 
     def _find_hostile(
         self, entity_id: int | None, entity_name: str, *, session: _GuardSession | None = None,
-        timeout_s: float | None = None, require_position: bool = False,
+        timeout_s: float | None = None, require_position: bool = False, query: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         # Live status identifies the nearest hostile without always including coordinates.
         try:
-            response = (session or self.bot).call("get_entities", {"radius": 16}, timeout_s=timeout_s)
+            response = (session or self.bot).call("get_entities", query or {"radius": 16}, timeout_s=timeout_s)
         except (KeyboardInterrupt, RunTimedOut, RequestCancelled):
             raise
         except Exception:
@@ -749,9 +749,18 @@ class _SensingMixin:
             ):
                 return None
 
+        needs_creeper_scan = is_creeper and nh_id is not None and nh_pos is None
         if nh_pos is None:
-            # A name-only match may refer to another mob. Only use its position as before.
-            if nh_id is None or is_creeper:
+            if needs_creeper_scan:
+                # The broad scan caps its results, including drops. Look up the exact close threat.
+                hostile = self._find_hostile(
+                    nh_id, nh_name, timeout_s=0.6, require_position=True, query={"radius": 6, "types": ["creeper"]},
+                )
+                if hostile is not None and all(
+                    isinstance(coord, (int, float)) and math.isfinite(coord) for coord in hostile["pos"][:3]
+                ):
+                    nh_pos = list(hostile["pos"])
+            elif nh_id is None:
                 nh_pos = self._find_hostile_position(nh_id, nh_name, timeout_s=0.6)
             else:
                 hostile = self._find_hostile(nh_id, nh_name, timeout_s=0.6)
@@ -765,33 +774,20 @@ class _SensingMixin:
         # Never fire `pre_hurt_*` through solid bunker walls! Real damage still triggers `guard_poll_hurt` unconditionally.
         if isinstance(pos, (list, tuple)) and len(pos) >= 3 and isinstance(nh_pos, (list, tuple)) and len(nh_pos) >= 3:
             self.combat_env.invalidate_block_cache()
+            # A failed terrain read must not masquerade as a wall around a newly located creeper.
+            probe = {"deadline": time.monotonic() + 0.35} if needs_creeper_scan else {}
             try:
-                los = self.combat_env.has_los(pos, nh_pos)
-            except (ApiError, httpx.HTTPError):
-                return None
-            if not los.get("clear"):
-                return None
+                if not self.combat_env.has_los(pos, nh_pos, **probe).get("clear"):
+                    return None
+            except (ApiError, httpx.HTTPError, _TerrainProbeExpired):
+                if not needs_creeper_scan:
+                    return None
         elif is_ranged:
             return None
 
-        if is_creeper:
-            return {
-                "source": "pre_hurt_creeper",
-                "primary_entity_id": nh_id,
-                "primary_type": "creeper",
-                "primary_pos": nh_pos,
-                "distance": nh_dist,
-            }
-        if is_melee:
-            return {
-                "source": "pre_hurt_melee",
-                "primary_entity_id": nh_id,
-                "primary_type": nh_name,
-                "primary_pos": nh_pos,
-                "distance": nh_dist,
-            }
+        source = "pre_hurt_creeper" if is_creeper else "pre_hurt_melee" if is_melee else "pre_hurt_ranged"
         return {
-            "source": "pre_hurt_ranged",
+            "source": source,
             "primary_entity_id": nh_id,
             "primary_type": nh_name,
             "primary_pos": nh_pos,

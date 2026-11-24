@@ -54,6 +54,66 @@ def test_bug_009_occluded_snapshots_keep_generation_but_fresh_hurt_still_reacts(
     assert scans == ([] if observation in {"status_wall", "fresh_hit"} else [0.6])
 
 
+@pytest.mark.parametrize("sighting", ["walled", "exposed", "missing", "different_creeper", "terrain_timeout", "hurt"])
+def test_bug_009_close_creeper_uses_targeted_scan_before_warning(monkeypatch, sighting):
+    target = {"id": 674266, "name": "creeper", "dist": 2.4}
+    origin = [20827.5, 70, 33979.6]
+    status = {
+        "pos": origin, "health": 20, "food": 20, "on_ground": True, "ready": True,
+        "alive": True, "dimension": "overworld", "nearest_hostile": target,
+    }
+    scans = []
+    reflexes = []
+
+    class CrowdedTunnelBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return status
+            if action == "events":
+                if sighting == "hurt" and not kwargs["params"]["since"]:
+                    return {"events": [{"seq": 1, "type": "hurt", "source": "explosion", "source_entity": target}]}
+                return {"events": []}
+            if action == "get_entities":
+                scans.append(body)
+                if body.get("types") != ["creeper"]:
+                    return {"entities": [{"id": i, "name": "item", "dist": 1.0} for i in range(40)]}
+                if sighting == "missing":
+                    return {"entities": []}
+                entity = {**target, "pos": [20827.5, 70, 33982.0]}
+                if sighting == "different_creeper":
+                    entity["id"] += 1
+                return {"entities": [entity]}
+            if action == "get_block":
+                wall = body["pos"] in ([20827, 70, 33980], [20827, 71, 33980])
+                if sighting == "terrain_timeout" and wall:
+                    raise httpx.ReadTimeout("wall not observed")
+                return {"name": "cobblestone" if sighting != "exposed" and wall else "air"}
+            if action == "inventory":
+                return {"items": []}
+            pytest.fail(f"Unexpected action: {action}")
+
+    def react(trigger):
+        reflexes.append(trigger["source"])
+        return {"ok": True, "mode": "cover_or_flee", "status_after": status, "actions": []}
+
+    guard = GenerationGuard(CrowdedTunnelBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard, "_run_subcortical_combat", react)
+    monkeypatch.setattr(guard, "_defend_or_flee", lambda *_a, **_kw: {"ok": True, "mode": "flee"})
+    incident = guard.poll()
+
+    if sighting == "walled":
+        assert incident is None
+        assert reflexes == []
+    elif sighting == "hurt":
+        assert incident["reasons"] == ["fresh_hurt"]
+        assert incident["requires_replan"]
+    else:
+        assert incident["requires_replan"]
+        assert reflexes == ["pre_hurt_creeper"]
+    if sighting != "hurt":
+        assert scans == [{"radius": 6, "types": ["creeper"]}]
+
+
 def test_bug_009_pre_hurt_same_target_debounce_cancels_once(monkeypatch):
     """BUG-009: Consecutive pre_hurt_* triggers from the same target within 3s must cancel only once."""
     clock = [500.0]
