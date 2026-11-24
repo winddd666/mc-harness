@@ -1,3 +1,4 @@
+import json
 import pathlib
 from unittest.mock import Mock
 
@@ -12,6 +13,22 @@ from tests.mining._common import _MockMineWorld
 
 OLD_COLLAR = (431188, 72, 384424)
 NEW_COLLAR = (-11032, 68, -10810)
+
+
+def test_legacy_ore_records_use_current_mining_tier(tmp_path):
+    ore, gold, custom = (1, 15, 0), (2, 15, 0), (3, 15, 0)
+    path = tmp_path / "ledger.json"
+    path.write_text(json.dumps({"discovered_ores": [
+        {"pos": ore, "block": "ancient_debris", "required_tier": 2},
+        {"pos": gold, "block": "nether_gold_ore", "required_tier": 2},
+        {"pos": custom, "block": "example:custom_ore", "required_tier": 5},
+    ]}), encoding="utf-8")
+
+    ledger = WorldLedger(path)
+    assert {pos: data["required_tier"] for pos, data in ledger.discovered_ores.items()} == {
+        ore: 4, gold: 1, custom: 5,
+    }
+    assert all(data.get("from_disk") for data in ledger.discovered_ores.values())
 
 
 def test_same_engine_return_and_retreat_do_not_use_another_dimensions_shaft(tmp_path):
