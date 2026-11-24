@@ -1392,9 +1392,9 @@ class _InventoryStationMixin(_WorkbenchMixin):
             stance = self._workbench_stance(st)
             if pending := self._unsettled_workbench(stance, counts.get("crafting_table", 0)):
                 return pending
-            st, site = self._workbench_site_with_backtrack(st)
+            st, site, route = self._workbench_site_with_backtrack(st)
             if site is None:
-                return self._no_safe_utility_position()
+                return self._no_safe_utility_position(workbench_route=route)
             stance = self._workbench_stance(st)
             if pending := self._unsettled_workbench(stance, counts.get("crafting_table", 0)):
                 return pending
@@ -1563,9 +1563,9 @@ class _InventoryStationMixin(_WorkbenchMixin):
         if narrow_lane and side is None:
             if pending := self._unsettled_workbench(self._workbench_stance(st), counts.get("crafting_table", 0)):
                 return pending
-            st, site = self._workbench_site_with_backtrack(st)
+            st, site, route = self._workbench_site_with_backtrack(st)
             if site is None:
-                return self._no_safe_utility_position()
+                return self._no_safe_utility_position(workbench_route=route)
             stance = self._workbench_stance(st)
             if pending := self._unsettled_workbench(stance, counts.get("crafting_table", 0)):
                 return pending
