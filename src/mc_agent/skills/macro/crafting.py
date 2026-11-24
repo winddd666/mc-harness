@@ -153,10 +153,15 @@ class _CraftingMixin:
                 session.deadline = deadline
 
         requested_item = resolve_item_alias(item)
+        requested_slot = "torso" if equip_slot == "chest" else equip_slot
+        equip_owned_armor = (
+            requested_slot in ("head", "torso", "legs", "feet")
+            and DEFAULT_EQUIP_SLOTS.get(requested_item) == requested_slot
+        )
         inventory = result.get("inventory")
         if (
             result.get("error") == "missing_ingredients"
-            and requested_item in _REUSABLE_CRAFT_ITEMS
+            and (requested_item in _REUSABLE_CRAFT_ITEMS or equip_owned_armor)
             and isinstance(inventory, dict)
         ):
             owned = int(inventory.get(requested_item, 0))
