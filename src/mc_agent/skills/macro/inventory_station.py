@@ -127,6 +127,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
         turn_away_yaw: float | None = None,
         station_materials: dict[str, int] | None = None,
         exact_retention: bool = False,
+        trim_excess: bool = True,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Drop low-value clutter deterministically when inventory is nearly full (< min_free empty slots)."""
         if self._smelt_inventory_reserve:
@@ -141,7 +142,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
         if empty_now < min_free and mining_deadline is not None:
             return self._stash_native_mining_inventory(inv, min_free, mining_deadline)
         pre_counts = _inventory_counts_from_raw(inv, main_only=not exact_retention)
-        pre_over_cap = any(pre_counts.get(item, 0) > cap for item, cap in _MINING_RETENTION_CAPS.items())
+        pre_over_cap = trim_excess and any(pre_counts.get(item, 0) > cap for item, cap in _MINING_RETENTION_CAPS.items())
         if empty_now >= min_free and not pre_over_cap:
             return inv, []
 
@@ -168,7 +169,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
                 per_item_slots.setdefault(iname, []).append(cnt)
 
             retention_counts = _inventory_counts_from_raw(inv) if exact_retention else per_item_counts
-            over_cap = any(retention_counts.get(item, 0) > cap for item, cap in _MINING_RETENTION_CAPS.items())
+            over_cap = trim_excess and any(retention_counts.get(item, 0) > cap for item, cap in _MINING_RETENTION_CAPS.items())
             if (empty_now >= min_free and not over_cap) or drop_ops >= max_drop_ops:
                 break
 
@@ -187,7 +188,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
                 if reserved:
                     keep = max(keep, 64, reserved)
                 is_capped = keep >= regular_keep and capped
-                if drop_ops >= max_drop_ops or (est_free >= slot_goal and not (is_capped and total > keep)):
+                trim_capped = trim_excess and is_capped
+                if drop_ops >= max_drop_ops or (est_free >= slot_goal and not (trim_capped and total > keep)):
                     if drop_ops >= max_drop_ops:
                         break
                     if est_free >= slot_goal and not over_cap:
@@ -210,7 +212,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
                 while (
                     remaining > 0
                     and drop_ops < max_drop_ops
-                    and (est_free < slot_goal or (is_capped and total > keep))
+                    and (est_free < slot_goal or (trim_capped and total > keep))
                 ):
                     if turn_away_yaw is not None and not turned_away:
                         turned_away = True
@@ -280,12 +282,15 @@ class _InventoryStationMixin(_WorkbenchMixin):
 
     def _stash_mining_clutter(
         self, inv: dict[str, Any], min_free: int, *, status: dict[str, Any] | None = None,
+        station_materials: dict[str, int] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         before = _inventory_counts_from_raw(inv)
         free = _compute_empty_slots(inv)
         needed = min_free - free
         planned: dict[str, int] = {}
         for item, keep in _inventory_retention_plan(before):
+            if station_materials is not None:
+                keep = max(keep, station_materials.get(item, 0))
             excess = before.get(item, 0) - keep
             if excess <= 0 or (needed <= 0 and item not in _MINING_RETENTION_CAPS):
                 continue
@@ -331,6 +336,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
                 return actual, attempt
             result.setdefault("storage_skipped", []).append({"pos": candidate, "reason": attempt["error"]})
 
+        if station_materials is not None:
+            return [], result
         carried = next((name for name in ("chest", "barrel") if before.get(name, 0) >= 1), None)
         # A new stack needs an empty slot even when enough planks are in the bag.
         can_craft = _total_planks(before) >= 16 and free > 0
@@ -379,6 +386,15 @@ class _InventoryStationMixin(_WorkbenchMixin):
         if starting is None:
             return [], {**result, "error": "storage_window_unconfirmed"}
 
+        def life_changed() -> bool:
+            live = self.bot.status()
+            return (
+                live.get("alive") is False or live.get("last_death") != status.get("last_death")
+                or normalize_dimension(live.get("dimension")) != dim
+            )
+
+        if result.get("method") == "owned_storage" and life_changed():
+            return [], {**result, "error": "storage_life_changed"}
         session = self.bot
         deadline = session.deadline
         session.deadline = max(time.monotonic(), deadline - 2.0)
@@ -396,13 +412,6 @@ class _InventoryStationMixin(_WorkbenchMixin):
         error = stored.get("error")
         if error in {"dead", "death", "disconnected", "not_connected", "interrupted", "hurt"}:
             return [], {**result, "error": error}
-
-        def life_changed() -> bool:
-            live = self.bot.status()
-            return (
-                live.get("alive") is False or live.get("last_death") != status.get("last_death")
-                or normalize_dimension(live.get("dimension")) != dim
-            )
 
         if life_changed():
             return [], {**result, "error": "storage_life_changed"}
@@ -591,7 +600,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
         """Auto-clear clutter if full, fail fast when still un-fittable at empty_slots=0, else craft."""
         item = _canonical_plank_recipe(item)
         inv_now, dropped = self._ensure_free_slots(
-            min_free=3, inv_snapshot=inv_snapshot, station_materials=_reserved_craft_materials(item, count),
+            min_free=3, inv_snapshot=inv_snapshot, station_materials=_reserved_craft_materials(item, count), trim_excess=False,
         )
         if _compute_empty_slots(inv_now) == 0 and not _can_fit_item_in_inventory(inv_now, item, count):
             raise ApiError(
@@ -1398,7 +1407,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
                 if reserved_planks else None
             )
             if wood_shortage is None:
-                inv_raw, _ = self._ensure_free_slots(min_free=5, inv_snapshot=inv_raw)
+                inv_raw, _ = self._ensure_free_slots(min_free=5, inv_snapshot=inv_raw, trim_excess=False)
                 try:
                     counts = self._ensure_planks_and_sticks(required_planks, 0)
                 except ApiError as err:

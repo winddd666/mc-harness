@@ -18,6 +18,7 @@ from mc_agent.harness.mc_tools import McToolset
 )
 def test_craft_reports_verified_drop_after_reconciling_the_recipe(crafted, returned, expected_dropped):
     bag = {"cobblestone": 295, "iron_ingot": 3, "stick": 2}
+    protected = [{"name": "iron_shovel", "count": 1}] * 27
     held = {}
     writes = []
 
@@ -28,7 +29,7 @@ def test_craft_reports_verified_drop_after_reconciling_the_recipe(crafted, retur
             result = {"pos": [354868.5, -48, 367979.5], "dimension": "overworld", "health": 20}
         elif route == "inventory":
             result = {
-                "items": [
+                "items": protected + [
                     {"name": name, "count": min(64, count - offset)}
                     for name, count in bag.items() for offset in range(0, count, 64)
                 ],
@@ -64,7 +65,7 @@ def test_craft_reports_verified_drop_after_reconciling_the_recipe(crafted, retur
 
     assert result["ok"] and result["gained"] == 1
     assert writes == [64, 39]
-    assert result["inventory"] == bag
+    assert result["inventory"] == {**bag, "iron_shovel": len(protected)}
     assert sum(row["count"] for row in result.get("auto_dropped", [])) == expected_dropped
     if returned:
         report = result["inventory_cleanup"]
