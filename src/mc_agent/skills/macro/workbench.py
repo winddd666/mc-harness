@@ -155,32 +155,34 @@ class _WorkbenchMixin:
         if not 0 <= origin[1] - y < 0.1:
             return [], False
         air = {"air", "cave_air", "void_air"}
-        solid = {"stone", "deepslate", "dirt", "cobblestone", "cobbled_deepslate", "andesite", "granite", "tuff", "netherrack"}
         cache: dict[tuple[int, int, int], str] = {}
 
         def block(dx: int, dy: int, dz: int) -> str:
             return _cached_block_name(self.bot, x + dx, y + dy, z + dz, cache)
+
+        def is_solid(name: str) -> bool:
+            return bool(name) and name != "unknown" and name not in HAZARD_BLOCK_TYPES and _is_solid_ground(name)
 
         recesses = []
         narrow = False
         for dx, dz in ((1, 0), (0, 1)):
             if not all(block(k * dx, dy, k * dz) in air for k in (-1, 1) for dy in (0, 1)):
                 continue
-            if not all(block(k * dx, -1, k * dz) in solid for k in (-1, 1)):
+            if not all(is_solid(block(k * dx, -1, k * dz)) for k in (-1, 1)):
                 continue
             closed_flanks = 0
             for k in (1, -1):
                 sx, sz = k * dz, k * dx
                 flank = [block(sx, dy, sz) for dy in (0, 1)]
                 # Either level of solid wall prevents a same-level walkable exit.
-                wall = any(name in solid for name in flank)
-                if flank[0] not in air or flank[1] not in air | solid:
+                wall = any(is_solid(name) for name in flank)
+                if flank[0] not in air or not (flank[1] in air or is_solid(flank[1])):
                     closed_flanks += int(wall)
                     continue
-                if block(sx, -1, sz) not in solid or block(2 * sx, 0, 2 * sz) not in solid:
+                if not is_solid(block(sx, -1, sz)) or not is_solid(block(2 * sx, 0, 2 * sz)):
                     closed_flanks += int(wall)
                     continue
-                if not all(block(sx + bend * dx, 0, sz + bend * dz) in solid for bend in (-1, 1)):
+                if not all(is_solid(block(sx + bend * dx, 0, sz + bend * dz)) for bend in (-1, 1)):
                     closed_flanks += int(wall)
                     continue
                 closed_flanks += 1
