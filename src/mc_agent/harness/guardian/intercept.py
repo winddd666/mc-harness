@@ -71,7 +71,6 @@ from mc_agent.harness.guardian._base import (
     _GuardSession,
 )
 
-
 class _InterceptMixin:
     @staticmethod
     def _confirm_furnace_transfers(reply: dict[str, Any]) -> list[dict[str, Any]]:
@@ -110,6 +109,7 @@ class _InterceptMixin:
         check_shoot_lane: bool = False,
         check_combat_step: bool = False,
         check_support_dig: bool = False,
+        check_lava_dig: bool = False,
         check_mining_landing: bool = False,
         check_gathering_reentry: bool = False,
         check_food_use: bool = False,
@@ -120,7 +120,6 @@ class _InterceptMixin:
         if not callable(orig_call) or self._in_reflex:
             yield {}
             return
-
         actor_call = orig_call
         if deadline is not None:
             actor_call = _GuardSession(self.raw_bot, self.bot.checkpoint, deadline=deadline, call_override=orig_call).call
@@ -151,6 +150,7 @@ class _InterceptMixin:
         pending_trigger: list[ThreatTrigger] = []
         unstick_start: dict[str, Any] = {}
         move_start: tuple[float, dict[str, Any]] | None = None
+        dig_water_health: tuple[tuple[Any, Any], float] | None = None
         mining_landing_error: _MiningLandingDenied | None = None
         mining_landing_retry_at = 0.0
         mining_support_changed = False
@@ -163,7 +163,6 @@ class _InterceptMixin:
             drowned_threat_range = self.MOVE_DROWNED_THREAT_RANGE
         elif watch_scout_water or watch_mining_water:
             drowned_threat_range = 6.0
-
         def terrain_damage_trigger(
             status: dict[str, Any], call: Callable[..., dict[str, Any]], *, movement_lava=False, check_hot_floor=False,
         ) -> ThreatTrigger | None:
@@ -424,6 +423,7 @@ class _InterceptMixin:
                     submerged = st.get("submerged")
                     watch_submersion = watch_low_oxygen or (check_move_safety and self._underground_submersion(st))
                     if watch_submersion:
+                        previous_water_health = previous_water_health or dig_water_health
                         if available and isinstance(cur_hp, (int, float)) and cur_hp > 0:
                             water_hp_dropped = (
                                 previous_water_health is not None and previous_water_health[0] == observed_life
@@ -606,15 +606,13 @@ class _InterceptMixin:
             if pending_trigger:
                 raise ReflexPreempted(pending_trigger[0])
             mining_landing_error = None
-
         def _wrapped_call(path: str, body: dict[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
-            nonlocal attack_start, attack_target_id, mining_support_changed, mining_forward_waypoint, move_start
+            nonlocal attack_start, attack_target_id, dig_water_health, mining_support_changed, mining_forward_waypoint, move_start
             clean_path = str(path or "").lstrip("/")
             track_move = check_move_safety and clean_path == "move_to"
             is_actor_thread = threading.get_ident() == actor_thread_id
             is_readonly_poll = (
-                str(kwargs.get("method") or "").upper() == "GET"
-                or clean_path in READ_ONLY_POLL_ENDPOINTS
+                str(kwargs.get("method") or "").upper() == "GET" or clean_path in READ_ONLY_POLL_ENDPOINTS
             )
             if not is_actor_thread:
                 return orig_call(path, body, **kwargs)
@@ -755,11 +753,14 @@ class _InterceptMixin:
                     and not self._can_auto_eat_safely(state)
                 ):
                     raise _UnsafeFoodUse
-            if (check_support_dig or check_unstick_exit) and clean_path == "dig" and isinstance(body, dict):
+            if (check_support_dig or check_unstick_exit or check_lava_dig) and clean_path == "dig" and isinstance(body, dict):
                 try:
+                    opening_status = self.combat_env._safe_status(timeout_s=0.6) if check_lava_dig else None
+                    if opening_status and dig_water_health is None and isinstance(hp := opening_status.get("health"), (int, float)):
+                        dig_water_health = ((opening_status.get("dimension"), opening_status.get("last_death")), float(hp))
                     dig_hazard = self._dig_hazard(
                         body.get("pos"), check_support=check_support_dig, check_roof=check_unstick_exit,
-                        check_mining_water=check_mining_landing,
+                        check_mining_water=check_mining_landing, check_lava=check_lava_dig, status=opening_status,
                     )
                 except _MiningLandingDenied as error:
                     if pending_trigger:

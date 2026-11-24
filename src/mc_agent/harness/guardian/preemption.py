@@ -917,13 +917,14 @@ class _PreemptionMixin:
         raise _MiningLandingDenied("mining_water_reentry", message, context=context)
 
 
-    def _dig_hazard(self, target: Any, *, check_support: bool, check_roof: bool, check_mining_water: bool = False) -> str | None:
+    def _dig_hazard(
+        self, target: Any, *, check_support: bool, check_roof: bool, check_mining_water: bool = False,
+        check_lava: bool = False, status: dict[str, Any] | None = None,
+    ) -> str | None:
         if not isinstance(target, (list, tuple)) or len(target) != 3 or not all(isinstance(v, int) for v in target):
             return None
-        try:
-            status = self.bot.call("status", method="GET", timeout_s=0.6)
-        except (ApiError, httpx.HTTPError):
-            return None
+        if status is None:
+            status = self.combat_env._safe_status(timeout_s=0.6)
         pos = status.get("pos")
         if (
             not isinstance(pos, (list, tuple)) or len(pos) < 3
@@ -934,8 +935,8 @@ class _PreemptionMixin:
         deadline = time.monotonic() + 1.0
         probe_bot = _GuardSession(self.raw_bot, self.bot.checkpoint, deadline=deadline)
         env = CombatEnv(probe_bot)
-        check_nether_lava = (
-            check_roof and str(status.get("dimension") or "").removeprefix("minecraft:") == "the_nether"
+        check_lava_opening = (
+            (check_lava or (check_roof and str(status.get("dimension") or "").removeprefix("minecraft:") == "the_nether"))
             and not any(status.get(key) for key in ("in_lava", "in_water", "submerged"))
         )
         try:
@@ -946,16 +947,16 @@ class _PreemptionMixin:
                 if fluid == "lava" or (fluid == "water" and not status.get("in_water") and not status.get("submerged")):
                     self.events.emit(f"guardian.{fluid}_roof_dig_blocked", target=list(target), pos=pos)
                     return f"unsafe_{fluid}_roof"
-            if check_nether_lava:
-                lava = env.lava_at_unstick_opening(pos, target, deadline=deadline)
+            if check_lava_opening:
+                lava = env.lava_at_dig_opening(pos, target, deadline=deadline)
                 if lava is not None:
                     self.events.emit("guardian.lava_dig_blocked", target=list(target), lava_pos=list(lava), pos=pos)
                     return "unsafe_lava_dig"
             if not check_support or env.can_remove_footing(pos, target):
                 return None
         except (_RecoveryBudgetExceeded, _TerrainProbeExpired):
-            if check_nether_lava:
-                return "unstick_dig_unverified"
+            if check_lava_opening:
+                return "lava_dig_unverified" if check_lava else "unstick_dig_unverified"
             if not check_support:
                 return None
         self.events.emit("guardian.support_dig_blocked", target=list(target), pos=pos)
@@ -1064,6 +1065,7 @@ class _PreemptionMixin:
                 watch_attack_emergency=is_attack,
                 check_combat_step=tool_name == "mc_skill_combat",
                 check_support_dig=tool_name in {"mc_dig", "mc_skill_staircase", "mc_skill_mine_dfs"},
+                check_lava_dig=tool_name == "mc_skill_mine_blocks",
                 check_mining_landing=tool_name == "mc_skill_mine_dfs",
                 check_gathering_reentry=tool_name in GATHERING_TOOLS,
                 check_food_use=tool_name == "mc_use_item",
@@ -1107,6 +1109,7 @@ class _PreemptionMixin:
                 "unsafe_lava_roof": "头顶待挖方块上方有岩浆，请从侧面寻找脱困路线。",
                 "unsafe_water_roof": "头顶待挖方块上方有水，请从侧面寻找脱困路线。",
                 "unsafe_lava_dig": "待挖方块旁有岩浆，请保留挡浆方块，改走已确认干燥的出口。",
+                "lava_dig_unverified": "未确认待挖方块四周是否有岩浆，请保留该方块并换一处干燥采集点。",
                 "unstick_dig_unverified": "暂时无法确认待挖方块周围有无岩浆，请保留该方块并改走干燥出口。",
                 "unsafe_landing": "移除脚下方块后没有确认安全落点。请先退到有支撑的位置。",
             }[code]

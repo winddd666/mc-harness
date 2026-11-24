@@ -353,7 +353,7 @@ class _TerrainTacticsMixin:
         return None
 
 
-    def lava_at_unstick_opening(
+    def lava_at_dig_opening(
         self, pos: Sequence[float], target: Sequence[int], *, deadline: float,
     ) -> tuple[int, int, int] | None:
         """Check the faces that could let lava flow into a nearby opening before digging it."""

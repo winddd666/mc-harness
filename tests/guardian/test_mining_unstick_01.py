@@ -1,6 +1,61 @@
 from tests.guardian._common import *  # noqa: F401,F403
 from tests.guardian._common import _goal_bot
 
+
+@pytest.mark.parametrize("opening", ["lava_side", "flowing_above", "unreadable", "dry", "distant"])
+def test_plain_mining_checks_a_lava_opening_before_digging(opening):
+    first = [30018, 68, 17606]
+    target = [30020, 68, 17609 if opening == "distant" else 17607]
+    hazard = [target[0], target[1] + 1, target[2]] if opening == "flowing_above" else [target[0] + 1, target[1], target[2]]
+    sent = []
+    checked = []
+    events = []
+
+    class PoolBot:
+        def call(self, endpoint, body=None, **kwargs):
+            if endpoint == "status":
+                return {
+                    "pos": [30020.3, 68, 17606.7], "dimension": "overworld", "health": 18,
+                    "on_ground": True, "ready": True, "alive": True, "in_lava": False,
+                }
+            if endpoint == "events":
+                return {"events": []}
+            if endpoint == "get_block":
+                checked.append(body["pos"])
+                if body["pos"] == hazard:
+                    if opening == "unreadable":
+                        raise httpx.ReadTimeout("opening not observed")
+                    if opening != "dry":
+                        return {"name": "flowing_lava" if opening == "flowing_above" else "lava"}
+                return {"name": "stone"}
+            if endpoint == "dig":
+                sent.append(body["pos"])
+                return {"ok": True, "dug": "stone", "gained": {"cobblestone": 1}}
+            pytest.fail(f"Unexpected API call: {endpoint}")
+
+    bot = PoolBot()
+    guard = GenerationGuard(bot, EventSink(events.append), checkpoint=lambda: None)
+
+    def mine():
+        for cell in (first, target):
+            bot.call("dig", {"pos": cell})
+        return json.dumps({"ok": True})
+
+    result = json.loads(guard.run_tool_with_reflex("mc_skill_mine_blocks", mine))
+    if opening in {"dry", "distant"}:
+        assert sent == [first, target] and result["ok"]
+        assert bool(checked) is (opening == "dry")
+    else:
+        assert sent == [first]
+        assert result["requires_replan"] and result["partial_progress"] and result["dug_count"] == 1
+        assert result["error"]["target"] == target
+        if opening == "unreadable":
+            assert result["error"]["code"] == "lava_dig_unverified"
+        else:
+            assert result["error"]["code"] == "unsafe_lava_dig"
+            blocked, = [event for event in events if event["type"] == "guardian.lava_dig_blocked"]
+            assert blocked["lava_pos"] == hazard
+
 def test_bunker_that_digs_but_never_enters_does_not_seal_or_claim_success(monkeypatch):
     monkeypatch.setattr("mc_agent.skills.library.time.sleep", lambda _: None)
     bot = BunkerBot()
