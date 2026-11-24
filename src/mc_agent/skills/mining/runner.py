@@ -765,7 +765,7 @@ class _RunnerMixin:
                             "water_escape": esc,
                             "message": (
                                 "当前仍在水中，挖矿无法开始（reset 无效）。请先用 "
-                                "mc_skill_staircase(vertical='up') 或 mc_skill_flee 离开水域/爬上岸，"
+                                "mc_skill_unstick 或 mc_skill_staircase(vertical='up') 离开水域/爬上岸，"
                                 "然后直接 explore。"
                             ),
                         }
@@ -793,7 +793,7 @@ class _RunnerMixin:
                         "water_escape": esc,
                         "message": (
                             "当前仍在水中，挖矿无法开始（reset 无效）。请先用 "
-                            "mc_skill_staircase(vertical='up') 或 mc_skill_flee 离开水域/爬上岸，"
+                            "mc_skill_unstick 或 mc_skill_staircase(vertical='up') 离开水域/爬上岸，"
                             "然后直接 explore。"
                         ),
                     }

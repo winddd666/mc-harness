@@ -509,7 +509,7 @@ def build_world_hud(
     empty_res_msg = (
         "暂无明显暴露方块(建议向未探索方向继续漫游)"
         if _is_surface_explore_task(task, target_advancement)
-        else "暂无明显资源(可阶梯下探或换向寻路)"
+        else "暂无明显资源(请用mc_skill_mine_dfs下探找矿或换向寻路)"
     )
     line3 = "16m暴露: " + (", ".join(res_bits) if res_bits else empty_res_msg)
 
