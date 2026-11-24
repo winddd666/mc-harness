@@ -70,6 +70,7 @@ class _BudgetSession:
         self.pickaxe_handoff: dict[str, Any] | None = None
         self.confirmed_ascent_levels: set[int] = set()
         self.first_pos: list[float] | None = None
+        self.first_health: float = 0.0
         self.last_status: dict[str, Any] = {}
         self.normalize_stance = normalize_stance
         self.batch_recorded_walks = batch_recorded_walks
@@ -163,6 +164,9 @@ class _BudgetSession:
         pos = status.get("pos")
         if self.first_pos is None and pos:
             self.first_pos = list(pos)
+            health = status.get("health")
+            if isinstance(health, (int, float)):
+                self.first_health = float(health)
         if self.normalize_stance:
             status = self.last_status = self._align_soul_sand(status)
             pos = status.get("pos")

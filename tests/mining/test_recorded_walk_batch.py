@@ -226,3 +226,74 @@ def test_retreat_resumes_after_landing_confirmed_by_outer_walk(monkeypatch, land
         else:
             assert result["collar_reached"] is False
             assert result["stop_reason"] == ("hurt" if landing == "hurt" else "not_grounded")
+
+
+@pytest.mark.parametrize(
+    "last_state", ["recorded", "omitted_step", "arrived", "airborne", "submerged", "off_route", "busy", "hurt", "timeout"],
+)
+def test_return_collar_budget_exit_requires_a_confirmed_route_landing(monkeypatch, last_state):
+    clock = _MiningClock()
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.monotonic", clock.monotonic)
+    start, middle, end = (0, 36, 0), (2, 38, 0), (4, 40, 0)
+    stop = {"omitted_step": (1, 37, 0), "arrived": end}.get(last_state, middle)
+    world = _MockMineWorld(start_pos=(0.5, 36.0, 0.5), surface_y=64, dimension="overworld")
+    final_read = False
+
+    def handler(request):
+        if last_state == "timeout" and request.url.path.endswith("/move_to"):
+            raise httpx.ReadTimeout("lost movement reply", request=request)
+        response = world.handler(request)
+        if not final_read or not request.url.path.endswith("/status"):
+            return response
+        body = response.json()
+        changes = {
+            "airborne": {"on_ground": False, "pos": [2.5, 38.4, 0.5]},
+            "submerged": {"submerged": True},
+            "off_route": {"pos": [3.5, 39.0, 1.5]},
+            "busy": {"busy": True},
+            "hurt": {"health": 19.0},
+        }
+        body["result"].update(changes.get(last_state, {}))
+        return httpx.Response(200, json=body)
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(kind="collar", anchor=end, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        engine._create_node(
+            kind="switchback", anchor=start, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "west", [end, middle, start]),
+            branches=[],
+        )
+
+        def step(cell, *, from_cell, repair_support):
+            nonlocal final_read
+            x, y, z = cell
+            world.pos[:] = [x + 0.5, float(y), z + 0.5]
+            assert engine.bot.status()["on_ground"]
+            if cell == stop:
+                if last_state == "timeout":
+                    engine.bot.call("move_to", {"x": 3.5, "y": 39, "z": 0.5})
+                final_read = True
+                engine.bot.status()
+                clock.now = engine._deadline
+            return True
+
+        monkeypatch.setattr(engine, "_step_to", step)
+        result = engine.run(action="return_collar", max_duration_s=5)
+
+    assert result["budget_effective_s"] == 5 and not world.dig_log and not world.place_log
+    if last_state == "arrived":
+        assert result["ok"] and result["collar_reached"]
+        assert result["stop_reason"] == "returned_to_collar"
+        assert result["pos_after"] == [4.5, 40.0, 0.5]
+    elif last_state in {"recorded", "omitted_step"}:
+        assert not result["ok"] and not result["collar_reached"]
+        assert result["stop_reason"] == "return_collar_progress"
+        assert result["next_action"] == "return_collar"
+        assert result["pos_after"] == [stop[0] + 0.5, float(stop[1]), 0.5]
+    else:
+        assert not result["ok"] and not result["collar_reached"]
+        assert result["stop_reason"] == "time_slice"
+        assert result["requires_replan"] and "next_action" not in result

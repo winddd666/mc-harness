@@ -1125,12 +1125,14 @@ class _NavigationMixin:
         waypoints: list[tuple[int, int, int]],
         pos: tuple[int, int, int],
         edge_kind: str | None,
+        *,
+        probe_terrain: bool = True,
     ) -> tuple[list[tuple[int, int, int]], int] | None:
         if pos in waypoints:
             return waypoints, waypoints.index(pos)
         if (offset := _omitted_waypoint_index(waypoints, pos, edge_kind)) is not None:
             return [*waypoints[:offset], pos, *waypoints[offset:]], offset
-        if edge_kind not in {"stair_down", "stair_up"}:
+        if not probe_terrain or edge_kind not in {"stair_down", "stair_up"}:
             return None
         for index, (start, end) in enumerate(zip(waypoints, waypoints[1:])):
             if not all(min(a, b) <= c <= max(a, b) for a, b, c in zip(start, end, pos)):
@@ -1184,12 +1186,14 @@ class _NavigationMixin:
         return segments
 
 
-    def _is_recorded_shaft_position(self, pos: tuple[int, int, int]) -> bool:
+    def _is_recorded_shaft_position(self, pos: tuple[int, int, int], *, probe_terrain: bool = True) -> bool:
         for node in self.nodes.values():
             if pos == node.anchor:
                 return True
             edge = node.edge_from_parent
-            if edge is not None and self._route_at_position(edge.waypoints, pos, edge.edge_kind) is not None:
+            if edge is not None and self._route_at_position(
+                edge.waypoints, pos, edge.edge_kind, probe_terrain=probe_terrain,
+            ) is not None:
                 return True
             if any(
                 branch.kind == "branch_leaf" and branch.status == "completed"

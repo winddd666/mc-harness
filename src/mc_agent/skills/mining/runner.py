@@ -129,8 +129,9 @@ class _RunnerMixin:
                                                     action=action, geofence=geofence, strategy=strategy, deadline=scoped.deadline)
             if result.get("stop_reason") == "dimension_unconfirmed":
                 return result
-            if is_climb:
+            if is_climb or act == "return_collar":
                 result["budget_effective_s"] = budget
+            if is_climb:
                 if result.get("stop_reason") in {"surface_reached", "climb_target_reached"} or (result.get("climb") or {}).get("interrupted_by"):
                     result.update(pos_before=scoped.first_pos, pos_after=scoped.last_status.get("raw_pos", scoped.last_status.get("pos")))
             self._confirm_climb_slice_progress(result, scoped)
@@ -205,7 +206,7 @@ class _RunnerMixin:
                 "pos_before": scoped.first_pos, "pos_after": scoped.last_status.get("raw_pos", last_pos),
                 "tree": self.snapshot() if self._can_use_spatial_state(scoped.last_status) else {},
             }
-            if is_climb:
+            if is_climb or act == "return_collar":
                 result["budget_effective_s"] = budget
             if scoped.timeout_path is not None:
                 result["timeout_path"] = scoped.timeout_path
@@ -308,18 +309,29 @@ class _RunnerMixin:
                     self._confirm_climb_slice_progress(result, scoped)
             if act == "return_collar" and self.collar_node_id in self.nodes:
                 collar = self.nodes[self.collar_node_id].anchor
-                result["collar_anchor"] = list(collar)
-                result["dug_during_return"] = self.dug_during_return - return_dug_before
+                result.update(collar_anchor=list(collar), collar_reached=False,
+                              dug_during_return=self.dug_during_return - return_dug_before)
                 status = scoped.last_status
+                # An expired slice has only cached evidence. An unacknowledged
+                # request or an unsafe final stance cannot support a resume instruction.
                 if (
-                    moved and not (status.get("in_water") or status.get("in_lava"))
-                    and status.get("alive") is not False and status.get("ready") is not False
-                    and math.dist(scoped.positions[-1], collar) < math.dist(scoped.positions[0], collar)
+                    moved and scoped.timeout_path is None and not status.get("busy")
+                    and self._short_walk_stance_error(status, scoped.first_health) is None
                 ):
-                    result.update(
-                        requires_replan=False, stop_reason="return_collar_progress", next_action="return_collar",
-                        message="本轮已沿矿道向井口回撤。请从当前站位继续 action='return_collar'。",
-                    )
+                    end = _floor_pos(status["pos"])
+                    if end == collar:
+                        result.update(
+                            ok=True, requires_replan=False, stop_reason="returned_to_collar", collar_reached=True,
+                            message="已确认在原井口安全落脚。",
+                        )
+                    elif (
+                        math.dist(end, collar) < math.dist(scoped.positions[0], collar)
+                        and self._is_recorded_shaft_position(end, probe_terrain=False)
+                    ):
+                        result.update(
+                            requires_replan=False, stop_reason="return_collar_progress", next_action="return_collar",
+                            message="本轮已沿矿道向井口回撤。请从当前站位继续 action='return_collar'。",
+                        )
             if result["stop_reason"] == "time_slice":
                 next_steps: dict[str, Any] = {
                     "if_blocked": "处理前方障碍，或换到安全站位后重新规划。",
