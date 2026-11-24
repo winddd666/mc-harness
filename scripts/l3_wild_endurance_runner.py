@@ -3152,6 +3152,7 @@ def _scene_supervisor_class(base: type, stage: str, focus_episodes: int) -> type
 
 def install_scene_focus(
     stage: str, episodes: int = 2, *, scene: SceneAnchor | None = None, reset_drill: Callable[[], None] | None = None,
+    toolset: Any = None,
 ) -> bool:
     """Use the stage's focused targets, preparing a fresh encounter before a drill pick."""
     spec = SCENE_FOCUS.get(stage)
@@ -3161,28 +3162,17 @@ def install_scene_focus(
 
     if stage == STRONGHOLD_STAGE:
         targets = tuple(
-            cur.CurriculumTarget(
-                **step,
-                points=cur.RULES_ADVANCEMENT_POINTS[step["key"]],
-                tier=3,
-                budget_class="expedition",
-                advancement_id=step["key"],
-            )
+            cur.CurriculumTarget(**step, points=cur.RULES_ADVANCEMENT_POINTS[step["key"]], tier=3,
+                                 budget_class="expedition", advancement_id=step["key"])
             for step in STRONGHOLD_FOCUS
         )
         remaining = None
     elif stage == DAY2_VILLAGE_STAGE:
         origin = (scene.x, scene.y, scene.z) if scene is not None else None
         target = cur._build_day2_village_search_target(origin, ())
-        target = dataclasses.replace(
-            target,
-            task=(
-                "开局在真实村庄外围 120–180 格。沿地表分段搜索，用 bell、dirt_path、hay_block 或村民确认村庄。"
-                "若当前方向没有村庄信号，回到出发区域换方向再查。"
-                + target.task
-            ),
-        )
-        targets = (target,)
+        intro = ("开局在真实村庄外围 120–180 格。沿地表分段搜索，用 bell、dirt_path、hay_block 或村民确认村庄。"
+                 "若当前方向没有村庄信号，回到出发区域换方向再查。")
+        targets = (dataclasses.replace(target, task=intro + target.task),)
         remaining = 1
     else:
         target_kwargs = {k: v for k, v in spec.items() if k != "episodes"}
@@ -3210,9 +3200,19 @@ def install_scene_focus(
     original = cur.select_next_target
     portal_playbook = cur.CURRICULUM_PLAYBOOKS[ENTER_NETHER] if stage == "probe_obsidian_portal" else None
     drill_needs_reset = reset_drill is not None
+    drill_active = False
+    if toolset is not None and stage in COMBAT_DRILL_STAGES:
+        registry = toolset.registry
+        excluded = ("mc_skill_mine_dfs", "mc_skill_harvest_logs", "mc_skill_mine_blocks")
+
+        def drill_registry(**kwargs: Any):
+            tools = registry(**kwargs)
+            return tools.exclude_tools(*excluded) if drill_active else tools
+        toolset.registry = drill_registry
 
     def _wrapped(bot: Any, **kwargs: Any):
-        nonlocal remaining, drill_needs_reset
+        nonlocal remaining, drill_needs_reset, drill_active
+        drill_active = False
         if remaining is None or remaining > 0:
             if drill_needs_reset and reset_drill is not None:
                 reset_drill()
@@ -3224,6 +3224,7 @@ def install_scene_focus(
                     if remaining is not None:
                         remaining -= 1
                     drill_needs_reset = reset_drill is not None
+                    drill_active = stage in COMBAT_DRILL_STAGES
                     if portal_playbook is not None:
                         # Keep the standard key for material accounting with the scene playbook.
                         cur.CURRICULUM_PLAYBOOKS[ENTER_NETHER] = target
@@ -3236,9 +3237,8 @@ def install_scene_focus(
         return original(bot, **kwargs)
 
     cur.select_next_target = _wrapped
-    focus = " -> ".join(target.key for target in targets)
     limit = "until verified" if remaining is None else f"up to {remaining} opening episode(s)"
-    print(f"[Scene Focus] stage={stage} {limit} -> {focus}", flush=True)
+    print(f"[Scene Focus] stage={stage} {limit} ->", " -> ".join(target.key for target in targets), flush=True)
     return True
 
 
@@ -3783,7 +3783,7 @@ def _run_live(args: argparse.Namespace) -> int:
                 raise RuntimeError("Combat drill entry could not be verified after reset")
 
         reset_drill = _reset_combat_drill if scene.stage in COMBAT_DRILL_STAGES else None
-        install_scene_focus(args.stage, args.focus_episodes, scene=scene, reset_drill=reset_drill)
+        install_scene_focus(args.stage, args.focus_episodes, scene=scene, reset_drill=reset_drill, toolset=toolset)
         if portal_guard is not None:
             from mc_agent.harness import curriculum as cur
 
