@@ -711,3 +711,66 @@ def test_attack_hazard_requests_stop_and_preserves_read_timeout(monkeypatch, att
         assert {"water": "shore", "ranged_water": "shore", "lava": "lava_escape"}.get(hazard, "retreat") in actions
         assert not status.get("in_lava")
 
+
+@pytest.mark.parametrize(("name", "after_hp", "changed_life", "should_stop"), [
+    ("piglin_brute", 10.9, False, True),
+    ("piglin_brute", 16.0, False, False),
+    ("zombie", 6.7, False, False),
+    ("piglin_brute", 6.7, True, False),
+])
+def test_bug026_same_target_attack_checks_heavy_brute_damage(monkeypatch, name, after_hp, changed_life, should_stop):
+    import threading
+
+    actor = threading.current_thread()
+    stopped = threading.Event()
+    second_sample = threading.Event()
+    samples = 0
+    hostile = {"id": 163013, "name": name, "dist": 2.0, "pos": [-3554, 34, 1429.5]}
+    status = {
+        "pos": [-3555.8, 34, 1429.5], "dimension": "the_nether", "health": 20, "ready": True,
+        "alive": True, "on_ground": True, "held": {"name": "iron_sword"}, "nearest_hostile": hostile,
+    }
+    calls = []
+
+    class BastionBot:
+        def call(self, action, body=None, **_options):
+            nonlocal samples
+            if action == "status":
+                if threading.current_thread() is not actor:
+                    samples += 1
+                    if samples == 2:
+                        second_sample.set()
+                return dict(status)
+            if action == "events":
+                return {"events": []}
+            calls.append(action)
+            if action == "attack":
+                assert body["entity_id"] == hostile["id"]
+                # The first watcher status arrives after the first hit.
+                status["health"] = after_hp
+                if changed_life:
+                    status["last_death"] = {"t": 2}
+                assert (stopped if should_stop else second_sample).wait(2.0)
+                return {"killed": False}
+            if action == "stop":
+                stopped.set()
+                return {"ok": True, "released": True}
+            raise AssertionError(action)
+
+    bot = BastionBot()
+    guard = GenerationGuard(bot, EventSink(lambda _: None), checkpoint=lambda: None)
+
+    def defend(_env, trigger):
+        assert trigger["primary_entity_id"] == hostile["id"]
+        assert trigger["primary_type"] == name
+        calls.append("defend")
+        return {"handled": True, "mode": "cover_or_flee", "status_after": dict(status)}
+
+    monkeypatch.setattr(guard.combat_slot, "handle", defend)
+    receipt = json.loads(guard.run_tool_with_reflex("mc_attack", lambda: json.dumps(
+        bot.call("attack", {"entity_id": hostile["id"], "max_hits": 12, "timeout": 12000}),
+    )))
+
+    assert calls == (["attack", "stop", "defend"] if should_stop else ["attack"])
+    assert receipt.get("preempted_by_reflex", False) is should_stop
+

@@ -1117,16 +1117,19 @@ class _RetreatGuardMixin:
         return None
 
 
-    def _verify_attack_approach(self, entity_id: Any, call: Callable[..., dict[str, Any]]) -> None:
+    def _verify_attack_approach(
+        self, entity_id: Any, call: Callable[..., dict[str, Any]],
+    ) -> dict[str, Any] | None:
         if not isinstance(entity_id, int):
-            return
+            return None
         deadline = time.monotonic() + 0.8
         bot = _GuardSession(self.raw_bot, self.bot.checkpoint, deadline=deadline, call_override=call)
         near_failed_retreat = False
+        status = None
         try:
             status = bot.status()
             if status.get("ready") is False or status.get("alive") is False:
-                return
+                return None
             name, distance, nearest_id, target = self._extract_hostile_info(status)
             pos = status.get("pos")
             if pos and self._blocked_flee_site is not None:
@@ -1164,7 +1167,7 @@ class _RetreatGuardMixin:
                     if not route["safe"]:
                         raise _UnsafeCombatStep(route["hazard"])
             if nearest_id != entity_id or not pos or status.get("on_ground") is not True or status.get("in_lava"):
-                return
+                return status
             dimension = str(status.get("dimension") or "").lower().removeprefix("minecraft:")
             health = status.get("health")
             critical_shore_chase = (
@@ -1174,11 +1177,11 @@ class _RetreatGuardMixin:
             )
             nearby_nether_shooter = "nether" in dimension and name in {"blaze", "ghast"} and distance <= 3.5
             if not (critical_shore_chase or nearby_nether_shooter):
-                return
+                return status
             if target is None:
                 target = self._find_hostile_position(entity_id, name, session=bot, timeout_s=0.3)
             if target is None:
-                return
+                return status
             travel = math.hypot(target[0] - pos[0], target[2] - pos[2])
             yaw, _ = aim_yaw_pitch(pos, target)
             env = CombatEnv(bot, geofence=self.geofence)
@@ -1190,7 +1193,7 @@ class _RetreatGuardMixin:
                 if env.probe_retreat(pos, yaw, travel, deadline=deadline) is None:
                     raise _UnsafeCombatStep
         except (ApiError, httpx.HTTPError, _RecoveryBudgetExceeded, _TerrainProbeExpired):
-            if near_failed_retreat and not status.get("in_water"):
+            if near_failed_retreat and status is not None and not status.get("in_water"):
                 raise _UnsafeCombatStep from None
-            return
+        return status
 

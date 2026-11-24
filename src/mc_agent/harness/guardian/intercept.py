@@ -4,25 +4,13 @@ from __future__ import annotations
 
 from mc_agent.harness.guardian._base import (
     contextmanager,
-    ContextVar,
-    copy,
-    deepcopy,
-    dataclass,
-    replace,
-    json,
     math,
     threading,
     time,
     Any,
     Callable,
-    Sequence,
     httpx,
-    BotSession,
     ApiError,
-    RequestCancelled,
-    RunTimedOut,
-    CARDINAL_VECTORS,
-    CORNERED_PIGLIN_MAX_HEALTH,
     CORNERED_PIGLIN_REACH,
     LONE_COUNTERKILL_MOBS,
     MELEE_WEAPON_ORDER,
@@ -157,6 +145,7 @@ class _InterceptMixin:
         attack_active = threading.Event()
         attack_state_lock = threading.Lock()
         attack_target_id: int | None = None
+        attack_start: dict[str, Any] | None = None
         actor_thread_id = threading.get_ident()
         pending_trigger: list[ThreatTrigger] = []
         unstick_start: dict[str, Any] = {}
@@ -329,25 +318,29 @@ class _InterceptMixin:
                         held = st.get("held")
                         held_name = str(held.get("name") or "").removeprefix("minecraft:") if isinstance(held, dict) else ""
                         unarmed = not st.get("blocking") and held_name not in MELEE_WEAPON_ORDER
-                        retreat_hp = 14.0 if unarmed else 10.0
-                        losing_health_on_land = (
-                            not st.get("in_water")
-                            and st.get("ready") is not False and st.get("alive") is not False
-                            and isinstance(cur_hp, (int, float)) and 0 < cur_hp
-                            and watch_hp0 is not None and watch_hp0 - cur_hp >= 4.0
-                        )
                         with attack_state_lock:
+                            same_life = attack_start is None or observed_life == (
+                                attack_start.get("dimension"), attack_start.get("last_death"),
+                            )
+                            target_is_brute = nh_name == "piglin_brute" and nh_id is not None and nh_id == attack_target_id
+                            initial_hp = attack_start.get("health") if target_is_brute and attack_start else None
+                            starting_hp = initial_hp if isinstance(initial_hp, (int, float)) else watch_hp0
+                            losing_health_on_land = (
+                                not st.get("in_water") and available and isinstance(cur_hp, (int, float)) and 0 < cur_hp
+                                and starting_hp is not None and starting_hp - cur_hp >= 4.0
+                            )
+                            retreat_hp = 14.0 if unarmed or target_is_brute else 10.0
                             other_attacker = nh_id is not None and attack_target_id is not None and nh_id != attack_target_id
                             melee_danger = (
                                 losing_health_on_land and cur_hp <= retreat_hp and nh_dist <= 4.0
-                                and nh_name in PRE_HURT_MELEE_MOBS and (unarmed or other_attacker)
+                                and nh_name in PRE_HURT_MELEE_MOBS and (unarmed or other_attacker or target_is_brute)
                             )
                             ranged_danger = (
                                 losing_health_on_land and cur_hp <= 10.0 and nh_dist <= 4.0
                                 and nh_name in RANGED_MOBS and other_attacker
                             )
                             stop_attack = (
-                                (lava_danger or water_danger or melee_danger or ranged_danger)
+                                same_life and (lava_danger or water_danger or melee_danger or ranged_danger)
                                 and attack_active.is_set() and not stop_evt.is_set()
                             )
                             if stop_attack:
@@ -357,6 +350,7 @@ class _InterceptMixin:
                                     "primary_type": "lava" if lava_danger else nh_name,
                                     "primary_pos": None if lava_danger else nh_pos,
                                     "distance": 0.0 if lava_danger else nh_dist,
+                                    "observed_life": observed_life,
                                 })
                         if stop_attack:
                             stop_watched_action(pending_trigger[0])
@@ -613,7 +607,7 @@ class _InterceptMixin:
             mining_landing_error = None
 
         def _wrapped_call(path: str, body: dict[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
-            nonlocal attack_target_id, mining_support_changed, mining_forward_waypoint, move_start
+            nonlocal attack_start, attack_target_id, mining_support_changed, mining_forward_waypoint, move_start
             clean_path = str(path or "").lstrip("/")
             track_move = check_move_safety and clean_path == "move_to"
             is_actor_thread = threading.get_ident() == actor_thread_id
@@ -627,8 +621,9 @@ class _InterceptMixin:
                 if clean_path != "attack":
                     return actor_call(path, body, **kwargs)
                 entity_id = body.get("entity_id") if isinstance(body, dict) else None
-                self._verify_attack_approach(entity_id, orig_call)
+                before_attack = self._verify_attack_approach(entity_id, orig_call)
                 with attack_state_lock:
+                    attack_start = before_attack
                     attack_target_id = entity_id if isinstance(entity_id, int) else None
                     attack_active.set()
                 try:
@@ -637,6 +632,7 @@ class _InterceptMixin:
                     finally:
                         with attack_state_lock:
                             attack_active.clear()
+                            attack_start = None
                             attack_target_id = None
                 except ApiError as exc:
                     if exc.code == "interrupted" and pending_trigger:
