@@ -60,7 +60,6 @@ from mc_agent.skills.mining._base import (
     DEPTH_RESET_THRESHOLD,
     SCAN_BAND,
     LAYER_SWITCH_MIN_DELTA,
-    CLIMB_HEIGHT_TOLERANCE,
     OFFSET_RETRY_STEPS,
     NODE_REJOIN_DISTANCE,
     SPINE_DESCEND_MIN_DELTA,
@@ -418,12 +417,13 @@ class _ClimbDropsMixin:
         turn per blocked direction made a 120-block climb cost 10-15 minutes. Doing the probing
         and the repetition in-call turns that into 1-3 turns.
         """
-        start_y = _floor_pos(self.bot.status().get("pos") or [0, 64, 0])[1]
-        # explore refuses at y <= ceiling-20, so climbing must overshoot that boundary by a few
-        # blocks. With target_y == ceiling-20 the two thresholds coincide and live n0332 looped
-        # forever: climb_out "reached" at 42, explore rejected 42, climb again, ...
-        target_y = (int(self.collar_ceiling_y) - 16) if self.collar_ceiling_y is not None else start_y
-        minimum_y = max(start_y, target_y - CLIMB_HEIGHT_TOLERANCE)
+        scoped = self._budget_session
+        start_status = (scoped.last_status if scoped is not None else None) or self.bot.status()
+        start_y = _floor_pos(start_status.get("pos") or [0, 64, 0])[1]
+        target_y, climb_floor = (
+            self._collar_climb_heights(self.collar_ceiling_y) if self.collar_ceiling_y is not None else (start_y, start_y)
+        )
+        minimum_y = max(start_y, climb_floor)
         method = "stair"
         try:
             hp_now = float(self.bot.status().get("health") or 20.0)
@@ -686,11 +686,11 @@ class _ClimbDropsMixin:
                 "请调用 action='climb_out'，优先走自建巷道，再挖台阶。"
                 "若返回 climb_progress，可从当前站位继续 climb_out。"
             )
-        need_y = int(self.collar_ceiling_y) - 20
+        _, need_y = self._collar_climb_heights(self.collar_ceiling_y)
         return (
-            f"请调用 action='climb_out'，优先沿自建巷道向上（目标 y>={need_y}，"
-            f"地表基准 y={self.collar_ceiling_y}）。若返回 climb_progress，可从当前站位继续 climb_out。"
-            "到达地表后再 explore 开新井。"
+            f"请调用 action='climb_out'，优先沿自建巷道向上（最低 y>={need_y}，"
+            f"最高记录井口 y={self.collar_ceiling_y}）。若返回 climb_progress，可从当前站位继续 climb_out。"
+            "达到最低回撤高度且落脚安全后，再尝试 explore。"
         )
 
 

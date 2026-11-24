@@ -185,6 +185,53 @@ def test_return_collar_rejoins_just_past_a_furnace_without_dismantling_it(monkey
         assert not world.visited_blocks
 
 
+@pytest.mark.parametrize("ascending", [False, True])
+@pytest.mark.parametrize("side_lane", ["dry", "wet", "gap", "low_ceiling"])
+def test_return_collar_bypasses_furnace_on_a_recorded_stair(ascending, side_lane) -> None:
+    """W42 OB1 encountered a furnace occupying the head of a recorded stair."""
+    stair = [(-2855, 123, 9985), (-2856, 122, 9985), (-2857, 121, 9985)]
+    if ascending:
+        stair.reverse()
+    start, blocked, collar_pos = stair
+    side = [(x, y, z + 1) for x, y, z in stair]
+    furnace = (blocked[0], blocked[1] + 1, blocked[2])
+    origin = (start[0] + 0.5, float(start[1]), start[2] + 0.5)
+    world = _MockMineWorld(start_pos=origin, surface_y=149, dimension="overworld")
+    for x, y, z in (*stair, *side):
+        for dy in (0, 1, 2):
+            world.blocks[x, y + dy, z] = "air"
+    world.blocks[furnace] = "furnace"
+    if side_lane == "wet":
+        world.blocks[side[1]] = "water"
+    if side_lane == "gap":
+        x, y, z = side[1]
+        world.blocks[x, y - 1, z] = "air"
+    if side_lane == "low_ceiling":
+        x, y, z = min(side, key=lambda cell: cell[1])
+        world.blocks[x, y + 2, z] = "stone"
+
+    with BotSession("tok", bot_username="StairFurnace", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(kind="collar", anchor=collar_pos, parent_id=None,
+                                     edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        engine._create_node(
+            kind="spine", anchor=start, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", stair[::-1]), branches=[],
+        )
+        result = engine.run(action="return_collar", max_duration_s=20)
+
+    assert world.block_at(furnace) == "furnace"
+    assert not world.dig_log and not world.place_log
+    if side_lane == "dry":
+        assert result["stop_reason"] == "returned_to_collar"
+        assert world.visited_blocks == [*side, collar_pos]
+    else:
+        assert result["stop_reason"].startswith("backtrack_blocked@")
+        assert not world.visited_blocks
+
+
 @pytest.mark.parametrize("target_y", [-54, -26])
 def test_explore_after_fluid_abandonment_leaves_ascent_to_explicit_climb(monkeypatch, target_y) -> None:
     route = [(x, -26 - x, 0) for x in range(35)]

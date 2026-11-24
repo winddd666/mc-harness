@@ -639,7 +639,7 @@ class _VeinExtractMixin:
         deadline: float,
         min_hp: float,
     ) -> str | None:
-        self._require_excavated_step_stance(min_hp)
+        self._require_excavated_step_stance(min_hp, from_cell=from_cell, deadline=deadline)
         floor = (step_pt[0], step_pt[1] - 1, step_pt[2])
         # Excavation or a failed bridge placement can invalidate the earlier support check.
         try:
@@ -692,18 +692,50 @@ class _VeinExtractMixin:
             return blocked
 
         if any(name in FALLING_BLOCKS for name in names):
-            self._require_excavated_step_stance(min_hp)
+            self._require_excavated_step_stance(min_hp, from_cell=from_cell, deadline=deadline)
         if time.monotonic() + 2.5 < deadline and self._move_exact(step_pt, timeout_ms=1500, verify_runout=verify_runout):
             return None
         return blocked
 
-    def _require_excavated_step_stance(self, min_hp: float) -> None:
+    def _wait_for_excavated_step_landing(
+        self, stance: dict[str, Any], from_cell: tuple[int, int, int], *, min_hp: float, deadline: float,
+    ) -> dict[str, Any]:
+        """Allow a small dry hop to settle without dispatching another action."""
+        scoped = self._budget_session
+        if scoped is not None:
+            deadline = min(deadline, scoped.deadline)
+        x, y, z = from_cell
+        for _ in range(3):
+            if (
+                stance.get("on_ground") is not False
+                or self._recorded_walk_interruption(stance, min_hp) != "not_grounded"
+                or stance.get("in_water") or stance.get("in_lava") or stance.get("submerged")
+                or deadline - time.monotonic() <= 0.3
+            ):
+                break
+            pos = stance["pos"]
+            if math.floor(pos[0]) != x or math.floor(pos[2]) != z or abs(pos[1] - y) > 1.5:
+                break
+            time.sleep(0.1)
+            try:
+                stance = self.bot.status()
+            except ApiError as error:
+                raise _MiningMovementInterrupted("not_ready", None) from error
+        return stance
+
+    def _require_excavated_step_stance(
+        self, min_hp: float, *, from_cell: tuple[int, int, int] | None = None, deadline: float | None = None,
+    ) -> None:
         try:
             stance = self.bot.status()
         except ApiError as error:
             raise _MiningMovementInterrupted("not_ready", None) from error
+        displaced = False
+        if from_cell is not None and deadline is not None and stance.get("on_ground") is False:
+            stance = self._wait_for_excavated_step_landing(stance, from_cell, min_hp=min_hp, deadline=deadline)
+            displaced = bool(stance.get("pos")) and _floor_pos(stance["pos"]) != from_cell
         issue = self._recorded_walk_interruption(stance, min_hp)
-        if issue or stance.get("on_ground") is not True or stance.get("submerged"):
+        if issue or displaced or stance.get("on_ground") is not True or stance.get("submerged"):
             raise _MiningMovementInterrupted(issue or "not_grounded", stance.get("raw_pos", stance.get("pos")))
 
 
@@ -851,7 +883,9 @@ class _VeinExtractMixin:
         """True when the bot stands in its own carved works (corridor, vein pocket or node)."""
         if pos is None:
             st = self.bot.status()
-            pos = _floor_pos(st.get("pos") or [0, 64, 0])
+            if not self._can_use_spatial_state(st) or not st.get("pos"):
+                return False
+            pos = _floor_pos(st["pos"])
         for group in (self.known_corridor_positions, self.excavated_positions):
             for c in group:
                 if max(abs(pos[0] - c[0]), abs(pos[1] - c[1]), abs(pos[2] - c[2])) <= 1:

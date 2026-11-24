@@ -115,7 +115,7 @@ class _NavigationMixin:
         reset_pos = None
         if ref_y is not None:
             try:
-                st_chk = self.bot.status()
+                st_chk = self._budget_session.last_status if self._budget_session is not None else self.bot.status()
                 reset_pos = _floor_pos(st_chk["pos"]) if st_chk.get("pos") else None
                 if reset_pos is not None and reset_pos[1] <= ref_y - 20:
                     now_y = reset_pos[1]
@@ -1173,14 +1173,12 @@ class _NavigationMixin:
             dx_w = wp[0] - cur[0]
             dy_w = wp[1] - cur[1]
             dz_w = wp[2] - cur[2]
-            if dy_w == 0:
+            next_wp = ordered[index + 1] if index + 1 < len(ordered) else None
+            if dy_w == 0 or (recorded_segment and next_wp is not None):
                 detour_deadline = min(deadline if deadline is not None else math.inf, time.monotonic() + 8.0)
-                detoured, detour_error = self._walk_level_detour(wp, min_hp=min_hp_ref[0], deadline=detour_deadline)
-                if not detoured and detour_error is None and index + 1 < len(ordered):
-                    # The blocked cell can itself be a stored waypoint; try rejoining just past it.
-                    detoured, detour_error = self._walk_level_detour(
-                        ordered[index + 1], min_hp=min_hp_ref[0], deadline=detour_deadline, bypass=wp,
-                    )
+                detoured, detour_error = self._walk_waypoint_detour(
+                    wp, next_wp, level=dy_w == 0, min_hp=min_hp_ref[0], deadline=detour_deadline,
+                )
                 if detoured:
                     continue
                 if detour_error:
@@ -1286,7 +1284,6 @@ class _NavigationMixin:
                 return candidate
         return None
 
-
     def _navigate_to_node(
         self,
         goal_node_id: int,
@@ -1302,6 +1299,8 @@ class _NavigationMixin:
         if deadline is not None and time.monotonic() >= deadline:
             return False, "walk_time_slice"
         st = self.bot.status()
+        if not self._can_use_spatial_state(st):
+            return False, "shaft_dimension_changed"
         issue = self._recorded_walk_interruption(st, min_hp_ref[0])
         if issue not in (None, "not_grounded") or st.get("in_water") or st.get("in_lava") or st.get("submerged"):
             return False, issue or "not_grounded"

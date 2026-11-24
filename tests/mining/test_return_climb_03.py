@@ -1,3 +1,6 @@
+from unittest.mock import Mock
+
+from mc_agent.skills.mining_dfs import BranchSpec
 from tests.mining._common import *  # noqa: F401,F403
 from tests.mining._common import _MockMineWorld, _fake_shaft_engine, _MiningClock
 
@@ -742,4 +745,40 @@ def test_explore_only_climbs_toward_a_higher_target(monkeypatch, target_y) -> No
         assert result["pos_after"] == [0.5, 20.0, 0.5]
         assert world.pos[1] == 20
         assert not world.dig_log
+
+
+@pytest.mark.parametrize("height", [46, 47, 48])
+@pytest.mark.parametrize("recorded_shaft", [False, True])
+def test_explore_uses_the_same_minimum_height_as_climb_out(monkeypatch, height, recorded_shaft):
+    """W39 OB5 was told to climb to its current Y46, then actually climbed to Y48."""
+    world = _MockMineWorld(start_pos=(41029.7, float(height), -19128.5), surface_y=66, dimension="overworld")
+    with BotSession("tok", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        engine.collar_ceiling_y = 66
+        if recorded_shaft:
+            collar = engine._init_collar((41032, 58, -19121), target_y=16, geofence=None, viable_dirs=["west"])
+            tip = (41032, 50, -19129)
+            engine._create_node(
+                kind="switchback", anchor=tip, parent_id=collar.node_id,
+                edge_from_parent=ShaftEdge("stair_down", "north", [collar.anchor, tip]),
+                branches=[BranchSpec("stair_down", "north", 26)],
+            )
+            monkeypatch.setattr(engine, "_resume_shaft_tip", Mock(return_value=(False, "cannot_reach_nearest_node")))
+        reached_anchor_check = Mock(side_effect=lambda pos, **_: (pos, [], {"stop_reason": "anchor_checked"}))
+        monkeypatch.setattr(engine, "_ensure_solid_collar_anchor", reached_anchor_check)
+
+        result = engine.run(target="iron", target_y=16, max_duration_s=12)
+        if height < 48:
+            assert result["stop_reason"] == "needs_surface_climb"
+            assert "y>=48" in result["message"]
+            reached_anchor_check.assert_not_called()
+        else:
+            assert result["stop_reason"] == "anchor_checked"
+            reached_anchor_check.assert_called_once()
+        if not recorded_shaft and height == 48:
+            climb = engine.run(action="climb_out", max_duration_s=12)
+            assert climb["stop_reason"] == "climb_target_reached"
+            assert climb["climb"]["minimum_y"] == climb["climb"]["end_y"] == height
+    assert not world.dig_log
 

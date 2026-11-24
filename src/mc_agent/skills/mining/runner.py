@@ -51,7 +51,6 @@ from mc_agent.skills.mining._base import (
     DEPTH_RESET_THRESHOLD,
     SCAN_BAND,
     LAYER_SWITCH_MIN_DELTA,
-    CLIMB_HEIGHT_TOLERANCE,
     OFFSET_RETRY_STEPS,
     NODE_REJOIN_DISTANCE,
     SPINE_DESCEND_MIN_DELTA,
@@ -133,6 +132,8 @@ class _RunnerMixin:
         try:
             result = self._run_with_pickaxe_handoff(scoped, target=target, goal_count=goal_count, target_y=target_y,
                                                     action=action, geofence=geofence, strategy=strategy, deadline=scoped.deadline)
+            if result.get("stop_reason") == "dimension_unconfirmed":
+                return result
             if is_climb:
                 result["budget_effective_s"] = budget
                 if result.get("stop_reason") in {"surface_reached", "climb_target_reached"} or (result.get("climb") or {}).get("interrupted_by"):
@@ -178,7 +179,7 @@ class _RunnerMixin:
                 "pos_before": scoped.first_pos,
                 "pos_after": movement.position if movement else scoped.last_status.get("raw_pos", scoped.last_status.get("pos")),
                 "message": "本轮采矿已中断。请核对当前站位和背包，再决定如何继续。",
-                "tree": self.snapshot(),
+                "tree": self.snapshot() if self._can_use_spatial_state(scoped.last_status) else {},
             }
             if scoped.ore_breaks:
                 result["ore_breaks"] = scoped.ore_breaks
@@ -201,12 +202,13 @@ class _RunnerMixin:
                 if not scoped.dug_count or stalled_at_feet:
                     self.skills._avoid_temporarily(scoped.timeout_dig_pos, "dig_timeout", DIG_TIMEOUT_COOLDOWN_S)
             self._preserve_interrupted_branch(scoped, deadline_failure=exc)
-            self._archive_current_shaft_to_ledger(mark_exhausted=False)
+            if self._can_use_spatial_state(scoped.last_status):
+                self._archive_current_shaft_to_ledger(mark_exhausted=False)
             result: dict[str, Any] = {
                 "ok": False, "requires_replan": True, "action": act,
                 "strategy": self.strategy, "stop_reason": "time_slice",
                 "pos_before": scoped.first_pos, "pos_after": scoped.last_status.get("raw_pos", last_pos),
-                "tree": self.snapshot(),
+                "tree": self.snapshot() if self._can_use_spatial_state(scoped.last_status) else {},
             }
             if is_climb:
                 result["budget_effective_s"] = budget
@@ -274,8 +276,10 @@ class _RunnerMixin:
                     )
             if is_climb and scoped.positions:
                 start_y, end_y = scoped.positions[0][1], scoped.positions[-1][1]
-                target_height = int(self.collar_ceiling_y) - 16 if self.collar_ceiling_y is not None else start_y
-                minimum_y = max(start_y, target_height - CLIMB_HEIGHT_TOLERANCE)
+                target_height, climb_floor = (
+                    self._collar_climb_heights(self.collar_ceiling_y) if self.collar_ceiling_y is not None else (start_y, start_y)
+                )
+                minimum_y = max(start_y, climb_floor)
                 status = scoped.last_status
                 in_fluid = status.get("in_water") or status.get("in_lava")
                 reached = self._climb_target_reached(status, minimum_y)
@@ -469,7 +473,6 @@ class _RunnerMixin:
                     f"下一轮可保留其余参数，将 max_duration_s 调到 {next_budget} 秒。"
                 )
 
-
     def _collar_failure(
         self, failure: dict[str, Any] | None, pos: tuple[int, int, int], geofence: Any,
     ) -> dict[str, Any]:
@@ -508,7 +511,6 @@ class _RunnerMixin:
             result["error"] = fence_error["error"]
         return result
 
-
     def _layer_switch_refusal(self, status: dict[str, Any], *, message: str | None = None) -> dict[str, Any]:
         return {
             "ok": False,
@@ -521,7 +523,6 @@ class _RunnerMixin:
             "message": message or "当前站位无法确认新层的安全下行或同层路线。请先沿旧井回撤到有支撑的干燥站位，再切换目标层。",
             "tree": self.snapshot(),
         }
-
 
     def _deep_shaft_rejoin_failure(self) -> dict[str, Any]:
         scoped = self._budget_session
@@ -556,6 +557,12 @@ class _RunnerMixin:
     ) -> dict[str, Any]:
         self._refresh_strategy(strategy)
         act = str(action or "explore").strip().lower()
+        st0 = self.bot.status()
+        if not self._select_ledger_dimension(st0):
+            return {"ok": False, "requires_replan": True, "action": act, "stop_reason": "dimension_unconfirmed",
+                    "message": "请先确认当前所在维度，再使用矿井路线。"}
+        if scoped := self._budget_session:
+            scoped.require_dimension = self._ledger_dimension is not None
         if act == "reset":
             return self.reset(geofence=geofence)
         if act in {"climb_out", "climb"}:
@@ -609,7 +616,6 @@ class _RunnerMixin:
         if act == "status":
             return {"ok": True, "action": "status", "strategy": self.strategy, "tree": self.snapshot()}
 
-        st0 = self.bot.status()
         if st0.get("alive") is False:
             return {"ok": False, "requires_replan": True, "strategy": self.strategy, "stop_reason": "dead", "tree": self.snapshot()}
         raw_dimension = st0.get("dimension")
@@ -673,7 +679,7 @@ class _RunnerMixin:
             ceiling = self.collar_ceiling_y
             if ceiling is None:
                 ceiling = self.nodes[self.collar_node_id].anchor[1]
-            if not self._climb_target_reached(st0, ceiling - 16 - CLIMB_HEIGHT_TOLERANCE):
+            if not self._climb_target_reached(st0, self._collar_climb_heights(ceiling)[1]):
                 return {
                     "ok": False,
                     "requires_replan": True,
@@ -892,14 +898,9 @@ class _RunnerMixin:
         if self.collar_node_id is None or self.collar_node_id not in self.nodes:
             # Restore exactly once: this call mutates state, so it must not sit inside a boolean.
             restored = self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref)
-            if (
-                not restored
-                and self.collar_node_id not in self.nodes
-                and self.collar_ceiling_y is not None
-                and cur_pos[1] <= int(self.collar_ceiling_y) - 20
-            ):
+            climb_floor = self._collar_climb_heights(self.collar_ceiling_y)[1] if self.collar_ceiling_y is not None else cur_pos[1]
+            if not restored and self.collar_node_id not in self.nodes and cur_pos[1] < climb_floor:
                 # Automatic ascent heads toward the collar. Retired shafts need an explicit retreat.
-                climb_floor = self.collar_ceiling_y - 16 - CLIMB_HEIGHT_TOLERANCE
                 if (self.fluid_abandoned_deep or self.target_y < climb_floor or cur_pos[1] >= self.target_y - SCAN_BAND
                         or time.monotonic() + 6.0 >= deadline):
                     return {
@@ -1053,7 +1054,7 @@ class _RunnerMixin:
                         return self._deep_shaft_rejoin_failure()
                     if (
                         self.collar_ceiling_y is not None
-                        and cur_pos[1] <= int(self.collar_ceiling_y) - 20
+                        and cur_pos[1] < self._collar_climb_heights(self.collar_ceiling_y)[1]
                         and abs(cur_pos[1] - self.target_y) > 12
                     ):
                         # Same trap as the reset path: re-initialising far above the target layer

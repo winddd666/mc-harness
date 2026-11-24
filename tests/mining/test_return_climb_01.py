@@ -124,6 +124,7 @@ def test_underground_resupply_collar_return_craft_gear_table_reuse_and_mc_craft_
     world = _MockMineWorld(
         start_pos=(0.5, 20.0, 0.5),
         surface_y=70,
+        dimension="overworld",
         track_durability=True,
         inventory_items=[
             {"name": "stone_pickaxe", "count": 1, "slot": 9, "durability": [28, 131]},

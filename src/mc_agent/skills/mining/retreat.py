@@ -1,14 +1,75 @@
-"""Threat retreat along recorded mining routes."""
+"""Retreat along recorded mining routes."""
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
-from ._base import _floor_pos
+from ._base import ApiError, PASSABLE_BLOCKS, UTILITY_BLOCKS, _floor_pos
 from ._budget import _MiningMovementInterrupted
 
 
 class _RetreatMixin:
+    def _walk_waypoint_detour(
+        self, blocked: tuple[int, int, int], rejoin: tuple[int, int, int] | None,
+        *, level: bool, min_hp: float, deadline: float,
+    ) -> tuple[bool, str | None]:
+        if level:
+            detoured, error = self._walk_level_detour(blocked, min_hp=min_hp, deadline=deadline)
+            if detoured or error is not None or rejoin is None:
+                return detoured, error
+            return self._walk_level_detour(rejoin, min_hp=min_hp, deadline=deadline, bypass=blocked)
+        if rejoin is None or deadline - time.monotonic() < 3.0:
+            return False, None
+
+        try:
+            stance = self.bot.status()
+            if not self._can_use_spatial_state(stance):
+                return False, "shaft_dimension_changed"
+            if error := self._short_walk_stance_error(stance, min_hp):
+                return False, error
+            start = _floor_pos(stance["pos"])
+            route = self._plan_utility_stair_detour(start, blocked, rejoin)
+            if not route:
+                return False, None
+            stance = self.bot.status()
+            if not self._can_use_spatial_state(stance):
+                return False, "shaft_dimension_changed"
+            if error := self._short_walk_stance_error(stance, min_hp):
+                return False, error
+            if _floor_pos(stance["pos"]) != start:
+                return False, "movement_not_confirmed"
+        except ApiError:
+            return False, None
+        return self._follow_short_walk(route, deadline=deadline, min_hp=min_hp)
+
+    def _plan_utility_stair_detour(
+        self, start: tuple[int, int, int], blocked: tuple[int, int, int], rejoin: tuple[int, int, int],
+    ) -> list[tuple[int, int, int]]:
+        """Check a dry parallel lane around an occupied recorded stair step."""
+        dx, dy, dz = (b - a for a, b in zip(start, blocked))
+        x, y, z = blocked
+        if (
+            abs(dx) + abs(dz) != 1 or abs(dy) != 1
+            or (rejoin[0], rejoin[2]) != (x + dx, z + dz) or rejoin[1] - y not in {0, dy}
+        ):
+            return []
+        cache: dict[tuple[int, int, int], str] = {}
+        if not any(self._get_block_name((x, y + offset, z), cache) in UTILITY_BLOCKS for offset in (0, 1)):
+            return []
+        for side in (1, -1):
+            side_lane = [(x + side * dz, y, z + side * dx) for x, y, z in (start, blocked, rejoin)]
+            route = [start, *side_lane, rejoin]
+            if not all(
+                not self.skills._is_block_avoided(cell) and self._level_walk_is_clear(cell, cell, cache=cache)
+                for cell in route
+            ):
+                continue
+            lower_steps = [min(a, b, key=lambda cell: cell[1]) for a, b in zip(route, route[1:]) if a[1] != b[1]]
+            if all(self._get_block_name((x, y + 2, z), cache) in PASSABLE_BLOCKS for x, y, z in lower_steps):
+                return route[1:]
+        return []
+
     def retreat_into_shaft(
         self,
         *,
@@ -25,6 +86,10 @@ class _RetreatMixin:
         if not self.nodes or self.collar_node_id is None:
             return {"ok": False, "mode": "retreat_shaft", "reason": "no_shaft"}
         st = self.bot.status()
+        if not self._can_use_spatial_state(st):
+            return {"ok": False, "mode": "retreat_shaft", "reason": "shaft_dimension_changed"}
+        if self._budget_session is not None:
+            self._budget_session.require_dimension = self._ledger_dimension is not None
         pos = _floor_pos(st.get("pos") or [0, 64, 0])
         if not self.is_inside_shaft(pos):
             return {"ok": False, "mode": "retreat_shaft", "reason": "not_in_shaft", "pos": list(pos)}
@@ -62,11 +127,7 @@ class _RetreatMixin:
                     sealed += len(self._seal_breach(choke, {}, allow_corridor=True))
                 cur = parent
         except _MiningMovementInterrupted as exc:
-            scoped = self._budget_session
-            last_status = scoped.last_status if scoped is not None else {}
-            # The position is a movement reply or the last observation. Only
-            # active_node_id records the last fully traversed edge.
-            return {
+            receipt = {
                 "ok": False,
                 "mode": "retreat_shaft",
                 "structure": "carved_shaft",
@@ -78,9 +139,16 @@ class _RetreatMixin:
                 "sealed_first": sealed_first,
                 "sealed": sealed,
                 "pos_before": st.get("raw_pos", st.get("pos")),
-                "pos_after": exc.position or last_status.get("raw_pos", last_status.get("pos")),
+                "pos_after": exc.position,
                 "active_node_id": self.active_node_id,
             }
+            if exc.position is None:
+                scoped = self._budget_session
+                last_status = scoped.last_status if scoped is not None else st
+                last_pos = last_status.get("raw_pos", last_status.get("pos"))
+                if last_pos is not None:
+                    receipt["last_confirmed_pos"] = last_pos
+            return receipt
 
         st_end = self.bot.status()
         return {
