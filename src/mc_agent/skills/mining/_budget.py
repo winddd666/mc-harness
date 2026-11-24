@@ -111,7 +111,7 @@ class _BudgetSession:
         self.ore_breaks: list[dict[str, Any]] = []
         self.torch_confirmations: list[dict[str, Any]] = []
         self.positions: list[tuple[int, int, int]] = []
-        self.climb_routes: list[tuple[int, list[tuple[int, int, int]]]] = []
+        self.recorded_walk_routes: list[tuple[int, list[tuple[int, int, int]]]] = []
         self.session = copy.copy(bot)
         self._call = self.session.call
         self.session.call = self.call

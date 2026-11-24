@@ -37,15 +37,16 @@ class _RetreatMixin:
                 ok_ret = err_ret is None
             elif err_ret in transient_errors and stance_error in {"hurt", "not_ready"}:
                 err_ret = stance_error
+            advanced_on_route = end is not None and self._advanced_on_recorded_walk(end)
             confirmed = (
                 end is not None and not st_after.get("busy")
-                and self._climb_target_reached(st_after, cur_pos[1])
+                and self._climb_target_reached(st_after, end[1] if advanced_on_route else cur_pos[1])
             )
+            closer_to_collar = confirmed and math.dist(end, collar_anchor) < math.dist(cur_pos, collar_anchor)
             if not (
                 attempt == 0 and err_ret in transient_errors and confirmed
                 and end != collar_anchor and deadline - time.monotonic() >= 10.0
-                and math.dist(end, collar_anchor) < math.dist(cur_pos, collar_anchor)
-                and self._is_recorded_shaft_position(end)
+                and (advanced_on_route or (closer_to_collar and self._is_recorded_shaft_position(end)))
             ):
                 break
         result = {
@@ -68,9 +69,7 @@ class _RetreatMixin:
         ):
             if not blocked and end == collar_anchor:
                 result.update(ok=True, requires_replan=False, stop_reason="returned_to_collar", collar_reached=True)
-            elif math.dist(end, collar_anchor) < math.dist(cur_pos, collar_anchor) and (
-                blocked or self._is_recorded_shaft_position(end)
-            ):
+            elif advanced_on_route or (closer_to_collar and (blocked or self._is_recorded_shaft_position(end))):
                 result.update(ok=True, stop_reason="return_collar_progress", rejoin_error=err_ret)
                 if not blocked:
                     result["next_action"] = "return_collar"
@@ -80,6 +79,15 @@ class _RetreatMixin:
                     "若需要回原井口补给，请先按回执中的阻塞坐标核对踏点与绕路。"
                 )
         return result
+
+    def _advanced_on_recorded_walk(self, end: tuple[int, int, int]) -> bool:
+        scoped = self._budget_session
+        if scoped is None or not scoped.positions or scoped.positions[-1] != end or scoped.positions[0] == end:
+            return False
+        return any(
+            end in route and set(route[:route.index(end)]).intersection(scoped.positions[start_index:-1])
+            for start_index, route in scoped.recorded_walk_routes
+        )
 
     def _walk_waypoints(
         self,
@@ -105,8 +113,8 @@ class _RetreatMixin:
                     route, offset = resumed
                     ordered = route[offset:]
         scoped = self._budget_session
-        if record_climb and len(ordered) > 1 and scoped is not None:
-            scoped.climb_routes.append((max(0, len(scoped.positions) - 1), ordered))
+        if len(ordered) > 1 and scoped is not None and (record_climb or scoped.batch_recorded_walks):
+            scoped.recorded_walk_routes.append((max(0, len(scoped.positions) - 1), ordered))
         batch_until = passed_waypoint = -1
         for index, wp in enumerate(ordered):
             if index <= passed_waypoint:
@@ -280,6 +288,7 @@ class _RetreatMixin:
         if remaining < 2.0:
             return None, None
         x, y, z = cells[-1]
+        scoped.recorded_walk_routes.append((max(0, len(scoped.positions) - 1), cells))
         try:
             self.bot.call("move_to", {
                 "x": x + 0.5, "y": y, "z": z + 0.5, "range": 0.35,

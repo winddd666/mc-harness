@@ -244,7 +244,8 @@ def test_vein_hook_steps_off_a_diamond_ore_floor_before_digging(monkeypatch, sid
     if pickup == "blocked_step":
         assert digs == [(ore_pt, [0.5, -54.0, 1.5], False)]
         assert result["mined_coords"] == [] and world._count("diamond") == 0
-        assert world.visited_blocks == [side] and not world.place_log
+        assert world.visited_blocks == [side]
+        assert world.place_log == [(ore_pt, "cobblestone")]
         assert [row["reason"] for row in engine.drop_receipts.values()] == ["unsafe_route"]
     elif side_floor == "deepslate":
         assert digs == [(ore_pt, [0.5, -54.0, 1.5], False)]

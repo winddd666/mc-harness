@@ -354,19 +354,15 @@ class _ClimbDropsMixin:
 
     def _climb_recorded_route_progress(self, climb: dict[str, Any]) -> bool:
         scoped = self._budget_session
-        if scoped is None or not scoped.first_pos or not scoped.climb_routes or climb["start_y"] != climb["end_y"]:
+        if scoped is None or not scoped.first_pos or climb["start_y"] != climb["end_y"]:
             return False
         status = scoped.last_status
         if status.get("on_ground") is not True or not self._climb_target_reached(status, climb["start_y"]):
             return False
-        end = _floor_pos(status["pos"])
-        if scoped.positions and end == scoped.positions[0]:
+        if not self._advanced_on_recorded_walk(_floor_pos(status["pos"])):
             return False
-        for start_index, route in scoped.climb_routes:
-            if end in route and set(route[:route.index(end)]).intersection(scoped.positions[start_index:-1]):
-                climb["recorded_route_progress"] = True
-                return True
-        return False
+        climb["recorded_route_progress"] = True
+        return True
 
 
     def _confirm_climb_slice_progress(self, result: dict[str, Any], scoped: _BudgetSession) -> None:
@@ -717,7 +713,10 @@ class _ClimbDropsMixin:
             stance = {}
         stand = _floor_pos(stance["pos"]) if stance.get("pos") else anchor
         distance = sum(abs(ore_coord - foot_coord) for ore_coord, foot_coord in zip(pt, stand))
-        replaces_footing = pt == (stand[0], stand[1] - 1, stand[2])
+        supported_step = (pt[0], pt[1] + 1, pt[2])
+        replaces_footing = supported_step == stand or (
+            supported_step in self.known_corridor_positions and pt not in self.known_corridor_positions
+        )
         if replaces_footing or distance > DROP_PICKUP_RADIUS_MANHATTAN + 2:
             return self._mine_vein_cell_from_side(
                 pt, bname, stance=stance, target_set=target_set, cache=cache, replaces_footing=replaces_footing,
@@ -735,12 +734,11 @@ class _ClimbDropsMixin:
         cache: dict[tuple[int, int, int], str],
         replaces_footing: bool,
     ) -> tuple[bool, int, int]:
+        health = stance.get("health")
+        min_hp = float(health) if isinstance(health, (int, float)) else 0.0
+
         def dry_footing(status: dict[str, Any]) -> bool:
-            return (
-                bool(status.get("pos")) and status.get("on_ground", True)
-                and status.get("alive") is not False and status.get("ready") is not False
-                and not (status.get("in_water") or status.get("in_lava"))
-            )
+            return not status.get("busy") and self._short_walk_stance_error(status, min_hp) is None
 
         if not dry_footing(stance):
             return False, 0, 0
@@ -761,7 +759,7 @@ class _ClimbDropsMixin:
 
         can_dig = False
         try:
-            if not self._move_short_distance(goal, deadline=deadline):
+            if goal != origin and not self._move_short_distance(goal, deadline=deadline):
                 return False, 0, 0
             landed = self.bot.status()
             can_dig = (
@@ -782,14 +780,15 @@ class _ClimbDropsMixin:
 
         try:
             current = self.bot.status()
-            if dry_footing(current) and (cell := _floor_pos(current["pos"])) != origin:
+            if dry_footing(current):
+                cell = _floor_pos(current["pos"])
                 if (
-                    replaces_footing and result[0] and cell == goal
+                    replaces_footing and pt in self.mined_ore_positions and cell == goal
                     and self._get_block_name(pt) in AIR_BLOCKS
                     and self._level_walk_is_clear(cell, cell)
                 ):
-                    self._place_bridge_block(pt, cache)
-                if self._level_walk_is_clear(cell, origin):
+                    self._place_bridge_block(pt, cache, verify_support=True)
+                if cell != origin and self._level_walk_is_clear(cell, origin):
                     self._move_short_distance(origin, deadline=deadline)
         except ApiError:
             pass

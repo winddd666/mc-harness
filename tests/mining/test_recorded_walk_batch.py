@@ -297,3 +297,64 @@ def test_return_collar_budget_exit_requires_a_confirmed_route_landing(monkeypatc
         assert not result["ok"] and not result["collar_reached"]
         assert result["stop_reason"] == "time_slice"
         assert result["requires_replan"] and "next_action" not in result
+
+
+@pytest.mark.parametrize("case", ["released", "cutoff", "off_route", "busy"])
+def test_return_collar_uses_recorded_route_order_on_a_downhill_leg(monkeypatch, case):
+    clock = _MiningClock()
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.monotonic", clock.monotonic)
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", clock.sleep)
+    descent = [(x, 40 - x, 0) for x in range(7)]
+    start, turn = descent[0], descent[-1]
+    collar_pos = (0, 50, 4)
+    landing = [3.5, 37.0, 1.5 if case == "off_route" else 0.5]
+    world = _MockMineWorld(start_pos=(0.5, 40.0, 0.5), surface_y=64, dimension="overworld")
+    for x, y, z in descent:
+        for height in range(3):
+            world.blocks[x, y + height, z] = "air"
+    moves = []
+    after_move_reads = 0
+
+    def handler(request):
+        nonlocal after_move_reads
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "move_to":
+            body = json.loads(request.content)
+            moves.append(tuple(math.floor(body[axis]) for axis in "xyz"))
+            world.pos[:] = landing
+            clock.sleep(11)
+            return httpx.Response(200, json={"ok": False, "error": {"code": "timeout"}})
+        response = world.handler(request)
+        if endpoint == "status" and moves:
+            after_move_reads += 1
+            if case == "cutoff" and after_move_reads == 1:
+                clock.now = engine._deadline
+            if case == "busy" or (case == "released" and after_move_reads == 1):
+                data = response.json()
+                data["result"]["busy"] = True
+                return httpx.Response(200, json=data)
+        return response
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(kind="collar", anchor=collar_pos, parent_id=None, edge_from_parent=None, branches=[])
+        junction = engine._create_node(
+            kind="switchback", anchor=turn, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", [collar_pos, turn]), branches=[],
+        )
+        engine._create_node(
+            kind="switchback", anchor=start, parent_id=junction.node_id,
+            edge_from_parent=ShaftEdge("stair_up", "west", list(reversed(descent[::2]))), branches=[],
+        )
+        engine.collar_node_id = collar.node_id
+        for cell in descent:
+            engine._record_corridor(cell)
+        report = engine.run(action="return_collar", max_duration_s=20)
+
+    assert moves == [turn] and not world.dig_log and not world.place_log
+    assert report["pos_after"] == landing and report["collar_reached"] is False
+    if case in {"released", "cutoff"}:
+        assert report["stop_reason"] == "return_collar_progress" and report["next_action"] == "return_collar"
+    else:
+        assert report["stop_reason"] == "movement_not_confirmed" and "next_action" not in report
