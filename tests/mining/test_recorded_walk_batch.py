@@ -17,6 +17,7 @@ from tests.mining._common import _MockMineWorld
     [
         (0, "clear"), (1, "clear"), (-1, "clear"),
         (1, "partial"), (1, "partial_midstep"), (1, "server_timeout"), (1, "server_timeout_busy"), (1, "hurt"),
+        (1, "server_timeout_released"), (1, "server_timeout_released_at_collar"),
         (1, "server_timeout_landing"), (1, "server_timeout_falling"), (1, "server_timeout_wet"),
         (1, "wrong_height"), (1, "transport_timeout"), (0, "gravel"), (0, "long"),
     ],
@@ -38,6 +39,7 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
     stops = 0
     landing_reads = 0
     landing_cases = {"server_timeout_landing", "server_timeout_falling", "server_timeout_wet"}
+    busy_cases = {"server_timeout_busy", "server_timeout_released", "server_timeout_released_at_collar"}
 
     def handler(request):
         nonlocal injured, stops, landing_reads
@@ -46,10 +48,12 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
             writes_after_injury.append(endpoint)
         if endpoint == "stop":
             stops += 1
-        if endpoint == "status" and movement and case == "server_timeout_busy":
-            body = world.handler(request).json()
-            body["result"]["busy"] = True
-            return httpx.Response(200, json=body)
+        if endpoint == "status" and movement and case in busy_cases:
+            landing_reads += 1
+            if case == "server_timeout_busy" or landing_reads == 1:
+                body = world.handler(request).json()
+                body["result"]["busy"] = True
+                return httpx.Response(200, json=body)
         if endpoint == "status" and movement == [collar_pos] and case in landing_cases:
             landing_reads += 1
             if landing_reads == 1 or case != "server_timeout_landing":
@@ -69,8 +73,8 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
                     x, y, z = route[2 if case == "partial" else 3]
                     world.pos[:] = [x + 0.5, float(y), z + 0.5]
                     return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
-                if case in {"server_timeout", "server_timeout_busy"} | landing_cases:
-                    x, y, z = route[3]
+                if case in {"server_timeout"} | busy_cases | landing_cases:
+                    x, y, z = collar_pos if case == "server_timeout_released_at_collar" else route[3]
                     world.pos[:] = [x + 0.5, float(y), z + 0.5]
                     return httpx.Response(200, json={"ok": False, "error": {
                         "code": "timeout", "message": "pathfinding timed out after 4800ms", "pos": world.pos, "ms": 4801,
@@ -105,6 +109,12 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
         for cell in route:
             engine._record_corridor(cell)
         result = engine.run(action="return_collar", max_duration_s=20)
+        if case == "server_timeout_released":
+            assert result["stop_reason"] == "return_collar_progress"
+            assert result["ok"] and not result["collar_reached"]
+            assert result["rejoin_error"] == "movement_not_confirmed" and result["next_action"] == "return_collar"
+            assert result["pos_after"] == [3.5, 39.0, 0.5] and movement == [collar_pos]
+            result = engine.run(action="return_collar", max_duration_s=20)
 
     if case == "hurt":
         assert result["stop_reason"] == "hurt" and result["pos_after"] == [1.6, 37.2, 0.5]
@@ -123,13 +133,13 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
         assert movement == [collar_pos] and landing_reads == 2
         return
     assert result["stop_reason"] == "returned_to_collar" and result["collar_reached"]
-    if case == "clear":
+    if case in {"clear", "server_timeout_released_at_collar"}:
         assert movement == [collar_pos]
     elif case == "long":
         assert movement == [route[8], collar_pos]
     elif case == "partial":
         assert movement == [collar_pos, *route[3:]]
-    elif case in {"partial_midstep", "server_timeout", "server_timeout_landing"}:
+    elif case in {"partial_midstep", "server_timeout", "server_timeout_landing", "server_timeout_released"}:
         assert movement == [collar_pos, *route[4:]]
     else:
         assert movement[0] != collar_pos

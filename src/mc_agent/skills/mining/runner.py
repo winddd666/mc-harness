@@ -27,9 +27,6 @@ from mc_agent.skills.mining._base import (
     DIRECTIONS,
     OPPOSITE_DIR,
     LEFT_RIGHT_DIRS,
-    ROCK_BLOCKS,
-    SURFACE_GROUND_BLOCKS,
-    TRACKED_ORES,
     ORE_DFS_PROFILES,
     DEFAULT_MAX_DURABILITY,
     RADAR_SCAN_RADIUS,
@@ -799,7 +796,6 @@ class _RunnerMixin:
             if err_ret == "walk_time_slice":
                 raise _MiningDeadline
             st_after = self.bot.status()
-            hp_after = st_after.get("health")
             collar_anchor = self.nodes[self.collar_node_id].anchor
             if ok_ret:
                 err_ret = self._short_walk_stance_error(st_after, min_hp_ref[0])
@@ -819,16 +815,23 @@ class _RunnerMixin:
                 "dug_during_return": self.dug_during_return - dug_before,
                 "tree": self.snapshot(),
             }
+            blocked = (err_ret or "").startswith("backtrack_blocked@")
             if (
-                not ok_ret and (err_ret or "").startswith("backtrack_blocked@")
-                and st_after.get("on_ground") is True
+                not ok_ret
+                and (blocked or err_ret in {"movement_not_confirmed", "cannot_reach_collar", "cannot_reach_nearest_node"})
+                and not st_after.get("busy") and self._short_walk_stance_error(st_after, min_hp_ref[0]) is None
                 and self._climb_target_reached(st_after, cur_pos[1])
-                and (not isinstance(hp_after, (int, float)) or hp_after >= min_hp_ref[0])
             ):
                 end = _floor_pos(st_after["pos"])
-                if math.dist(end, collar_anchor) < math.dist(cur_pos, collar_anchor):
+                if not blocked and end == collar_anchor:
+                    result.update(ok=True, requires_replan=False, stop_reason="returned_to_collar", collar_reached=True)
+                elif math.dist(end, collar_anchor) < math.dist(cur_pos, collar_anchor) and (
+                    blocked or self._is_recorded_shaft_position(end)
+                ):
                     result.update(ok=True, stop_reason="return_collar_progress", rejoin_error=err_ret)
-                if end[1] < collar_anchor[1]:
+                    if not blocked:
+                        result["next_action"] = "return_collar"
+                if blocked and end[1] < collar_anchor[1]:
                     result["message"] = (
                         "已确认当前站位，记录的下一段回程受阻。若只需出井，可调用 action='climb_out' 查找安全上行路线。"
                         "若需要回原井口补给，请先按回执中的阻塞坐标核对踏点与绕路。"
