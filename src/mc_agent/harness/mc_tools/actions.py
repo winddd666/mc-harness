@@ -77,6 +77,7 @@ from mc_agent.harness.mc_tools._base import (
     _build_window_target,
 )
 from mc_agent.harness.mc_tools.equipment import offhand_swap_item, restore_offhand_pickaxe
+from mc_agent.harness.mc_tools.attack_target import _attack_with_wall_budget, _blocked_target_error, _check_attack_target
 from mc_agent.skills.macro._base import PICKAXE_TIERS
 
 
@@ -1036,32 +1037,9 @@ class _ActionsMixin:
         interval_ms: int | None = None,
         timeout_ms: int = 20000,
     ) -> str:
-        with self._state_lock:
-            seen = self._entity_observations.get(entity_id)
-            seen_at = self._entity_observed_mono
-            observed_context = seen_at is not None or self._status_hostile_id == entity_id
-            current_dimension = self._entity_observed_dimension == self._last_dimension
-        distance = seen.get("dist") if seen is not None else None
-        if observed_context and (
-            seen_at is None or time.monotonic() - seen_at > 3.0 or not current_dimension
-            or not isinstance(distance, (int, float)) or distance > 32.0
-        ):
-            try:
-                live = self.bot.call("get_entities", {"radius": 64}, timeout_s=2.0).get("entities") or []
-                target = next((ent for ent in live if isinstance(ent, dict) and ent.get("id") == entity_id), None)
-                if target is None or (isinstance(target.get("dist"), (int, float)) and target["dist"] > 32.0):
-                    message = (
-                        "目标仍超出近战追击范围。请确认安全路线并靠近，或换附近目标。"
-                        if target else f"实体 {entity_id} 已不可见。请重新调 mc_get_entities 获取最新 id 和位置。"
-                    )
-                    return json.dumps({
-                        "ok": False, "requires_replan": True,
-                        "error": {"code": "target_out_of_reach" if target else "target_not_visible", "entity_id": entity_id,
-                                  "dist": target.get("dist") if target else None,
-                                  "message": message},
-                    }, ensure_ascii=False)
-            except (ApiError, httpx.HTTPError):
-                pass
+        target_error, blocker = _check_attack_target(self, entity_id)
+        if target_error is not None:
+            return json.dumps({"ok": False, "requires_replan": True, "error": target_error}, ensure_ascii=False)
         try:
             inv = self.bot.inventory()
             counts: dict[str, int] = {}
@@ -1082,7 +1060,7 @@ class _ActionsMixin:
             payload["max_hits"] = max(1, min(100, int(max_hits)))
         if interval_ms is not None:
             payload["interval_ms"] = max(50, min(5000, int(interval_ms)))
-        raw = self._annotate_stale_entity(self._call_json("attack", payload), entity_id)
+        raw = self._annotate_stale_entity(_attack_with_wall_budget(self, payload, blocker), entity_id)
         try:
             parsed = json.loads(raw)
         except ValueError:
@@ -1096,6 +1074,9 @@ class _ActionsMixin:
             # The actor's repeat guard treats result.hits as confirmed material progress.
             if "hits" in res:
                 res["reported_hits"] = res.pop("hits")
+            if blocker is not None and confirmed is False:
+                error = _blocked_target_error(entity_id, blocker, ms=res.get("ms"))
+                return json.dumps({**parsed, "ok": False, "requires_replan": True, "error": error}, ensure_ascii=False)
             message = (
                 "本次攻击未取得有效命中或扣血。请重新观测目标位置，再选安全的进攻路线或更换动作。"
                 if confirmed is False else
