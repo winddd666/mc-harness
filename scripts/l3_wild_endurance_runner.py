@@ -453,13 +453,11 @@ def select_dry_isolated_wild_site(
     slot_idx, ring_shift = _dry_wild_slot(start_idx)
     x, z = CANDIDATE_SITES[slot_idx]
     if day1:
-        # r41 global fallbacks sent two bots to a shared portal area. Translate the
-        # whole slot layout for backups, keeping the same separation in each region.
+        # Translate the whole Day 1 layout to preserve spacing in each backup region.
         regions = ((0, 0), (30_000, 30_000), (-30_000, -30_000))
     else:
         x, z = x + ring_shift, z + ring_shift
-        # Rings advance along X=Z. The backups move in opposing directions on
-        # X and Z, keeping them separate from every primary ring and each other.
+        # Shift backups opposite to the X=Z primary rings to keep regions separate.
         regions = ((0, 0), (30_000, -30_000), (-30_000, 30_000))
     offsets = ((0, 0), (160, 0), (-160, 0), (0, 160), (0, -160),
                (360, 0), (-360, 0), (0, 360), (0, -360))
@@ -497,17 +495,16 @@ def select_dry_isolated_wild_site(
         if "ocean" in biome or ("river" in biome and pos[1] <= 63.0):
             rejected["water_biome"] += 1
             continue
-        if stable_bare_floor and not _bare_landing_has_stable_floor(bot, pos):
-            rejected["unstable_bare_floor"] += 1
-            continue
+        wood_note = ""
         if stable_bare_floor:
+            if not _bare_landing_has_stable_floor(bot, pos):
+                rejected["unstable_bare_floor"] += 1
+                continue
             nearest = st.get("nearest_hostile") or {}
             distance = nearest.get("dist") if isinstance(nearest, dict) else None
             if isinstance(distance, (float, int)) and 0 <= distance <= 2.0:
                 rejected["occupied_bare_landing"] += 1
                 continue
-        wood_note = ""
-        if stable_bare_floor:
             wood_rejection, wood_dy, wood_pos = _bare_start_wood(bot, pos)
             if wood_rejection:
                 rejected[wood_rejection] += 1
@@ -1599,18 +1596,17 @@ class SceneAnchor:
 
 
 def _select_bare_reserve(bot: Any, bot_name: str, scene: SceneAnchor, site_index: int) -> SceneAnchor | None:
+    """Prefer a reserve with reachable wood and retain a dry shelter if none qualifies."""
     offsets = ((64, 0), (0, 64), (-64, 0), (0, -64))
     rejected: Counter[str] = Counter()
+    shelter: tuple[float, float, float] | None = None
     for offset in range(len(offsets)):
         dx, dz = offsets[(site_index + offset) % len(offsets)]
         x, z = math.floor(scene.x) + dx, math.floor(scene.z) + dz
         confirmed, status = _spread_overworld(bot, bot_name, x, z, 8)
-        if confirmed is None:
-            rejected["unconfirmed_landing"] += 1
-            continue
-        pos = _dry_overworld_position(status)
+        pos = _dry_overworld_position(status) if confirmed is not None else None
         if pos is None:
-            rejected["not_dry_overworld_ground"] += 1
+            rejected["unconfirmed_landing" if confirmed is None else "not_dry_overworld_ground"] += 1
             continue
         if not _bare_landing_has_stable_floor(bot, pos):
             rejected["unstable_bare_floor"] += 1
@@ -1622,11 +1618,15 @@ def _select_bare_reserve(bot: Any, bot_name: str, scene: SceneAnchor, site_index
         if biome == "mangrove_swamp" or (not biome and _has_mangrove_support(bot, pos)):
             rejected["mangrove_support"] += 1
             continue
-        reserve = dataclasses.replace(scene, x=pos[0], y=pos[1], z=pos[2])
-        print(f"[Scene] {bot_name} bare reserve pos={pos} attempts={offset + 1} rejected={dict(rejected)}", flush=True)
-        return reserve
-    print(f"[Scene] {bot_name} bare reserve unavailable after {len(offsets)} attempts: {dict(rejected)}", flush=True)
-    return None
+        wood_rejection, wood_dy, wood_pos = _bare_start_wood(bot, pos)
+        if wood_rejection:
+            shelter = shelter or pos
+            rejected[wood_rejection] += 1
+            continue
+        print(f"[Scene] {bot_name} bare reserve pos={pos} attempts={offset + 1} rejected={dict(rejected)} starter_log={wood_pos} log_dy={wood_dy}", flush=True)
+        return dataclasses.replace(scene, x=pos[0], y=pos[1], z=pos[2])
+    print(f"[Scene] {bot_name} bare reserve survey exhausted after {len(offsets)} attempts: rejected={dict(rejected)} shelter_only={shelter}", flush=True)
+    return dataclasses.replace(scene, x=shelter[0], y=shelter[1], z=shelter[2]) if shelter else None
 
 
 def _bare_reserve_is_clear(bot: Any, reserve: SceneAnchor, origin: list[float]) -> bool:
