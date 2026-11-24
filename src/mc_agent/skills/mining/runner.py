@@ -54,7 +54,6 @@ from mc_agent.skills.mining._base import (
     OFFSET_RETRY_STEPS,
     NODE_REJOIN_DISTANCE,
     SPINE_DESCEND_MIN_DELTA,
-    RADAR_SPINE_DESCEND_MIN_DELTA,
     RECRAFT_PICK_DURABILITY,
     MAX_IDLE_ITERATIONS,
     MAX_IDLE_SECONDS,
@@ -1217,7 +1216,7 @@ class _RunnerMixin:
         last_excavated = len(self.excavated_positions)
         last_node_count = len(self.nodes)
         last_active_node = self.active_node_id
-        spine_descent_gap = RADAR_SPINE_DESCEND_MIN_DELTA if self.radar_enabled else SPINE_DESCEND_MIN_DELTA
+        high_lateral_steps_remaining = 8
         while stop_reason != "quota_reached" and time.monotonic() < deadline:
             # Spin guard: this loop is deadline-bounded only, so an iteration that neither
             # excavates, nor grows the tree, nor switches nodes would burn the whole slice
@@ -1296,21 +1295,9 @@ class _RunnerMixin:
                 break
 
             edge = node.edge_from_parent
-            if (
-                node.kind == "spine" and (edge is not None or self.radar_enabled)
-                and node.anchor[1] - self.target_y > spine_descent_gap
-                and not any(b.kind == "stair_down" and b.branch_target_y == self.target_y for b in node.branches)
-                and (not self.radar_enabled or self._best_radar_target_for_anchor(node.anchor, at_spine=True) is None)
-            ):
-                # An existing spine can still have the branch plan from its old target layer.
-                forward = edge.direction if edge is not None else next(
-                    (branch.direction for branch in node.branches if branch.kind == "spine_forward"), "north",
-                )
-                plan = self._spine_branches(forward, node.anchor, geofence)
-                if plan and plan[0].kind == "stair_down":
-                    node.branches.insert(0, plan[0])
-
-            next_branch = self._next_explore_branch(node, blocked_branches, target_blocks=target_blocks, geofence=geofence)
+            next_branch = self._next_explore_branch(
+                node, blocked_branches, target_blocks=target_blocks, geofence=geofence, min_hp_ref=min_hp_ref,
+            )
             if next_branch is None:
                 descending = (
                     edge is not None and node.kind == "switchback" and node.anchor[1] > self.target_y + SCAN_BAND
@@ -1488,6 +1475,13 @@ class _RunnerMixin:
                         continue
                     stop_reason = reason or "movement_not_confirmed"
                     break
+            level_steps = OFFSET_RETRY_STEPS if branch_kind == "offset_retry" else next_branch.steps
+            if is_level and self._far_above_target(stance[1]):
+                level_steps = min(level_steps, high_lateral_steps_remaining)
+                if not level_steps or (branch_kind == "offset_retry" and level_steps < OFFSET_RETRY_STEPS):
+                    stop_reason = "needs_descent"
+                    break
+                high_lateral_steps_remaining -= level_steps
             next_branch.status = "active"
             try:
                 if branch_kind in {"stair_down", "stair_up"}:
@@ -1509,7 +1503,7 @@ class _RunnerMixin:
                 else:
                     edge_res = self._dig_level_edge(
                         direction=lat_dir if branch_kind == "offset_retry" else next_branch.direction,
-                        steps=OFFSET_RETRY_STEPS if branch_kind == "offset_retry" else next_branch.steps,
+                        steps=level_steps,
                         target_blocks=target_blocks,
                         parent_node_id=node.node_id,
                         geofence=geofence,
@@ -1878,6 +1872,8 @@ class _RunnerMixin:
             "recrafted_picks": self.recrafted_picks - recrafted_before,
             "tree": self.snapshot(),
         }
+        if stop_reason == "needs_descent":
+            out_res["message"] = "当前远高于目标矿层，本轮横向探路已用完。请核对附近的下行踏点和支撑，再继续下探。"
         if self.radar_enabled:
             out_res["radar_summary"] = {
                 "exposed_count": len(self.radar_targets),
