@@ -183,19 +183,8 @@ def rcon_batch(commands: list[str], *, timeout: int = 60) -> list[dict[str, str]
     )
     proc = subprocess.run(
         [
-            "ssh",
-            "-T",
-            "-F",
-            "/home/xzq/.ssh/config",
-            "nju-beast",
-            "wsl",
-            "-d",
-            "Ubuntu-22.04",
-            "-u",
-            "xia",
-            "--",
-            "python3",
-            "-",
+            "ssh", "-T", "-F", "/home/xzq/.ssh/config", "nju-beast",
+            "wsl", "-d", "Ubuntu-22.04", "-u", "xia", "--", "python3", "-",
         ],
         input=script,
         encoding="utf-8", errors="replace",
@@ -3661,7 +3650,16 @@ def _run_live(args: argparse.Namespace) -> int:
                 print(f"[Scene] {bot_name} bare reserve unavailable: {exc}", flush=True)
         baseline = compute_stage_baseline(args.stage)
         set_day = not args.keep_time
-        entry_ok = _reset_and_verify_scene(bot, bot_name, scene, set_day=set_day)
+        entry_ok, entry_error = False, ""
+        for attempt in range(1, 3):
+            try:
+                entry_ok = _reset_and_verify_scene(bot, bot_name, scene, set_day=set_day)
+            except Exception as exc:
+                entry_error = f"{type(exc).__name__}: {exc}"
+                print(f"[Startup] {bot_name} scene setup failed (attempt {attempt}/2): {entry_error}", flush=True)
+            else:
+                entry_error = ""
+                break
         entry_used_reserve = False
         if not entry_ok and bare_reserve is not None:
             reserve_biome = _try_bare_entry_at_reserve(bot, bot_name, bare_reserve, set_day=set_day)
@@ -3672,8 +3670,7 @@ def _run_live(args: argparse.Namespace) -> int:
                 entry_ok = entry_used_reserve = True
                 print(f"[Scene] {bot_name} using verified bare reserve as initial anchor", flush=True)
         verified_stages = NETHER_STAGES | COMBAT_DRILL_STAGES | {"bare", DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE, *PROBE_STAGES}
-        if not entry_ok and args.stage in verified_stages:
-            msg = f"Scene {args.stage} landing could not be verified"
+        if not entry_ok and (entry_error or args.stage in verified_stages):
             _write_not_ready_summary(
                 out_file,
                 bot_name=bot_name,
@@ -3681,7 +3678,7 @@ def _run_live(args: argparse.Namespace) -> int:
                 rpm_budget=args.rpm_budget,
                 stamp=stamp,
                 stage=args.stage,
-                error=msg,
+                error=entry_error or f"Scene {args.stage} landing could not be verified",
             )
             return 0
         if args.stage == "village_trade":
