@@ -1605,6 +1605,36 @@ def select_next_target(
                         frontier_data,
                     )
         if cur_dim == "overworld" and not has_stone_or_better and not _is_cooled("bootstrap_stone_age"):
+            has_wood_for_pick = (
+                counts.get("stick", 0) >= 2
+                or any(k.endswith("_planks") and v >= 2 for k, v in counts.items())
+                or any(k.endswith("_log") and v >= 1 for k, v in counts.items())
+            )
+            if is_dusk_or_night and not has_wood_for_pick:
+                in_underground = origin_pos is not None and float(origin_pos[1]) < 55.0
+                return (
+                    CurriculumTarget(
+                        key="night_shelter_no_surface_logs",
+                        title="早期夜间避险：严禁回地表砍树，安全躲夜等天亮",
+                        points=0,
+                        tier=0,
+                        budget_class="short",
+                        pre_ensure=(),
+                        task=(
+                            "[早期夜间严禁地表砍树：当前已入黄昏/黑夜且无石镐、缺木料！]\n"
+                            + (
+                                f"你当前位于地下 y={int(origin_pos[1])}，**严禁调 climb_out 或 mc_skill_staircase(up) 爬回黑夜地表砍树送死**！"
+                                "请留在当前安全矿道/掩体内封堵来路、盘点现有材料等待天亮。\n"
+                                if in_underground
+                                else "你当前处于黑夜地表且裸装无甲，**严禁调 mc_skill_harvest_logs 满地表找树送死**！"
+                                "请立即远离敌怪，优先进入已有掩体/矿道口或就地挖 3 格地洞封顶躲夜，等天亮后再补原木与石镐。"
+                            )
+                        ),
+                        extra_tools=(),
+                        advancement_id=None,
+                    ),
+                    frontier_data,
+                )
             pb0, _ = _enrich_target_with_world_memory(
                 CURRICULUM_PLAYBOOKS["bootstrap_stone_age"],
                 world_memory=world_memory,
@@ -1612,11 +1642,6 @@ def select_next_target(
                 chest_counts=chest_counts,
                 origin=origin_pos,
                 dim=cur_dim,
-            )
-            has_wood_for_pick = (
-                counts.get("stick", 0) >= 2
-                or any(k.endswith("_planks") and v >= 2 for k, v in counts.items())
-                or any(k.endswith("_log") and v >= 1 for k, v in counts.items())
             )
             if origin_pos is not None and float(origin_pos[1]) < 55.0 and not has_wood_for_pick:
                 pb0 = dataclasses.replace(

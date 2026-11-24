@@ -112,7 +112,8 @@ def test_curriculum_death_drop_recovery_and_dusk_surface_filter() -> None:
         state["tod"] = 12000
         state["is_day"] = False
         t2, _ = select_next_target(bot_c, world_memory=wm, now=150.0, enable_island_recon=False)
-        assert t2.key == "bootstrap_stone_age"
+        assert t2.key == "night_shelter_no_surface_logs"
+        assert "严禁调 mc_skill_harvest_logs" in t2.task
 
         # 3) Dusk/night with iron_pickaxe -> skips daytime surface chores (breed_an_animal/plant_seed)
         state["inv"] = [{"name": "iron_pickaxe", "count": 1}, {"name": "shield", "count": 1}]
