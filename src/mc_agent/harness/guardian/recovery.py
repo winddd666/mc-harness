@@ -216,7 +216,7 @@ class _RecoveryMixin:
                     scoped_skills = copy(skills)
                     scoped_skills.bot = self.bot
                     self.combat_env.skills = scoped_skills
-                return self.combat_slot.handle(self.combat_env, trigger)
+                return self._note_subcortical_outcome(self.combat_slot.handle(self.combat_env, trigger))
         except _RecoveryBudgetExceeded as error:
             # The combat deadline can interrupt the slot's own exit cleanup.
             while isinstance(error.__context__, _RecoveryBudgetExceeded):

@@ -273,7 +273,7 @@ def test_bug232_supervisor_finishes_shelter_and_waits_without_second_episode(mon
     monkeypatch.setattr(cur.time, "sleep", dawn)
     with BotSession("test", bot_username="D2Shelter", transport=mock_transport(live)) as bot:
         supervisor = cur.CurriculumSupervisor(bot, chat_fn=lambda *a, **kw: None, runs_dir=tmp_path, duration_s=60,
-                                              enable_pre_ensure=False, enable_island_recon=False)
+                                              enable_pre_ensure=False, enable_island_recon=False, enable_night_shelter=True)
         result = supervisor.run(max_episodes=2)
     first, second = result["episodes"]
     assert first["target"] == "night_shelter_no_surface_logs"

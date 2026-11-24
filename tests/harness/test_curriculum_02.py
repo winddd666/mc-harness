@@ -111,7 +111,9 @@ def test_curriculum_death_drop_recovery_and_dusk_surface_filter() -> None:
         wm.last_death = {"dim": "overworld", "pos": [30, 66, 20], "t": 100.0}
         state["tod"] = 12000
         state["is_day"] = False
-        t2, _ = select_next_target(bot_c, world_memory=wm, now=150.0, enable_island_recon=False)
+        t2_default, _ = select_next_target(bot_c, world_memory=wm, now=150.0, enable_island_recon=False)
+        assert t2_default.key == "bootstrap_stone_age"
+        t2, _ = select_next_target(bot_c, world_memory=wm, now=150.0, enable_island_recon=False, enable_night_shelter=True)
         assert t2.key == "night_shelter_no_surface_logs"
         assert "严禁调 mc_skill_harvest_logs" in t2.task
 

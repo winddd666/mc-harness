@@ -172,16 +172,33 @@ class _RunnerMixin:
                 retain_confirmed_prefix=bool(movement and movement.stop_reason in {"unsafe_stance", "not_ready"}),
             ):
                 self._archive_current_shaft_to_ledger(mark_exhausted=False)
+            pos_after = movement.position if movement else scoped.last_status.get("raw_pos", scoped.last_status.get("pos"))
+            last_st = scoped.last_status or {}
+            dry_grounded = not last_st.get("in_water") and not last_st.get("in_lava") and last_st.get("on_ground") is True
+            made_real_progress = (
+                act == "explore" and movement is not None and dry_grounded
+                and movement.stop_reason in {"unsafe_stance", "movement_not_confirmed"}
+                and (
+                    scoped.dug_count >= 12
+                    or (isinstance(scoped.first_pos, (list, tuple)) and isinstance(pos_after, (list, tuple))
+                        and len(scoped.first_pos) >= 2 and len(pos_after) >= 2
+                        and (float(scoped.first_pos[1]) - float(pos_after[1])) >= 4.0)
+                )
+            )
             result = {
-                "ok": False,
-                "requires_replan": True,
+                "ok": made_real_progress,
+                "requires_replan": not made_real_progress,
                 "action": act,
                 "strategy": self.strategy,
-                "stop_reason": movement.stop_reason if movement else "life_changed",
+                "stop_reason": "time_slice_progress" if made_real_progress else (movement.stop_reason if movement else "life_changed"),
                 "dug_count": scoped.dug_count,
                 "pos_before": scoped.first_pos,
-                "pos_after": movement.position if movement else scoped.last_status.get("raw_pos", scoped.last_status.get("pos")),
-                "message": "本轮采矿已中断。请核对当前站位和背包，再决定如何继续。",
+                "pos_after": pos_after,
+                "message": (
+                    "本片已实质下探推进，末尾轻微蹭边已归档节点。请直接继续 mc_skill_mine_dfs(action='explore')，严禁调 return_collar 弃井。"
+                    if made_real_progress
+                    else "本轮采矿已中断。请核对当前站位和背包，再决定如何继续。"
+                ),
                 "tree": self.snapshot() if self._can_use_spatial_state(scoped.last_status) else {},
             }
             if scoped.ore_breaks:

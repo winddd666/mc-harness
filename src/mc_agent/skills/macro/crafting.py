@@ -135,6 +135,16 @@ def _smelt_recipe_guidance(item: str, count: int, inventory: dict[str, int]) -> 
 
 
 class _CraftingMixin:
+    @staticmethod
+    def _shortage_action_hint(missing_keys: set[str]) -> str:
+        if "iron_ingot" in missing_keys:
+            return "缺铁锭：包内有粗铁请先 mc_skill_smelt('raw_iron')，无粗铁请调 mc_skill_mine_dfs(action='explore', target='iron', target_y=16) 下井采铁；"
+        if "diamond" in missing_keys:
+            return "缺钻石：请调 mc_skill_mine_dfs(action='explore', target='diamond', target_y=-54) 深潜采钻；"
+        if missing_keys & {"cobblestone", "stone"}:
+            return "缺石料：请先用 mc_skill_mine_blocks(['stone', 'cobblestone']) 补石；"
+        return "缺木料/基础料：请先用 mc_skill_harvest_logs 补木或采集对应原料；"
+
     def craft_gear(
         self,
         item: str,
@@ -496,6 +506,7 @@ class _CraftingMixin:
                     f"（现有 {int(plan['available_materials'].get(name, 0))}，缺 {amt}）"
                     for name, amt in plan["missing_materials"].items()
                 )
+                action_hint = self._shortage_action_hint(set(plan["missing_materials"].keys()))
                 return self._attach_shortage_memory_hint(
                     {
                         "ok": False,
@@ -505,8 +516,7 @@ class _CraftingMixin:
                         **plan,
                         "message": (
                             f"合成 {item} x{count} 缺少材料：{missing_desc}。"
-                            "请先用 mc_skill_harvest_logs 补木料 / mc_skill_mine_blocks 补石料后再合成，"
-                            "或改合成本轮材料足够的替代工具；不要原参数重复调用。"
+                            f"{action_hint}不要原参数重复调用。"
                         ),
                     },
                     non_wood_missing.keys(),
@@ -569,6 +579,7 @@ class _CraftingMixin:
                 f"{name} 需 {int(plan['required_materials'].get(name, amt))}（现有 {int(plan['available_materials'].get(name, 0))}，缺 {amt}）"
                 for name, amt in missing.items()
             )
+            action_hint = self._shortage_action_hint(set(missing.keys()))
             return self._attach_shortage_memory_hint(
                 {
                     "ok": False,
@@ -578,8 +589,7 @@ class _CraftingMixin:
                     **plan,
                     "message": (
                         f"合成 {item} x{count} 缺少材料：{shortage_desc}。"
-                        "请先用 mc_skill_harvest_logs 补木料 / mc_skill_mine_blocks 补石料后再合成，"
-                        "或改合成本轮材料足够的替代工具；不要原参数重复调用。"
+                        f"{action_hint}不要原参数重复调用。"
                     ),
                 },
                 plan["missing_materials"].keys(),

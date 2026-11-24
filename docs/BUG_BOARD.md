@@ -1914,3 +1914,60 @@
 
 - **W52 实机证据（`nju_ob_4_bare_50m`）**：对 `[-11043, 70, -10960]` 处 `furnace` 调用 `mc_skill_container(store, dirt×19, cobblestone×5)` 失败。
 - **验收**：容器目标筛选/提示明确区分 `chest/barrel` 与 `furnace`，避免把熔炉当储物箱。
+
+
+### BUG-240 | P1 | `bootstrap_iron_age` 的 `pre_ensure` 要求 `crafting_table: 2 / any_log: 12 / any_planks: 8` 过重，引发开局反复缺料与过期缺口复读 | Slice D2（`harness/curriculum.py`） | 状态: FIXED (2026-11-24)
+
+- **W53 实机证据（`nju_ob_1_bare_50m` Ep 2）**：
+  - `pre_ensure` 要求 2 个工作台 + 12 原木 + 8 木板（折合 16 根原木），开局包内仅有 3 木板，触发 `material_unavailable` 并在首轮注入 `剩余缺口={'any_log': 11, 'any_planks': 7, 'crafting_table': 2}`；
+  - 模型一上来就调 `mc_skill_craft_gear(crafting_table, count=2)` 报缺 5 木板，随后在洼地与树冠间连爬 `staircase(up)` 到 `y=80` 烧光整集 22 步，收尾时即使已砍到 9 原木仍照抄过期缺口。
+- **验收**：将 `bootstrap_iron_age` `pre_ensure` 瘦身为 `crafting_table: 1, any_log: 6`（或按实际可合成量动态缩放），减少开局地表砍树摩擦。
+
+### BUG-241 | P0 | `mc_skill_mine_dfs(explore)` 已实质下探（如 `y=70→50` / `dug_count=22`），仅因末尾一次非致命 `unsafe_stance`/`movement_not_confirmed` 仍返回 `ok=false, requires_replan=true`，把 LLM 吓成 `return_collar` 弃井 | Slice A（`skills/mining/runner.py`） | 状态: FIXED (2026-11-24)
+
+- **W53 实机证据（`nju_ob_1_bare_50m` Ep 3）**：
+  - 连续 3 次 `mine_dfs(explore, target='iron', target_y=16)`：第 1 次 `y=79→71`（`dug_count=22`）因 `unsafe_stance` 报 `ok=false`；第 2 次 `y=71→70` 又 `unsafe_stance` 报 `ok=false`；第 3 次一口气下探 20 格到 `y=50`（挖 8 煤 + 25 圆石），仅因末尾停在 `z=-19998.7` 报 `movement_not_confirmed` 返回 `ok=false, requires_replan=true`。
+  - 模型连吃 3 个红叉后立刻调 `mc_skill_mine_dfs(action='return_collar')`，把好不容易下到 `y=50` 的进度直接掉头放弃。
+- **验收**：单次 `explore` 切片内只要已确认实质推进（如 `y` 朝目标层推进 ≥4 格或 `dug_count >= 6`），且末尾中断原因为非致命蹭边（`unsafe_stance` / `movement_not_confirmed`，非 `hurt`/`dead`/`fluid`），先在内部尝试归格心恢复；若到切片尾声则以 `ok=true, requires_replan=false, stop_reason="time_slice_progress"` 返回并明确提示继续 `explore`、禁止 `return_collar`。
+
+
+### BUG-242 | P0 | 单集内发生 `death_return` 清空背包后未立即中止本集，模型顶着死前上下文继续调用合成/熔炼并编造假总结 | Slice D2（`harness/agent.py`、`curriculum.py`） | 状态: FIXED (2026-11-24)
+
+- **W53 实机证据（`nju_ob_1_bare_50m` Ep 3）**：
+  - 第 167–172 行连遭 6 次小脑抢占取消后，第 173 行触发 `[Scene Restock] reason=death_return` 重生回地表、背包清空为 `{}`；
+  - 本集未中止，模型第 175/179 行继续调 `craft_gear("furnace")`（返回 `inventory: {}`）与 `smelt("raw_iron", 4)`（返回 `背包没有 raw_iron`），第 182 行总结仍照抄死前旧状态编造“背包有 4 粗铁但无空槽”。
+- **验收**：单集运行中一旦检测到死亡/重生（`last_death` 变化或 `death_return`），立即以 `status="aborted"` 结束当前集，让课程按最新空包状态重开新集，严禁带着死前记忆继续消耗轮次。
+
+### BUG-243 | P0 | 小脑 `cover_or_flee` 遭骷髅射击时连续 3 次原地 0–0.1m 位移假接管，打断大脑挖洞躲箭形成挨射死循环 | Slice B（`skills/combat_env/lava_cover_flee.py`、`harness/guardian/`） | 状态: FIXED (2026-11-24)
+
+- **W53 实机证据（`nju_ob_1_bare_50m` Ep 4）**：
+  - 夜间地表遭遇 `skeleton`（4.4~8.7m），大脑连续 3 次调 `mc_skill_staircase(north, down)` 试图钻地避箭，3 次均在 4 秒内触发 `guardian_preempted (cover_or_flee)`，但小脑接管后的实际位移仅 `1.0m`、`0.1m`、`0.0m`，既未脱离射程也未封顶，HP 连掉 `20 → 18 → 13.3 → 11.3`。
+- **验收**：小脑 `cover_or_flee` 面对远程/夜间怪且水平撤退失败时，必须真实执行「下挖 2 格泥土/石 + 用刚挖到的方块封顶」（或横向移动脱离视线），禁止 0 位移、0 掩体即宣称 `handled=true` 交回大脑。
+
+
+### BUG-244 | P1 | 缺 `iron_ingot` 报错误导去砍树/挖石、`iron_sword` 抢先花光首把铁镐的铁、以及 `bootstrap_iron_age` 耗时 15 轮烧 `raw_copper` | Slice C（`crafting.py`、`smelting.py`）+ Slice D2（`curriculum.py`） | 状态: FIXED (2026-11-24)
+
+- **W53 实机证据（`nju_ob_4_bare_50m` `[-11099, 23, -10876]`）**：
+  - 背包已持有 `iron_sword` 却无 `iron_pickaxe`（前 2 块铁被先合剑花光）。
+  - 调 `mc_skill_craft_gear("iron_pickaxe")` 缺 3 `iron_ingot`，返回文案却错误引导 `"请先用 mc_skill_harvest_logs 补木料 / mc_skill_mine_blocks 补石料后再合成"`，未引导调用 `mc_skill_mine_dfs(target='iron', target_y=16)`。
+  - 包内 `raw_iron=0` 时，模型连花 15 轮（+18s 到 +154s）烧 `raw_copper` 并连续 4 轮 `mc_window_view` 盯进度；末轮总结还触发复读机刷 186 行填满 `max_tokens=2048`。
+- **验收**：
+  1. `missing_ingredients` 缺 `iron_ingot`/`diamond` 时按缺口材料精准引导 `mc_skill_mine_dfs` / `mc_skill_smelt`，不再一律提示补木/补石；
+  2. `bootstrap_iron_age` 阶段未持有 `iron_pickaxe` 前禁止优先消耗铁锭合剑，并拦截无意义的 `raw_copper` 熔炼。
+
+
+### BUG-245 | P1 | 黑夜裸装仅掉 5 块泥土仍派发 `recover_death_drop` 跑回刚死的僵尸窝捡尸 | Slice D2（`harness/curriculum.py`） | 状态: FIXED (2026-11-24)
+
+- **W53 实机证据（`[-38154, 61, 32774]`）**：
+  - 夜间（`is_day=false`）空手仅带 `{"dirt": 5}` 被僵尸咬死 2 次后，下一集课程首轮仍派发 `recover_death_drop` 让 bot 直接 `mc_move_to(-38154, 32774)` 跑回刚死的怪堆坐标。
+- **验收**：`recover_death_drop` 必须严格校验「白天（`is_day=true`）且死前背包存在真实高价值物品（铁/钻工具、护甲、矿锭、附魔物等）」，黑夜或死前仅带泥土/圆石等杂物严禁派发。
+
+
+### BUG-246 | P1 | `workbench.py` 两处选址缺陷：① `placement_error="blocked_by_self"` 未跳过换格；② 露天山坡 `y=98` 找不到平地支撑时仍套用“1×2 矿道挖侧龛”文案骗模型挖空气 | Slice C（`skills/macro/workbench.py`） | 状态: FIXED (2026-11-24)
+
+- **W53 实机证据（`[-11126, 16, 11044]` 与 `[-11194.5, 98, 11035.5]`）**：
+  - 在 `y=16` 手握 7 粗铁就地 `mc_skill_smelt` 时，候选台位 `[-11126, 16, 11044]` 报 `workbench_placement_unconfirmed (placement_error="blocked_by_self")`，未自动尝试其余候选格，迫使 bot 耗 100s 爬回 `y=98` 井口；
+  - 回到 `y=98` 露天山坡后，因井口周边斜坡缺少同高实心支撑，`_local_workbench_site` 返回 `None`，统一返回“当前 1×2 矿道两侧无空侧格，请挖墙开侧龛”，诱导模型在露天连续 4 次对空气调 `mc_dig` 报 `nothing_to_dig`。
+- **验收**：
+  1. 放置工作台/熔炉遇 `blocked_by_self` 时自动换下一候选格（或微退半格）；
+  2. 露天/非狭窄矿道（`narrow=False`）返回 `no_safe_utility_position` 时，文案明确提示“当前在山坡/井口边缘，请水平移动 2–3 格到平整地面再放”，严禁在露天提示“挖侧龛”。

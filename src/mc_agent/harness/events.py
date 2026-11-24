@@ -52,7 +52,18 @@ def _supports_kwarg(fn, name: str) -> bool:
     return False
 
 
-def request_model(chat_fn, messages, tools, *, stream, events, request, control=None, enable_thinking: bool | None = None):
+def request_model(
+    chat_fn,
+    messages,
+    tools,
+    *,
+    stream,
+    events,
+    request,
+    control=None,
+    enable_thinking: bool | None = None,
+    max_tokens: int | None = None,
+):
     """把一次请求的生命周期和增量输出接到统一事件通道。"""
     req_meta = {"request": request, "stream": stream, "message_count": len(messages), "tool_count": len(tools)}
     if enable_thinking is not None:
@@ -73,6 +84,8 @@ def request_model(chat_fn, messages, tools, *, stream, events, request, control=
         extra = {} if control is None else {"control": control}
         if enable_thinking is not None and _supports_kwarg(chat_fn, "enable_thinking"):
             extra["enable_thinking"] = bool(enable_thinking)
+        if max_tokens is not None and _supports_kwarg(chat_fn, "max_tokens"):
+            extra["max_tokens"] = int(max_tokens)
         if stream:
             message = chat_fn(messages, tools=tools, stream=True, on_event=forward, **extra)
         else:

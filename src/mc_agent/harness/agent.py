@@ -1142,6 +1142,7 @@ def run_mc_agent(
     truncated_streak = 0
     transient_llm_streak = 0
     transient_llm_refunds = 0
+    consecutive_cancelled_generations = 0
 
     def phase(name: str) -> None:
         report["phase"] = name
@@ -1159,6 +1160,10 @@ def run_mc_agent(
                     "Bot 与服务器连接中断（连续多次读不到真实状态）；可用 mc-bot login 恢复后重新开跑。"
                 )
             if incident is not None and incident.get("requires_replan", True):
+                inc_reasons = set(incident.get("reasons") or ())
+                critical_reasons = {"death_or_connection_changed", "in_lava", "water_float", "water_avoid_cooldown"}
+                if consecutive_cancelled_generations >= 2 and not (inc_reasons & critical_reasons):
+                    return False
                 pending_guard_incident = incident
                 return True
         return False
@@ -1244,6 +1249,12 @@ def run_mc_agent(
     disable_thinking_once = False
     last_shelter_pair: tuple[float, float] | None = None
     last_night_warn_death: float | None = None
+    initial_last_death: Any = None
+    if episode_gate is not None:
+        try:
+            initial_last_death = (bot.status() or {}).get("last_death")
+        except Exception:
+            initial_last_death = None
     try:
         events.emit(
             "run.started", task=task, bot=bot.bot_username, model=model_name,
@@ -1411,9 +1422,11 @@ def run_mc_agent(
                     request=report["actor_requests"],
                     control=control if (guard is not None or controllable or deadline is not None or stop_check is not None) else None,
                     enable_thinking=use_thinking,
+                    max_tokens=256 if force_final else None,
                 )
                 truncated_streak = 0
                 transient_llm_streak = 0
+                consecutive_cancelled_generations = 0
             except OutputTruncatedError as exc:
                 truncated_streak += 1
                 disable_thinking_once = True
@@ -1480,6 +1493,23 @@ def run_mc_agent(
                         )
                     if guard is not None:
                         guard.stats["cancelled_generations"] += 1
+                    consecutive_cancelled_generations += 1
+                    if episode_gate is not None:
+                        cur_ld_cancel = (
+                            pending_guard_incident["status"].get("last_death")
+                            if isinstance(pending_guard_incident.get("status"), dict)
+                            else None
+                        )
+                        if cur_ld_cancel is None:
+                            try:
+                                cur_ld_cancel = (bot.status() or {}).get("last_death")
+                            except Exception:
+                                cur_ld_cancel = None
+                        if cur_ld_cancel is not None and cur_ld_cancel != initial_last_death:
+                            report["status"] = "aborted"
+                            report["gate_reason"] = "death_respawn"
+                            events.emit("episode.gate", action="abort", reason="death_respawn", step=episode_step)
+                            return report
                     pending_guard_incident = None
                 apply_input("model_cancelled")
                 continue
@@ -1607,6 +1637,15 @@ def run_mc_agent(
             apply_input("after_tools")
 
             if episode_gate is not None:
+                try:
+                    cur_last_death = (bot.status() or {}).get("last_death")
+                except Exception:
+                    cur_last_death = None
+                if cur_last_death is not None and cur_last_death != initial_last_death:
+                    report["status"] = "aborted"
+                    report["gate_reason"] = "death_respawn"
+                    events.emit("episode.gate", action="abort", reason="death_respawn", step=episode_step)
+                    return report
                 parsed_last_calls: list[dict[str, Any]] = []
                 for c_item in calls:
                     fn_obj = c_item.get("function") or {}

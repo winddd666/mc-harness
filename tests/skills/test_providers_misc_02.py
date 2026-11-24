@@ -692,8 +692,9 @@ def test_new_utility_uses_side_recess_and_keeps_both_passages_open(item, flank) 
         "head_blocked": (-54,), "open_above_shelf": (-53, -52),
     }[flank]
     placements = []
-    uses = []
-    placed = False
+    uses, placed, carved = [], False, set()
+    auto_carve_furnace = item == "furnace" and not placement_allowed
+    effective_allowed = placement_allowed or auto_carve_furnace
 
     def handler(request):
         nonlocal placed
@@ -713,14 +714,14 @@ def test_new_utility_uses_side_recess_and_keeps_both_passages_open(item, flank) 
             x, y, z = body["pos"]
             if placed and body["pos"] == side:
                 name = item
-            elif (z == 0 and y in (-54, -53)) or (x == 0 and z == 1 and y in side_air):
+            elif (z == 0 and y in (-54, -53)) or (x == 0 and z == 1 and y in side_air) or (x, y, z) in carved:
                 name = "air"
             else:
                 name = "deepslate"
             result = {"name": name}
         elif path == "place":
             placements.append(body)
-            assert body == {"item": item, "pos": side} and placement_allowed
+            assert body == {"item": item, "pos": side} and effective_allowed
             placed = True
             result = {"placed": item, "pos": side}
         elif path == "craft":
@@ -730,9 +731,12 @@ def test_new_utility_uses_side_recess_and_keeps_both_passages_open(item, flank) 
         elif path == "equip":
             result = {"held": "stone_pickaxe"}
         elif path == "dig":
-            assert item == "crafting_table" and body["pos"] == side
-            result = {"dug": item, "gained": {item: 1}}
-            placed = False
+            if body["pos"] == side and not placed and auto_carve_furnace:
+                carved.add(tuple(body["pos"]))
+                result = {"dug": "deepslate", "gained": {"cobbled_deepslate": 1}}
+            else:
+                assert item == "crafting_table" and body["pos"] == side
+                result, placed = {"dug": item, "gained": {item: 1}}, False
         elif path == "view":
             assert body["target"]["pos"] == side and placed
             result = {"window": "furnace", "info": {"burning": True}, "sections": {
@@ -755,7 +759,7 @@ def test_new_utility_uses_side_recess_and_keeps_both_passages_open(item, flank) 
             for y in (-54, -53):
                 assert bot.call("get_block", {"pos": [x, y, 0]})["name"] == "air"
 
-    if placement_allowed:
+    if effective_allowed:
         assert result["ok"] and placements and uses
         assert placed is (item == "furnace")  # The active furnace stays off the return lane.
     else:

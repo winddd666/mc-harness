@@ -743,6 +743,8 @@ class _SensingMixin:
         cur_blk: tuple[int, int, int] | None = None
         if isinstance(pos, (list, tuple)) and len(pos) >= 3:
             cur_blk = (int(math.floor(float(pos[0]))), int(math.floor(float(pos[1]))), int(math.floor(float(pos[2]))))
+            if not is_creeper and self._in_ineffective_cover_cooldown(status, now):
+                return None
             if (
                 self._pre_hurt_suppress_block == cur_blk
                 and now < self._pre_hurt_suppress_until

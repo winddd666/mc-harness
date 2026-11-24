@@ -464,14 +464,14 @@ CURRICULUM_PLAYBOOKS: dict[str, CurriculumTarget] = {
         pre_ensure=(("stone_pickaxe", 2),),
         task=(
             "在 Y=16 铁/煤层安稳完成铁器发育（第 1 晚待在铁层过夜，严禁第 1 晚下 Y=-54 挖钻或半夜盲目回地表）：1) 仅当 HUD/记忆明确列出附近已有箱子坐标且含备用铁镐/铁锭时才调 mc_skill_container(action='take', x=..., y=..., z=..., items=...) 取回（无已知箱子坐标时直接跳过，严禁盲调 mc_skill_container）；"
-            "1.5) 下矿前若身处地表(Y>=55)且背包原木/木板折合不足 12 根原木，先顺手砍足 12 根原木（并备好 2 把 stone_pickaxe）再下井，确保从 Y=16 一气下探 Y=-54 穿钻石靴全程不断木、绝不半路爬回地表送命；"
+            "1.5) 下矿前若身处地表(Y>=55)且背包原木/木板折合不足 6 根原木，先顺手砍足 6 根原木（并备好 1~2 把 stone_pickaxe）再下井；"
             "2) 禁止手动调 mc_skill_staircase(down) 下挖！直接调用 mc_skill_mine_dfs(action='explore', target='iron', target_y=16, goal_count=8, max_duration_s=90) 自动安全下井并雷达采铁，凑齐 6~8 块 raw_iron 与至少 8 块 coal/charcoal（严禁夜晚无甲 climb_out 爬回地表）；"
             "3) 一旦在地下凑齐 >=3 块 raw_iron（理想 6~8 块），立即就地调 mc_skill_smelt('raw_iron', count=...) 熔炼铁锭（严禁浪费时间烧 raw_copper；包内有生肉可顺手烤熟）；"
-            "4) 优先调 mc_skill_craft_gear('iron_pickaxe') 先锁 story/iron_tools，铁锭充裕时立刻合出 shield（副手盾）、iron_sword（近战铁剑，缺铁时至少随身保留 1 把 stone_sword）与 1 件铁甲（如 iron_boots/iron_chestplate）完成安全成型即收工。"
+            "4) 首 3 块铁锭必须先调 mc_skill_craft_gear('iron_pickaxe') 锁 story/iron_tools（无 iron_pickaxe 前严禁先合 iron_sword！）；铁锭充裕时再合 shield、iron_sword 与 1 件铁甲即收工。"
         ),
         post_ensure_task=(
             "石镐已备妥：先看实时HUD的16m暴露列表，若已有暴露 iron_ore/deepslate_iron_ore 直接调 mc_skill_mine_blocks(['iron_ore', 'deepslate_iron_ore'], count=6) 采入；"
-            "若地表无暴露铁矿且身处地表(Y>=55)且包内备用原木/木板不足 12 根原木，先顺手砍足 12 根原木（保证一气下探铁层+深层钻石不断木不断镐；禁止手动调 mc_skill_staircase 下挖，也严禁夜晚无甲 climb_out 回地表），直接调 mc_skill_mine_dfs(action='explore', target='iron', target_y=16, goal_count=8, max_duration_s=90) 自动下井在铁/煤层发育；凑齐 >=3 块 raw_iron（理想 6~8 块）立即就地 mc_skill_smelt('raw_iron', count=...)（严禁烧 raw_copper）-> mc_skill_craft_gear('iron_pickaxe')（余铁立刻出 shield、iron_sword 与 1 件铁甲），成型后立即收工。"
+            "否则直接调 mc_skill_mine_dfs(action='explore', target='iron', target_y=16, goal_count=8, max_duration_s=90) 自动下井在铁/煤层发育（禁止手动调 mc_skill_staircase 下挖，也严禁夜晚无甲 climb_out 回地表）；凑齐 >=3 块 raw_iron 立即就地 mc_skill_smelt('raw_iron', count=...)（严禁烧 raw_copper）-> 首 3 块铁锭必须先合 mc_skill_craft_gear('iron_pickaxe')（无铁镐前严禁先合 iron_sword），余铁再出 shield/铁甲，成型即收工。"
         ),
         extra_tools=("mc_skill_container",),
         advancement_id="minecraft:story/iron_tools",
@@ -1511,6 +1511,7 @@ def select_next_target(
     now: float | None = None,
     world_memory: WorldMemory | None = None,
     enable_island_recon: bool = False,
+    enable_night_shelter: bool = False,
     recon_done: bool = False,
     world_jobs: WorldJobRegistry | None = None,
     leash: tuple[Sequence[float], float] | None = None,
@@ -1614,8 +1615,13 @@ def select_next_target(
                     bag_counts.get(k, 0) > 0
                     for k in ("stone_pickaxe", "iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe")
                 )
-                # BUG-149: high-value gear history, no naked descent into caves/pits.
-                high_value_run = bool(completed & (_GEAR_MILESTONES | {"minecraft:story/mine_diamond", "minecraft:story/obtain_armor"}))
+                # BUG-245: require actual valuable items dropped (not just historical achievements on a naked 2nd death)
+                ld_items = ld.get("items") if isinstance(ld.get("items"), dict) else None
+                valuable_bag = True if ld_items is None else any(
+                    v > 0 and (k in {"iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe", "diamond", "iron_ingot", "raw_iron", "shield", "iron_sword", "diamond_sword"} or k.startswith(("iron_", "diamond_", "netherite_")))
+                    for k, v in ld_items.items()
+                )
+                high_value_run = valuable_bag and bool(completed & (_GEAR_MILESTONES | {"minecraft:story/mine_diamond", "minecraft:story/obtain_armor"}))
                 cross_layer_unreachable = (
                     (is_underground_drop or is_lower_layer_drop)
                     and vert_gap >= 8.0
@@ -1664,7 +1670,7 @@ def select_next_target(
                 or any(k.endswith("_planks") and v >= 2 for k, v in counts.items())
                 or any(k.endswith("_log") and v >= 1 for k, v in counts.items())
             )
-            if is_dusk_or_night and not has_wood_for_pick and not _is_cooled("night_shelter_no_surface_logs"):
+            if enable_night_shelter and is_dusk_or_night and not has_wood_for_pick and not _is_cooled("night_shelter_no_surface_logs"):
                 in_underground = origin_pos is not None and float(origin_pos[1]) < 55.0
                 return (
                     CurriculumTarget(
@@ -2016,6 +2022,7 @@ def select_next_target(
                 now=now_t,
                 world_memory=world_memory,
                 enable_island_recon=enable_island_recon,
+                enable_night_shelter=enable_night_shelter,
                 recon_done=recon_done,
                 world_jobs=world_jobs,
                 leash=leash,
@@ -2063,6 +2070,7 @@ class CurriculumSupervisor:
         toolset: McToolset | None = None,
         enable_pre_ensure: bool = False,
         enable_island_recon: bool = False,
+    enable_night_shelter: bool = False,
         enable_async_world_jobs: bool = True,
         on_episode_event: Callable[[dict[str, Any]], None] | None = None,
         combat_controller: Any | None = None,
@@ -2087,6 +2095,7 @@ class CurriculumSupervisor:
         self.geofence = geofence if geofence is not None else VoidGeofence.from_env()
         self.enable_pre_ensure = bool(enable_pre_ensure)
         self.enable_island_recon = bool(enable_island_recon)
+        self.enable_night_shelter = bool(enable_night_shelter)
         self.enable_async_world_jobs = bool(enable_async_world_jobs)
         self.on_episode_event = on_episode_event
         self.combat_controller = combat_controller
@@ -2390,6 +2399,7 @@ class CurriculumSupervisor:
                         cooldowns=self.cooldowns,
                         world_memory=self.toolset.world_memory,
                         enable_island_recon=self.enable_island_recon,
+                        enable_night_shelter=self.enable_night_shelter,
                         recon_done=self.recon_completed,
                         world_jobs=self.world_jobs,
                         leash=leash,
@@ -2570,31 +2580,18 @@ class CurriculumSupervisor:
                     wood_units = sum(v for k, v in owned_pre.items() if k.endswith(("_log", "_stem"))) * 4 + sum(
                         v for k, v in owned_pre.items() if k.endswith("_planks")
                     ) + owned_pre.get("stick", 0) // 2
-                    want_logs = 12
-                    if wood_units < 36 or owned_pre.get("crafting_table", 0) < 2:
+                    want_logs = 6
+                    if wood_units < 20 or owned_pre.get("crafting_table", 0) < 1:
                         try:
                             near_trees = self.bot.call(
                                 "find_blocks",
-                                {
-                                    "radius": 40,
-                                    "types": [
-                                        "oak_log",
-                                        "spruce_log",
-                                        "birch_log",
-                                        "dark_oak_log",
-                                        "acacia_log",
-                                        "jungle_log",
-                                        "cherry_log",
-                                        "mangrove_log",
-                                    ],
-                                    "limit": 2,
-                                },
+                                {"radius": 40, "types": ["oak_log", "spruce_log", "birch_log", "dark_oak_log", "acacia_log", "jungle_log", "cherry_log", "mangrove_log"], "limit": 2},
                             )
                             if (near_trees or {}).get("blocks"):
                                 eff_pre_ensure["any_log"] = max(int(eff_pre_ensure.get("any_log", 0)), want_logs)
-                                eff_pre_ensure["any_planks"] = max(int(eff_pre_ensure.get("any_planks", 0)), 8)
-                                eff_pre_ensure["crafting_table"] = max(int(eff_pre_ensure.get("crafting_table", 0)), 2)
-                                eff_pre_ensure["stone_pickaxe"] = max(int(eff_pre_ensure.get("stone_pickaxe", 0)), 2)
+                                eff_pre_ensure["any_planks"] = max(int(eff_pre_ensure.get("any_planks", 0)), 4)
+                                eff_pre_ensure["crafting_table"] = max(int(eff_pre_ensure.get("crafting_table", 0)), 1)
+                                eff_pre_ensure["stone_pickaxe"] = max(int(eff_pre_ensure.get("stone_pickaxe", 0)), 1)
                         except Exception:
                             pass
 

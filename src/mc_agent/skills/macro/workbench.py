@@ -211,15 +211,22 @@ class _WorkbenchMixin:
         return self._corridor_side_recesses(pos, first_only=first_only)
 
 
-    @staticmethod
-    def _no_safe_utility_position(**context: Any) -> dict[str, Any]:
+    def _no_safe_utility_position(self, *, narrow: bool | None = None, **context: Any) -> dict[str, Any]:
+        is_narrow = getattr(self, "_last_utility_narrow", True) if narrow is None else bool(narrow)
+        if is_narrow:
+            msg = (
+                "当前 1×2 矿道两侧无空侧格且无法安全开龛（严禁再调 mc_skill_tunnel 往前直挖）。"
+                "请先退回宽敞处或人工用 mc_dig 挖掉身旁安全实心墙 1 格开出侧龛，再重调 mc_skill_smelt / mc_skill_craft_gear。"
+            )
+        else:
+            msg = (
+                "当前位置四周无平整实心支撑面（非 1×2 矿道，严禁对着空气调 mc_dig）。"
+                "请向平地移动 2~3 格站稳后再调 mc_skill_smelt / mc_skill_craft_gear。"
+            )
         return {
             "ok": False, "error": "no_safe_utility_position", "requires_replan": True,
-            "message": (
-                "当前 1×2 矿道两侧无空侧格（严禁再调 mc_skill_tunnel 往前直挖，直道不会长出侧龛！）。"
-                "请直接用 mc_dig 挖掉身旁左右实心墙 1 格（同高 y，无需挖头顶，如 [x±1,y,z] 或 [x,y,z±1]）"
-                "开出 1 格侧龛，再立刻重调 mc_skill_smelt / mc_skill_craft_gear。"
-            ),
+            "narrow_corridor": is_narrow,
+            "message": msg,
             **context,
         }
 
@@ -299,8 +306,40 @@ class _WorkbenchMixin:
                 pending.append(offset)
         return seen != exits
 
+    def _corridor_side_wall_carve_candidates(
+        self, origin: list[float], cache: dict[tuple[int, int, int], str],
+    ) -> list[list[int]]:
+        """Find dry solid-rock flank blocks beside a 1x2 corridor that can be safely carved into a 1-block niche."""
+        x, y, z = (math.floor(v) for v in origin[:3])
+        if y >= 55 or not 0 <= origin[1] - y < 0.1:
+            return []
+        fluid_or_hazard = {"water", "flowing_water", "lava", "flowing_lava", *HAZARD_BLOCK_TYPES}
+        candidates: list[list[int]] = []
+        for dx, dz in ((1, 0), (0, 1)):
+            if not all(_cached_block_name(self.bot, x + k * dx, y + dy, z + k * dz, cache) in _AIR for k in (-1, 1) for dy in (0, 1)):
+                continue
+            for k in (1, -1):
+                tx, ty, tz = x + k * dz, y, z + k * dx
+                block = _cached_block_name(self.bot, tx, ty, tz, cache)
+                if block not in _POCKET_TERRAIN:
+                    continue
+                floor = _cached_block_name(self.bot, tx, ty - 1, tz, cache)
+                if floor == "unknown" or floor in HAZARD_BLOCK_TYPES or not _is_solid_ground(floor):
+                    continue
+                if any(
+                    _cached_block_name(self.bot, tx + nx, ty + ny, tz + nz, cache) in fluid_or_hazard
+                    for nx, ny, nz in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
+                ):
+                    continue
+                candidates.append([tx, ty, tz])
+        return candidates
+
     def _local_workbench_site(
-        self, status: dict[str, Any], *, furnace: bool = False,
+        self,
+        status: dict[str, Any],
+        *,
+        furnace: bool = False,
+        exclude: set[tuple[int, int, int]] | None = None,
     ) -> tuple[list[int], str] | None:
         stance = self._workbench_stance(status)
         if stance is None:
@@ -312,19 +351,26 @@ class _WorkbenchMixin:
         occupied = _hitbox_columns(origin[0], origin[2])
         jobs = self.world_memory.get_conversion_jobs(dim=dim) if self.world_memory is not None else []
         protected = {tuple(job["pos"]) for job in jobs if job["remaining"] > 0} | self.protected_positions
+        if exclude:
+            protected = protected | set(exclude)
         preferred = frozenset(
             site for stand, site in engine.ledger.utility_niches if stand == (x, y, z)
         ) if engine is not None else frozenset()
+        has_recorded_niches = bool(engine is not None and engine.ledger.utility_niches)
         recesses, narrow = self._underground_utility_sites(status)
+        self._last_utility_narrow = bool(narrow)
+        cache: dict[tuple[int, int, int], str] = {}
+        auto_carve_flanks: list[list[int]] = []
+        if narrow and not recesses and dim == "overworld" and y < 55 and not mining_workbench and not has_recorded_niches:
+            auto_carve_flanks = self._corridor_side_wall_carve_candidates(origin, cache)
         targets = sorted(
-            recesses if narrow else ([x + dx, y, z + dz] for dx, dz in _CARDINAL),
+            (recesses or auto_carve_flanks) if narrow else ([x + dx, y, z + dz] for dx, dz in _CARDINAL),
             key=lambda target: tuple(target) not in preferred,
         )
         if furnace:
             # An already open shelf under a rock ceiling can hold a furnace
             # without closing a walking cell, even in a one-wide passage.
             targets.extend([x + dx * r, y + 1, z + dz * r] for r in (1, 2) for dx, dz in _CARDINAL)
-        cache: dict[tuple[int, int, int], str] = {}
         terrain = CombatEnv(self.bot)
         carve = None
         for target in targets:
@@ -345,13 +391,19 @@ class _WorkbenchMixin:
                 block not in _AIR or _cached_block_name(self.bot, tx, ty + 1, tz, cache) not in _POCKET_TERRAIN | {"bedrock"}
             ):
                 continue
-            if block not in _AIR and (narrow or block not in _POCKET_TERRAIN or floor not in _POCKET_TERRAIN):
+            if block not in _AIR and (
+                (narrow and target not in auto_carve_flanks)
+                or block not in _POCKET_TERRAIN
+                or floor not in _POCKET_TERRAIN
+            ):
                 continue
             if (furnace or mining_workbench) and self._furnace_blocks_passage((tx, ty, tz), cache):
                 continue
             center = (tx + 0.5, ty, tz + 0.5)
             if not terrain.has_los(origin, center, dst_height=0.85)["clear"]:
-                if target not in recesses or not terrain.has_los(origin, center, dst_height=0.15)["clear"]:
+                if target not in recesses and target not in auto_carve_flanks:
+                    continue
+                if not terrain.has_los(origin, center, dst_height=0.15)["clear"]:
                     continue
             if block in _AIR:
                 return target, block
@@ -574,6 +626,11 @@ class _WorkbenchMixin:
             return {"ok": True, "reused": False, "pos": pos, "verified_temporary": True}
         if attempt.reported_pos in (None, pos) and attempt.observed_block in _AIR and attempt.after == attempt.before:
             del records[stance]
+            if attempt.placement_error == "blocked_by_self":
+                tried = {tuple(pos)}
+                alt_site = self._local_workbench_site(status, exclude=tried)
+                if alt_site is not None and tuple(alt_site[0]) not in tried:
+                    return self._place_local_workbench(stance, alt_site, temporary_tables)
         return attempt.retry_required()
 
     @staticmethod

@@ -1622,15 +1622,18 @@ class SubcorticalInstinctController:
                                 actions.append({"action": "guard_melee_after_retreat", "ok": latched_guard, "entity_id": guard_target})
                             elif check_melee_guard and ranged_still_exposed:
                                 actions.append({"action": "guard_ranged_after_melee_retreat", "ok": latched_guard, "entity_id": guard_target})
-                    elif (
-                        not flee_ok and fl.get("reason") in {"no_safe_retreat", "unsafe_landing"}
-                        and not fl.get("respawned") and not has_shield and has_weapon
-                        and mob_name in LONE_COUNTERKILL_MOBS and isinstance(mob_id, int)
-                        and len(nearby_hostiles) == 1 and time.monotonic() < deadline
-                    ):
-                        strike = self.strike_cornered_hostile(env, mob_id, counts, held_name, before=st)
-                        if strike is not None:
+                    elif (not flee_ok and fl.get("reason") in {"no_safe_retreat", "unsafe_landing"} and not fl.get("respawned")
+                          and not has_shield and has_weapon and mob_name in LONE_COUNTERKILL_MOBS and isinstance(mob_id, int)
+                          and len(nearby_hostiles) == 1 and time.monotonic() < deadline):
+                        if (strike := self.strike_cornered_hostile(env, mob_id, counts, held_name, before=st)) is not None:
                             actions.append(strike)
+                    elif (mode == "cover_or_flee" and not covered and not sealed and not fl.get("respawned") and float(fl.get("moved_dist") or 0.0) < 1.0
+                          and enclosure == "surface" and env.skills is not None and hasattr(env.skills, "dig_safety_bunker")
+                          and not any_creeper_close and not exposed_to_lethal_melee and st.get("on_ground") is True and st.get("is_day") is False and time.monotonic() + 2.0 < deadline):
+                        bunk2 = env.fortify(st, lambda: env.skills.dig_safety_bunker(urgent=True))
+                        actions.append({"action": "emergency_bunker_fallback", "ok": bool(bunk2.get("ok"))})
+                        if bunk2.get("ok"):
+                            covered, mode, self._recent_flee_streak = True, "bunker_sealed", 0
 
         # 4) Check for a surviving attacker before handing back control or eating.
         st_post = env._safe_status({"ready": False} if mode == "life_unavailable" else st)

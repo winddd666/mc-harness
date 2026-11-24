@@ -270,6 +270,8 @@ class GenerationGuard(
         self._last_shield_only_at = float("-inf")
         self._pre_hurt_suppress_block: tuple[int, int, int] | None = None
         self._pre_hurt_suppress_until: float = float("-inf")
+        self._ineffective_cover_until: float = float("-inf")
+        self._ineffective_cover_pos: tuple[float, float, float] | None = None
         self._pre_hurt_target_cooldown: dict[str, float] = {}
         self._stationary_warnings: dict[str, _StationaryWarning] = {}
         self._stationary_melee_dig_timeout: tuple[float, dict[str, Any], list[float], float | None] | None = None
@@ -300,6 +302,27 @@ class GenerationGuard(
             "tool_preemptions": 0,
             "boundary_stabilizations": 0,
         }
+
+    def _note_subcortical_outcome(self, res: Any) -> Any:
+        if isinstance(res, dict) and res.get("mode") == "cover_or_flee":
+            acts = res.get("actions") if isinstance(res.get("actions"), list) else []
+            flee_acts = [a for a in acts if isinstance(a, dict) and a.get("action") == "flee"]
+            if flee_acts and max(float(a.get("moved") or 0.0) for a in flee_acts) < 1.0:
+                pos = (res.get("status_after") or {}).get("pos") if isinstance(res.get("status_after"), dict) else None
+                if isinstance(pos, (list, tuple)) and len(pos) >= 3:
+                    self._ineffective_cover_until = time.monotonic() + 8.0
+                    self._ineffective_cover_pos = (float(pos[0]), float(pos[1]), float(pos[2]))
+        return res
+
+    def _in_ineffective_cover_cooldown(self, status: dict[str, Any], now: float) -> bool:
+        pos = status.get("pos")
+        return bool(
+            now < self._ineffective_cover_until
+            and self._ineffective_cover_pos is not None
+            and isinstance(pos, (list, tuple)) and len(pos) >= 3
+            and math.dist((float(pos[0]), float(pos[1]), float(pos[2])), self._ineffective_cover_pos) < 3.0
+            and float(status.get("health") or 20.0) > 6.0
+        )
 
     def _escape_to_shore(
         self, before: dict[str, Any], threat_pos: Sequence[float] | None, **options: Any,

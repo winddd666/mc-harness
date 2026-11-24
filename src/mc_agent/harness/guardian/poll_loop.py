@@ -1726,6 +1726,7 @@ class _PollLoopMixin:
             if post_fresh:
                 fresh.extend(post_fresh)
                 if any(e.get("type") in {"death", "death_loop", "disconnected", "spawn"} for e in post_fresh):
+                    self._ineffective_cover_until = float("-inf")
                     if "death_or_connection_changed" not in reasons:
                         reasons.append("death_or_connection_changed")
                     replan = True
