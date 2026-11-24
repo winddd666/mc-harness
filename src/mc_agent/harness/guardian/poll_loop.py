@@ -144,14 +144,8 @@ class _PollLoopMixin:
                         status = current
                         hurts = post_spawn_hurts
                         life_transition_pending = False
-            if life_transition_pending and status.get("alive") is not False:
-                combat_hurts = [
-                    h for h in post_spawn_hurts
-                    if str(h.get("source") or "").strip().lower() in MELEE_HURT_SOURCES | RANGED_HURT_SOURCES
-                ]
-                if combat_hurts:
-                    life = (status.get("dimension"), status.get("last_death"))
-                    self._pending_spawn_hurts = (life, now + self.SPAWN_HURT_RESUME_S, combat_hurts)
+        if life_transition_pending:
+            self._remember_spawn_hurts(status, fresh, now)
 
         falling_over_lava = False
         if not life_transition_pending and self._nether_fast_fall(status):
@@ -163,16 +157,8 @@ class _PollLoopMixin:
         health = status.get("health")
         ready = bool(status.get("ready", status.get("alive", True)))
         resumed_spawn_hurt = False
-        if self._pending_spawn_hurts is not None and not life_transition_pending:
-            life, deadline, pending_hurts = self._pending_spawn_hurts
-            if now >= deadline or life != (status.get("dimension"), status.get("last_death")) or status.get("alive") is False:
-                self._pending_spawn_hurts = None
-            elif ready:
-                self._pending_spawn_hurts = None
-                if isinstance(health, (int, float)) and 0 < health < 20.0:
-                    hurts = [*pending_hurts, *hurts]
-                    resumed_spawn_hurt = True
-                    self.events.emit("guardian.spawn_hurt_resumed", event_seqs=[h["seq"] for h in pending_hurts])
+        if not life_transition_pending:
+            hurts, resumed_spawn_hurt = self._resume_spawn_hurts(status, hurts, now)
         dropped = isinstance(health, (int, float)) and self.previous_health is not None and health < self.previous_health - 0.2
         disconnected = self.previous_ready is True and not ready
         self.previous_ready = ready

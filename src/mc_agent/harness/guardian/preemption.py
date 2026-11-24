@@ -21,8 +21,6 @@ from mc_agent.harness.guardian._base import (
     ThreatTrigger,
     _TerrainProbeExpired,
     shot_release_confirmed,
-    _inventory_counts_from_raw,
-    ray_wall_blocker,
     SAFE_FOOD_PRIORITY,
     auto_equip_survival_gear,
     water_oxygen_below,
@@ -1225,6 +1223,7 @@ class _PreemptionMixin:
             return None
 
         if not status.get("ready", True) or status.get("alive") is False or status.get("busy"):
+            self._remember_spawn_hurts(status, fresh, time.monotonic())
             return None
         if (snow_recovery := self._recover_freezing_contact(status, fresh)) is not None:
             if "death_or_connection_changed" in snow_recovery["reasons"]:
@@ -1446,6 +1445,7 @@ class _PreemptionMixin:
             or needs_lava_edge_guard
             or needs_cave_prep
         ):
+            self._remember_spawn_hurts(status, fresh, now_b)
             self.previous_health = hp
             return None
 
