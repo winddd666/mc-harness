@@ -710,3 +710,65 @@ def test_unshielded_critical_melee_knockback_rechecks_late_landing(monkeypatch, 
     assert motions == (["control", "move_to"] if landing == "grounded" else [])
     assert bool(retreat["result"].get("respawned")) is (landing == "respawned")
 
+@pytest.mark.parametrize("landing", ["dry", "water", "lava", "new_life", "new_enemy", "drifted", "unknown"])
+def test_critical_armed_melee_retreat_can_resume_from_verified_landing(monkeypatch, landing):
+    from mc_agent.skills.combat_env import yaw_to_unit_xz
+
+    point = [57028.7, 78, -16023.7]
+    zombie = {"id": 44, "name": "zombie", "dist": 2.6, "pos": [57031.3, 78, -16023.7]}
+    status = {
+        "pos": [57029.4, 78.4, -16023.7], "health": 0.23, "food": 20, "dimension": "overworld",
+        "ready": True, "alive": True, "on_ground": False, "last_death": {"t": 1}, "nearest_hostile": zombie,
+    }
+    moves = []
+    yaw = 0.0
+
+    class DrillBot:
+        def call(self, action, body=None, **kwargs):
+            nonlocal yaw
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                hit = {"seq": 1, "type": "hurt", "source": "mob_attack", "source_entity": zombie}
+                return {"events": [hit] if kwargs["params"]["since"] == 0 else []}
+            if action == "inventory":
+                return {"items": [{"name": "stone_sword", "count": 1}, {"name": "bow", "count": 1}]}
+            if action == "get_entities":
+                return {"entities": [status["nearest_hostile"]]}
+            if action == "get_block":
+                return {"name": "stone" if body["pos"][1] < 78 else "air"}
+            if action == "look":
+                yaw = body["yaw"]
+            if action == "control" and body.get("forward"):
+                dx, dz = yaw_to_unit_xz(yaw)
+                status["pos"] = [point[0] + 2.3 * dx, point[1], point[2] + 2.3 * dz]
+                status["nearest_hostile"] = {**zombie, "dist": math.dist(status["pos"], zombie["pos"])}
+                moves.append(status["pos"])
+            assert action in {"control", "look"}
+            return {"ok": True}
+
+    def interrupted_flee(*_args, **_kwargs):
+        status.update(pos=point, on_ground=True, in_water=landing == "water", in_lava=landing == "lava")
+        if landing == "new_life":
+            status["last_death"] = {"t": 2}
+        if landing == "new_enemy":
+            status["nearest_hostile"] = {**zombie, "id": 45}
+        if landing == "drifted":
+            status["pos"] = [point[0] - 0.5, point[1], point[2]]
+        return {
+            "ok": False, "mode": "flee", "reason": "retreat_position_changed",
+            "moved_dist": 0.0, "pos_after": None if landing == "unknown" else point,
+        }
+
+    guard = GenerationGuard(DrillBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard, "_defend_or_flee", interrupted_flee)
+    monkeypatch.setattr(guard.combat_env, "escape_lava", lambda: {"ok": False, "in_lava": True})
+    actions = guard.poll()["actions"]
+
+    assert actions[0]["result"]["reason"] == "retreat_position_changed"
+    if landing == "dry":
+        assert [item["action"] for item in actions] == ["combat_or_flee", "followup_melee_retreat"]
+        assert actions[-1]["ok"] and len(moves) == 1 and moves[0][0] < point[0]
+    else:
+        assert [item["action"] for item in actions[1:]] == (["escape_lava"] if landing == "lava" else [])
+        assert not moves

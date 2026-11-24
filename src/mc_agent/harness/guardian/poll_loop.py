@@ -1379,6 +1379,16 @@ class _PollLoopMixin:
                         else:
                             self._consecutive_flees = 0
                     cf_result = (cf or {}).get("result") or {}
+                    if (
+                        dimension == "overworld" and not has_shield and 0 < hp_val <= 4.0
+                        and hurt_src in MELEE_HURT_SOURCES and cf_result.get("mode") == "flee"
+                        and cf_result.get("reason") == "retreat_position_changed"
+                        and cf_result.get("moved_dist") == 0.0 and cf_result.get("pos_after")
+                        and nh_id is not None and threat.get("id") in (None, nh_id)
+                    ):
+                        resumed = self._disengage_landed_pursuer(status, cf_result["pos_after"], nh_id, max_health=4.0)
+                        if resumed is not None:
+                            actions.append(resumed)
                     wither_cornered = (
                         dimension == "the_nether" and nh_name == "wither_skeleton" and nh_id is not None
                         and already_blocking and has_melee_weapon
