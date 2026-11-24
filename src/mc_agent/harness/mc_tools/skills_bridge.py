@@ -409,27 +409,24 @@ class _SkillsBridgeMixin:
         return self._run_skill(lambda: check_and_stabilize(self.bot))
 
 
-    def _cleanup_mining_inventory_after(self, res: dict[str, Any], budget: float, *, allow_drop: bool) -> None:
+    def _cleanup_mining_inventory_after(
+        self, res: dict[str, Any], budget: float, *, allow_drop: bool, tunnel: bool = False,
+    ) -> None:
         if budget <= 0:
             return
-        cleaned, cleanup = self.skills.clean_mining_inventory(budget, allow_drop=allow_drop)
+        cleaned, cleanup = self.skills.clean_mining_inventory(
+            budget, allow_drop=allow_drop, report_inventory=tunnel, require_slot_pressure=tunnel,
+        )
         if cleaned:
             res["inventory_cleaned"] = cleaned
         if cleanup is not None:
             res["inventory_cleanup"] = cleanup
+            if tunnel and "inventory_after" in res:
+                res["inventory_after_phase"] = "excavation"
             if cleanup.get("pos_after") is not None:
+                if tunnel and res.get("pos_after") != cleanup["pos_after"]:
+                    res["pos_after_excavation"] = res.get("pos_after")
                 res["pos_after"] = cleanup["pos_after"]
-
-
-    def _cleanup_inventory_after(self, res: dict[str, Any], *, skills: MacroSkills) -> None:
-        try:
-            _, cleaned = skills._ensure_free_slots(min_free=3)
-        except Exception:
-            cleaned = []
-        if cleaned:
-            res["inventory_cleaned"] = [
-                {"item": d.get("item"), "count": d.get("count")} for d in cleaned
-            ]
 
 
     def mc_skill_harvest_logs(self, target_logs: int = 4, radius: int = 32) -> str:
@@ -794,6 +791,7 @@ class _SkillsBridgeMixin:
         steps = max(1, min(8, int(steps)))
 
         def tunnel() -> dict[str, Any]:
+            started = time.monotonic()
             budget_s, deadline_imminent = self._clamp_tool_budget(35.0, max_s=35.0)
             if deadline_imminent:
                 return {
@@ -823,14 +821,19 @@ class _SkillsBridgeMixin:
                     "stop_confirmed": session.stop_pending(),
                     "error": {"code": "time_slice", "message": "隧道预算已用尽。请先核对位置和背包，再重新规划。"},
                 }
-            if session is None or (not session.timed_out and result.get("stop_reason") != "time_slice"):
-                if result.get("dug") == []:
-                    cleanup_budget = 8.0 if session is None else min(8.0, session.deadline - time.monotonic())
-                    self._cleanup_mining_inventory_after(result, cleanup_budget, allow_drop=False)
-                else:
-                    self._cleanup_inventory_after(result, skills=skills)
-                if ((session is not None and session.timed_out)
-                        or (result.get("inventory_cleanup") or {}).get("method") == "cleanup_time_budget"):
+            dug = result.get("dug")
+            if (result.get("ok") and isinstance(dug, list) and (dug or result.get("steps_done"))
+                    and (session is None or not session.timed_out)):
+                deadline = session.deadline if session is not None else started + budget_s
+                reason = result.get("stop_reason")
+                self._cleanup_mining_inventory_after(
+                    result, min(8.0, deadline - time.monotonic()),
+                    allow_drop=bool(dug) and reason == "completed", tunnel=True,
+                )
+                cleanup = result.get("inventory_cleanup") or {}
+                if reason == "ore_at_face" and cleanup.get("error") == "cleanup_return_route_active":
+                    cleanup.update(error="cleanup_ore_at_face", message="已停在矿面。可先采矿，之后再找安全位置清理。")
+                if cleanup.get("method") == "cleanup_time_budget":
                     result["cleanup_deadline_hit"] = True
             if session is not None and session.timed_out:
                 session.stop_pending()

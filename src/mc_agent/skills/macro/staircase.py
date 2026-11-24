@@ -112,7 +112,9 @@ from mc_agent.skills.macro._base import (
     _SkillDeadline,
     _SkillBudgetSession,
 )
-from .stair_tools import _confirmed_stair_height_delta, _dig_ascent_cell, _stair_filler, _StairDigStopped
+from .stair_tools import (
+    _check_descent_pickaxe, _confirmed_stair_height_delta, _dig_ascent_cell, _dig_descent_cell, _stair_filler, _StairDigStopped,
+)
 
 
 class _StaircaseMixin:
@@ -472,6 +474,7 @@ class _StaircaseMixin:
                 "stop_reason": "died" if reason in {"death", "dead"} else reason,
                 "pos_after": session.last_status.get("pos"), "last_error": err.info,
                 **({"blocker": {**err.info, "relation": reason}} if "required_tier" in err.info else {}),
+                **({"error": {"code": reason, "message": err.info["message"]}} if reason == "tool_tier_insufficient" else {}),
             }
         except _StairDeadline:
             parent_budget_spent = parent_limits_first_dig and time.monotonic() >= session.deadline
@@ -718,7 +721,7 @@ class _StaircaseMixin:
             return None
 
         def _equip_best_pick() -> None:
-            best_pick, _ = _best_pickaxe_in_inv(_inventory_counts(self.bot))
+            best_pick, self.bot.pickaxe_tier = _best_pickaxe_in_inv(_inventory_counts(self.bot))
             if best_pick:
                 try:
                     self.bot.call("equip", {"item": best_pick, "slot": "hand"})
@@ -779,11 +782,6 @@ class _StaircaseMixin:
 
         if v_key == "down":
             _equip_best_pick()
-            # BUG-041: keep the selected tier for the descent timeout diagnostic.
-            try:
-                self.bot.pickaxe_tier = _best_pickaxe_in_inv(_inventory_counts(self.bot))[1]
-            except (ApiError, httpx.HTTPError, TypeError, ValueError):
-                self.bot.pickaxe_tier = None
         st0 = self.bot.status()
         pos_before = st0.get("pos") or [0.0, 64.0, 0.0]
         steps_done = 0
@@ -867,6 +865,8 @@ class _StaircaseMixin:
                 _equip_best_pick()
 
             st = self.bot.status()
+            if v_key == "down" and self.bot.pickaxe_tier == 0 and isinstance(st.get("held"), dict):
+                self.bot.pickaxe_tier = PICKAXE_TIERS.get(_clean_block(st["held"].get("name")), 0)
             pos = st.get("pos") or pos_before
             bx, by, bz = math.floor(float(pos[0])), math.floor(float(pos[1])), math.floor(float(pos[2]))
             nx, nz = bx + dx, bz + dz
@@ -906,6 +906,8 @@ class _StaircaseMixin:
                 stop_reason = "undiggable_block"
                 break
             if head_here not in air_set:
+                if v_key == "down":
+                    _check_descent_pickaxe(self.bot, [bx, by + 1, bz], head_here)
                 adj_head = _find_adjacent_fluid([[bx, by + 1, bz]])
                 if adj_head is not None:
                     blocker_info = adj_head
@@ -915,7 +917,7 @@ class _StaircaseMixin:
                     if v_key == "up":
                         _dig_ascent_cell(self.bot, [bx, by + 1, bz], head_here)
                     else:
-                        self.bot.call("dig", {"pos": [bx, by + 1, bz], "collect": True, "stop_on": ["death"]})
+                        _dig_descent_cell(self.bot, [bx, by + 1, bz], head_here)
                     dug_count += 1
                 except ApiError as err:
                     last_error = {"code": err.code, "message": err.message, "pos": [bx, by + 1, bz]}
@@ -954,6 +956,8 @@ class _StaircaseMixin:
                     if sb in fluid_or_bedrock:
                         hit_safety = {"pos": sc, "block": sb, "relation": "in_path"}
                         break
+                    if sc[1] <= by + 1:
+                        _check_descent_pickaxe(self.bot, sc, sb)
                 if hit_safety is not None:
                     blocker_info = hit_safety
                     stop_reason = "fluid_or_bedrock"
@@ -984,7 +988,7 @@ class _StaircaseMixin:
                         break
                     if dname not in air_set:
                         try:
-                            self.bot.call("dig", {"pos": dpos, "collect": True})
+                            _dig_descent_cell(self.bot, dpos, dname, stop_on_death=False)
                             dug_count += 1
                         except ApiError as err:
                             last_error = {"code": err.code, "message": err.message, "pos": dpos}
@@ -1000,8 +1004,7 @@ class _StaircaseMixin:
                                     dig_failed = True
                                     break
                                 try:
-                                    self.bot.last_dig_block = _block_name(dpos)
-                                    self.bot.call("dig", {"pos": dpos, "collect": True, "stop_on": ["death"]})
+                                    _dig_descent_cell(self.bot, dpos, remaining_block)
                                     dug_count += 1
                                 except ApiError as err:
                                     last_error = {"code": err.code, "message": err.message, "pos": dpos}
@@ -1031,7 +1034,7 @@ class _StaircaseMixin:
                                 hb = _block_name(hpos)
                                 if hb not in air_set and hb not in fluid_or_bedrock:
                                     try:
-                                        self.bot.call("dig", {"pos": hpos, "collect": True, "stop_on": ["death"]})
+                                        _dig_descent_cell(self.bot, hpos, hb)
                                         dug_count += 1
                                     except ApiError:
                                         pass

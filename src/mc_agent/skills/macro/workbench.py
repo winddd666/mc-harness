@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from copy import copy
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +17,7 @@ from ._base import (
     PICKAXE_TIERS,
     STAIR_FILLER_BLOCKS,
     _cached_block_name,
+    _clean_block,
     _inventory_counts,
     _SkillBudgetSession,
     _SkillDeadline,
@@ -289,6 +291,7 @@ class _WorkbenchMixin:
         if stance is None:
             return None
         dim, _, x, y, z = stance
+        mining_workbench = not furnace and dim == "overworld" and getattr(self.bot, "_mining_deadline", None) is not None
         origin = status["pos"]
         engine = self._mining_in_dimension(status)
         occupied = _hitbox_columns(origin[0], origin[2])
@@ -321,7 +324,7 @@ class _WorkbenchMixin:
             if floor == "unknown" or floor in HAZARD_BLOCK_TYPES or not _is_solid_ground(floor):
                 continue
             block = _cached_block_name(self.bot, *target, cache)
-            if y >= 55 and block not in _AIR:
+            if (y >= 55 or mining_workbench) and block not in _AIR:
                 continue
             if ty > y and (
                 block not in _AIR or _cached_block_name(self.bot, tx, ty + 1, tz, cache) not in _POCKET_TERRAIN | {"bedrock"}
@@ -329,7 +332,7 @@ class _WorkbenchMixin:
                 continue
             if block not in _AIR and (narrow or block not in _POCKET_TERRAIN or floor not in _POCKET_TERRAIN):
                 continue
-            if furnace and self._furnace_blocks_passage((tx, ty, tz), cache):
+            if (furnace or mining_workbench) and self._furnace_blocks_passage((tx, ty, tz), cache):
                 continue
             if not terrain.has_los(origin, (tx + 0.5, ty, tz + 0.5), dst_height=0.85)["clear"]:
                 continue
@@ -539,7 +542,97 @@ class _WorkbenchMixin:
             and attempt.before - attempt.after == 1
         ):
             self._remember_crafting_table_placement(pos, temporary_tables, status)
+            if temporary_tables is not None and pos in temporary_tables and getattr(self.bot, "_mining_deadline", None) is not None:
+                if life := self._mining_workbench_life(status):
+                    cell = tuple(pos)
+                    self._pending_mining_workbenches[cell] = life
+                    if self._dfs_workbench_reports is not None:
+                        self._dfs_workbench_reports[cell] = {
+                            "pos": pos, "removed": False, "recovered": 0, "error": "cleanup_deferred",
+                        }
             return {"ok": True, "reused": False, "pos": pos, "verified_temporary": True}
         if attempt.reported_pos in (None, pos) and attempt.observed_block in _AIR and attempt.after == attempt.before:
             del records[stance]
         return attempt.retry_required()
+
+    @staticmethod
+    def _mining_workbench_life(status: dict[str, Any]) -> tuple[str, str] | None:
+        if not status.get("dimension") or status.get("alive") is False:
+            return None
+        # The API omits last_death in the first life.
+        return normalize_dimension(status["dimension"]), str(status.get("last_death"))
+
+    def _retry_mining_workbench_cleanup(self, budget: float, geofence: Any) -> dict[str, Any]:
+        session = _SkillBudgetSession(self.bot, budget, single_attempt=True)
+        scoped = copy(self)
+        scoped.bot = session
+        if geofence is not None:
+            scoped.geofence = geofence
+        cell = next(iter(self._pending_mining_workbenches))
+        try:
+            status = session.status()
+            if status.get("pos"):
+                cell = min(self._pending_mining_workbenches, key=lambda pos: math.dist(status["pos"][:3], pos))
+            return scoped._recover_mining_workbench(cell, status=status)
+        except (ApiError, _SkillDeadline, httpx.HTTPError) as error:
+            session.stop_pending()
+            return {"pos": list(cell), "removed": False, "recovered": 0, "error": getattr(error, "code", "cleanup_deferred")}
+
+    def _recover_mining_workbench(
+        self, cell: tuple[int, int, int], *, status: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        pending = self._pending_mining_workbenches
+        life = pending[cell]
+        pos = list(cell)
+        row = {"pos": pos, "removed": False, "recovered": 0}
+        if status is None:
+            status = self.bot.status()
+        observed_life = self._mining_workbench_life(status)
+        if status.get("alive") is False or (observed_life is not None and observed_life != life):
+            pending.pop(cell, None)
+            return {**row, "error": "life_or_dimension_changed"}
+        stance = self._workbench_stance(status)
+        if observed_life is None or stance is None or status.get("ready") is False or status.get("busy"):
+            return {**row, "error": "cleanup_unsafe_stance"}
+        x, y, z = cell
+        origin = status["pos"]
+        center = [x + 0.5, y, z + 0.5]
+        if math.dist(origin[:3], center) > 4.0:
+            return {**row, "error": "cleanup_out_of_reach"}
+        if cell in self.protected_positions or (self.geofence and self.geofence.check_point(x + 0.5, z + 0.5, action="mc_dig")):
+            return {**row, "error": "cleanup_protected"}
+        if not CombatEnv(self.bot).has_los(origin, center, dst_height=0.85)["clear"]:
+            return {**row, "error": "cleanup_not_visible"}
+        before = _inventory_counts(self.bot).get("crafting_table", 0)
+        live = self.bot.status()
+        if live.get("busy") or live.get("ready") is False or self._workbench_stance(live) != stance:
+            return {**row, "error": "cleanup_stance_changed"}
+        if y == stance[3] - 1 and (x, z) in _hitbox_columns(live["pos"][0], live["pos"][2]):
+            return {**row, "error": "cleanup_workbench_is_footing"}
+        block = self.bot.call("get_block", {"pos": pos})
+        name = _clean_block(block.get("name") or block.get("block"))
+        if name != "crafting_table":
+            if name and name != "unknown":
+                pending.pop(cell, None)
+            return {**row, "observed_block": name}
+        dug = self.bot.call("dig", {"pos": pos, "collect": True, "stop_on": ["hurt", "death"]})
+        row["removed"] = _clean_block(dug.get("dug")) == "crafting_table"
+        if row["removed"]:
+            pending.pop(cell, None)
+            if self._dfs_workbench_reports is not None and cell in self._dfs_workbench_reports:
+                self._dfs_workbench_reports[cell] = {**row, "error": "recovery_unconfirmed"}
+            records = self._workbench_placements()
+            if stance in records and records[stance].pos == cell:
+                records.pop(stance, None)
+        if cause := dug.get("interrupted_by"):
+            return {**row, "error": cause}
+        if row["removed"]:
+            try:
+                after = _inventory_counts(self.bot).get("crafting_table", 0)
+                if self._mining_workbench_life(self.bot.status()) == life:
+                    row["recovered"] = min(1, max(0, after - before))
+                else:
+                    row["error"] = "life_or_dimension_changed"
+            except (ApiError, _SkillDeadline, httpx.HTTPError) as error:
+                row["error"] = getattr(error, "code", "recovery_unconfirmed")
+        return row

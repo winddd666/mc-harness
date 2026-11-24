@@ -69,6 +69,24 @@ class _StairDigStopped(Exception):
         self.info = {"code": code, "pos": pos, "block": block, **details}
 
 
+def _check_descent_pickaxe(bot: _StairSession, pos: list[int], block: str) -> None:
+    if bot.pickaxe_tier == 0 and (block in BLOCK_MIN_PICKAXE_TIER or block in _ROCK or block in _DIAMOND_ONLY):
+        required = PICKAXE_TIERS["diamond_pickaxe"] if block in _DIAMOND_ONLY else BLOCK_MIN_PICKAXE_TIER.get(block, 1)
+        raise _StairDigStopped(
+            "tool_tier_insufficient", pos, block, current_tier=0, required_tier=required,
+            message=f"下挖 {block} 需要镐。请先装备合适的镐，或换到泥土等可徒手挖掘的路线。",
+        )
+
+
+def _dig_descent_cell(bot: _StairSession, pos: list[int], block: str, *, stop_on_death: bool = True) -> None:
+    _check_descent_pickaxe(bot, pos, block)
+    bot.last_dig_block = block
+    body = {"pos": pos, "collect": True}
+    if stop_on_death:
+        body["stop_on"] = ["death"]
+    bot.call("dig", body)
+
+
 def _dig_ascent_cell(bot: _StairSession, pos: list[int], block: str, *, pillar: bool = False) -> None:
     # Mining uses the same inventory slot and durability schema. Import at runtime
     # because its base imports the public macro skills module.

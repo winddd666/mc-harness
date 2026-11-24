@@ -613,9 +613,11 @@ def test_sync_iron_smelt_takes_ready_pick_material_before_an_oversized_batch_fin
 
     monkeypatch.setattr(time, "sleep", sleep)
     furnace = [356940, 12, 404128]
+    table = [356939, 12, 404129]
     bag = {"raw_iron": 11, "coal": 2, "stick": 2, "crafting_table": 1}
     unprocessed = produced = 0
     writes = []
+    held = {}
     views = 0
 
     def window():
@@ -634,9 +636,20 @@ def test_sync_iron_smelt_takes_ready_pick_material_before_an_oversized_batch_fin
         if route == "status":
             result = {"pos": [356939.5, 12, 404128.5], "dimension": "overworld", "health": 20, "food": 20}
         elif route == "inventory":
-            result = {"items": [{"name": item, "count": n} for item, n in bag.items() if n], "empty_slots": 21}
+            result = {"items": [{"name": item, "count": n} for item, n in bag.items() if n], "empty_slots": 21, "held": held}
         elif route == "find_blocks":
-            result = {"blocks": [{"pos": furnace, "dist": 1}]}
+            types = json.loads(request.content)["types"]
+            result = {"blocks": [{"pos": table if types == ["crafting_table"] else furnace, "dist": 1}]}
+        elif route == "craft":
+            assert json.loads(request.content) == {"item": "iron_pickaxe", "count": 1}
+            assert bag["iron_ingot"] == 3 and bag["stick"] == 2
+            bag.update(iron_ingot=0, stick=0, iron_pickaxe=1)
+            result = {"crafted": "iron_pickaxe", "gained": 1}
+        elif route == "equip":
+            assert json.loads(request.content) == {"item": "iron_pickaxe", "slot": "hand"}
+            assert bag["iron_pickaxe"] == 1
+            held.update(name="iron_pickaxe", count=1)
+            result = {"held": held}
         elif route == "stop":
             result = {"released": False}
         else:
@@ -668,11 +681,15 @@ def test_sync_iron_smelt_takes_ready_pick_material_before_an_oversized_batch_fin
     with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
         tools = McToolset(bot)
         partial = json.loads(tools.mc_skill_smelt("raw_iron", count=11))
-        assert partial["error"] == "partial_smelt" and partial["furnace_state"] == "processing"
+        assert partial["ok"] and "error" not in partial and partial["furnace_state"] == "processing"
+        assert partial["batch_complete"] is False and partial["remaining_count"] == 8
         assert partial["collected"] == [{"name": "iron_ingot", "count": 3}]
         assert partial["enough_for_iron_pickaxe"] is True and now == 34.0
         assert tools.world_memory.get_in_conversion_counts() == {"iron_ingot": 8}
         assert bag["iron_ingot"] == 3 and bag["raw_iron"] == 0 and unprocessed == 8
+        crafted = json.loads(tools.mc_skill_craft_gear("iron_pickaxe"))
+        assert crafted["ok"] and crafted["gained"] == 1 and crafted["equipped_slot"] == "hand"
+        assert tools.world_memory.get_in_conversion_counts() == {"iron_ingot": 8}
 
         produced, unprocessed = unprocessed, 0
         final = json.loads(tools.mc_skill_smelt("raw_iron", count=11))
@@ -681,7 +698,7 @@ def test_sync_iron_smelt_takes_ready_pick_material_before_an_oversized_batch_fin
         assert tools.world_memory.get_in_conversion_counts() == {}
 
     assert [ops[0]["op"] for ops in writes] == ["put", "take", "take"]
-    assert bag["iron_ingot"] == 11 and bag["stick"] == 2 and bag["crafting_table"] == 1
+    assert bag["iron_ingot"] == 8 and bag["iron_pickaxe"] == 1 and bag["crafting_table"] == 1
 
 
 def test_smelt_collect_survives_read_timeout() -> None:

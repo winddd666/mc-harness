@@ -118,6 +118,22 @@ _CRAFT_DEATH_CODES = ("death", "dead")
 _CRAFT_INTERRUPTION_CODES = (*_CRAFT_DEATH_CODES, "hurt", "interrupted", "not_connected", "action_quarantined")
 
 
+def _smelt_recipe_guidance(item: str, count: int, inventory: dict[str, int]) -> dict[str, Any] | None:
+    inputs = [raw for raw, output in SMELT_OUTPUTS.items() if output == item]
+    if not inputs:
+        return None
+    source = max(inputs, key=lambda raw: inventory.get(raw, 0))
+    return {
+        "ok": False, "error": "no_recipe", "requires_replan": True,
+        "item": item, "smelt_inputs": inputs,
+        "next_actions": [{"name": "mc_skill_smelt", "arguments": {"input_item": source, "count": count}}],
+        "message": (
+            f"可以用熔炉将 {source} 烧制为 {item}："
+            f"准备原料和燃料后调 mc_skill_smelt(input_item='{source}', count={count})。"
+        ),
+    }
+
+
 class _CraftingMixin:
     def craft_gear(
         self,
@@ -136,8 +152,9 @@ class _CraftingMixin:
         session = scoped.bot if isinstance(scoped.bot, _SkillBudgetSession) else None
         deadline = session.deadline if session else None
         temporary_tables: list[list[int]] = []
+        storage: dict[str, Any] = {}
         try:
-            result = scoped._craft_gear(item, count, temporary_tables)
+            result = scoped._craft_gear(item, count, temporary_tables, storage)
         except (_SkillDeadline, httpx.TimeoutException):
             if not owns_budget:
                 raise
@@ -152,14 +169,20 @@ class _CraftingMixin:
             if session is not None:
                 session.deadline = deadline
 
+        if storage:
+            result["inventory_cleanup"] = {**storage, **(result.get("inventory_cleanup") or {})}
+            if storage.get("stored"):
+                result["inventory_cleaned"] = storage["stored"]
         requested_item = resolve_item_alias(item)
+        requested_slot = "torso" if equip_slot == "chest" else equip_slot
+        equip_owned_armor = (
+            requested_slot in ("head", "torso", "legs", "feet")
+            and DEFAULT_EQUIP_SLOTS.get(requested_item) == requested_slot
+        )
         inventory = result.get("inventory")
         if (
             result.get("error") == "missing_ingredients"
-            and (
-                requested_item in _REUSABLE_CRAFT_ITEMS
-                or (bool(equip_slot) and requested_item in DEFAULT_EQUIP_SLOTS)
-            )
+            and (requested_item in _REUSABLE_CRAFT_ITEMS or equip_owned_armor)
             and isinstance(inventory, dict)
         ):
             owned = int(inventory.get(requested_item, 0))
@@ -279,6 +302,14 @@ class _CraftingMixin:
             row: dict[str, Any] = {"pos": pos, "removed": False, "recovered": 0}
             cleanup.append(row)
             try:
+                cell = tuple(pos)
+                if getattr(self.bot, "_mining_deadline", None) is not None and cell in self._pending_mining_workbenches:
+                    row.update(self._recover_mining_workbench(cell))
+                    if self._dfs_workbench_reports is not None:
+                        self._dfs_workbench_reports[cell] = row
+                    if row.get("error") in _CRAFT_INTERRUPTION_CODES:
+                        break
+                    continue
                 pending = self._workbench_placements()
                 tracked = [
                     stance for stance, attempt in pending.items()
@@ -381,9 +412,48 @@ class _CraftingMixin:
                 }
 
 
-    def _craft_gear(self, item: str, count: int, temporary_tables: list[list[int]]) -> dict[str, Any]:
+    def _stash_for_crafting(self, inv: dict[str, Any], materials: dict[str, int]) -> dict[str, Any]:
+        if not self._placed_storage or getattr(self.bot, "_mining_deadline", None) is not None:
+            return {}
+        counts = _inventory_counts_from_raw(inv)
+        if _compute_empty_slots(inv) >= 5 and not any(counts.get(item, 0) > cap for item, cap in _MINING_RETENTION_CAPS.items()):
+            return {}
+        budget = 6.0
+        bot = self.bot
+        while isinstance(bot, _SkillBudgetSession):
+            budget = min(budget, bot.deadline - time.monotonic() - 1.0)
+            bot = bot.bot
+        if budget <= 0:
+            return {}
+        session = _SkillBudgetSession(bot, budget, single_attempt=True)
+        scoped = copy(self)
+        scoped.bot = session
+        try:
+            status = session.status()
+            if status.get("alive") is False or status.get("ready") is False:
+                return {"method": "no_safe_storage", "error": "storage_life_changed"}
+            if not status.get("dimension") or status.get("on_ground") is not True or status.get("busy"):
+                return {}
+            stored, receipt = scoped._stash_mining_clutter(
+                session.inventory(), 5, status=status, station_materials=materials,
+            )
+            return {**receipt, "stored": stored}
+        except (_SkillDeadline, httpx.TimeoutException):
+            if session.pending_action and not session.stop_pending():
+                return {"method": "no_safe_storage", "error": "storage_action_unconfirmed"}
+            return {"method": "cleanup_time_budget"}
+        except (ApiError, httpx.HTTPError) as error:
+            return {"method": "cleanup_failed", "error": getattr(error, "code", type(error).__name__)}
+
+
+    def _craft_gear(
+        self, item: str, count: int, temporary_tables: list[list[int]], storage: dict[str, Any],
+    ) -> dict[str, Any]:
         item = _canonical_plank_recipe(resolve_item_alias(item))
         count = max(1, min(64, count))
+        if item.startswith("cooked_") or item == "baked_potato":
+            if guidance := _smelt_recipe_guidance(item, count, {}):
+                return guidance
         inv_raw, initial = _inventory_snapshot_and_counts(self.bot)
         if item == "golden_boots" and count == 1 and initial.get(item, 0) > 0:
             return {"ok": True, "already_owned": True, "item": item, "owned_count": initial[item], "gained": 0}
@@ -458,8 +528,16 @@ class _CraftingMixin:
             inv_raw = None  # Preparing a table can change the inventory.
 
         station_materials = _reserved_craft_materials(item, count)
+        inv_raw = inv_raw if inv_raw is not None else self.bot.inventory()
+        materials_to_keep = _merge_counts(station_materials.copy(), self._smelt_inventory_reserve)
+        storage.update(self._stash_for_crafting(inv_raw, materials_to_keep))
+        storage_error = storage.get("error")
+        if storage_error in (*_CRAFT_INTERRUPTION_CODES, "storage_life_changed", "storage_action_unconfirmed"):
+            return {"ok": False, "error": storage_error, "requires_replan": True}
+        if storage:
+            inv_raw = self.bot.inventory()
         inv_raw, pre_dropped = self._ensure_free_slots(
-            min_free=5, inv_snapshot=inv_raw, station_materials=station_materials,
+            min_free=5, inv_snapshot=inv_raw, station_materials=station_materials, trim_excess=False,
         )
         # Only pre-craft sticks/planks up front if we might need them; let server check exact 3x3 items.
         try:
@@ -527,6 +605,8 @@ class _CraftingMixin:
         try:
             craft_res = self._craft_with_overworld_workbench_recovery(item, count, table_res)
         except ApiError as err:
+            if err.code == "no_recipe" and (guidance := _smelt_recipe_guidance(item, count, prepared)):
+                return guidance
             if err.code == "missing_ingredients" and "server placed no result" in err.message:
                 return self._classify_craft_no_result(item, count, prepared, err.message)
             if err.code == "inventory_full":
@@ -549,7 +629,7 @@ class _CraftingMixin:
             ):
                 try:
                     if "server placed no result" in err.message:
-                        self._ensure_free_slots(min_free=6, station_materials=station_materials)
+                        self._ensure_free_slots(min_free=6, station_materials=station_materials, trim_excess=False)
                     reserve = planks_needed if item == "wooden_pickaxe" else 0
                     if table_res and table_res.get("dimension") == "the_nether" and err.code in _WORKBENCH_OPEN_ERRORS:
                         craft_res = self._recover_nether_craft(item, count, table_res, err, temporary_tables, reserve)
@@ -564,6 +644,8 @@ class _CraftingMixin:
                                 return new_table
                         craft_res = self._safe_craft(item, count)
                 except ApiError as retry_err:
+                    if retry_err.code == "no_recipe" and (guidance := _smelt_recipe_guidance(item, count, prepared)):
+                        return guidance
                     if retry_err.code == "missing_ingredients" and "server placed no result" in retry_err.message:
                         return self._classify_craft_no_result(item, count, prepared, retry_err.message)
                     nether_workbench = table_res and table_res.get("dimension") == "the_nether"
@@ -586,7 +668,10 @@ class _CraftingMixin:
         nested_drops = out_craft.pop("auto_dropped", None)
         attempts = pre_dropped + (nested_drops if isinstance(nested_drops, list) else [])
         if attempts:
-            self._reconcile_craft_drops(out_craft, attempts, initial, station_materials)
+            before_drops = initial.copy()
+            for row in storage.get("stored", []):
+                before_drops[row["item"]] = max(0, before_drops.get(row["item"], 0) - row["count"])
+            self._reconcile_craft_drops(out_craft, attempts, before_drops, station_materials)
         return out_craft
 
     def _reconcile_craft_drops(

@@ -35,6 +35,7 @@ from mc_agent.skills.macro._base import (
     _SkillDeadline,
     _SkillBudgetSession,
 )
+from .smelt_receipt import _partial_iron_handoff
 
 
 class _SmeltingMixin:
@@ -799,7 +800,7 @@ class _SmeltingMixin:
                     "message": "熔炼准备未在预算内确认。请先用 mc_window_view 检查炉内原料和燃料，再决定是否补料。",
                 }
             result = self._partial_smelt(session.progress)
-        if result.get("error") == "partial_smelt":
+        if result.get("error") == "partial_smelt" or result.get("batch_complete") is False:
             result["elapsed_s"] = round(time.monotonic() - started, 2)
         return result
 
@@ -1182,7 +1183,7 @@ class _SmeltingMixin:
         if pre_dropped:
             session.progress["auto_dropped"] = pre_dropped
         if sum(row["count"] for row in collected if expected is None or row["name"] == expected) < smelt_n:
-            return self._partial_smelt(session.progress, session)
+            return _partial_iron_handoff(self._partial_smelt(session.progress, session))
         if furnace_pos is not None and dim is not None:
             cleanup = self._reclaim_empty_temporary_furnace(session, furnace_pos, dim)
             if cleanup:

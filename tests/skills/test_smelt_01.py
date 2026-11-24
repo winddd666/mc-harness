@@ -615,7 +615,11 @@ def test_skill_smelt_collects_partial_output_within_tool_budget(monkeypatch, epi
 
 @pytest.mark.parametrize("state,ready,taken,after,stock,refill", [
     ("processing", 4, 4, (2, 1, 0, True), {}, None),
+    ("processing", 3, 3, (3, 0, 0, True), {}, None),
+    ("processing", 2, 2, (4, 1, 0, True), {}, None),
+    ("output_ready", 3, 3, (2, 1, 1, True), {}, None),
     ("output_ready", 4, 4, (0, 0, 2, False), {}, None),
+    ("needs_fuel", 4, 4, (2, 0, 0, False), {}, None),
     ("needs_fuel", 1, 1, (2, 0, 0, False), {"stick": 6, "crafting_table": 1}, ("stick", 4)),
     ("needs_fuel", 1, 1, (2, 0, 0, False), {"stick": 3, "crafting_table": 1}, None),
     ("needs_fuel", 1, 1, (2, 0, 0, False), {"stick": 5}, None),
@@ -634,7 +638,7 @@ def test_partial_iron_smelt_reports_last_furnace_state_and_confirmed_pick_materi
     monkeypatch.setattr(time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
     furnace = [219410, 16, 152022]
     fuel = "coal"  # The simulated furnace can stop after an initially funded batch was loaded.
-    load_count = 3 if state == "needs_fuel" else 6
+    load_count = 3 if state == "needs_fuel" and ready == 1 else 6
     bag = {"raw_iron": load_count, fuel: 1}
     writes = []
 
@@ -692,7 +696,13 @@ def test_partial_iron_smelt_reports_last_furnace_state_and_confirmed_pick_materi
         result = json.loads(tools.mc_skill_smelt("raw_iron", count=load_count, fuel_item=fuel))
         assert tools.world_memory.get_in_conversion_counts() == {"iron_ingot": load_count - taken}
 
-    assert result["error"] == "partial_smelt" and result["furnace_state"] == state
+    can_use_iron = taken >= 3 and after is not None and after[0] > 0 and after[3] is True
+    assert result["ok"] is can_use_iron and result["furnace_state"] == state
+    if can_use_iron:
+        assert "error" not in result and result["batch_complete"] is False
+        assert result["remaining_count"] == load_count - taken
+    else:
+        assert result["error"] == "partial_smelt"
     assert result["elapsed_s"] == round(clock[0], 2) <= 10
     assert len(writes) == 2 and bag["iron_ingot"] == taken and bag["raw_iron"] == 0
     assert result["collected"] == ([{"name": "iron_ingot", "count": taken}] if taken else [])
