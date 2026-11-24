@@ -244,6 +244,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
             inv = self.bot.inventory()
             if not isinstance(inv, dict):
                 return {}, dropped
+            if exact_retention:
+                break  # Reconcile once before any later retention drop is considered.
         return inv, dropped
 
 
@@ -283,6 +285,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
     def _stash_mining_clutter(
         self, inv: dict[str, Any], min_free: int, *, status: dict[str, Any] | None = None,
         station_materials: dict[str, int] | None = None,
+        report_inventory: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         before = _inventory_counts_from_raw(inv)
         free = _compute_empty_slots(inv)
@@ -302,6 +305,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
             )
             needed -= max(0, occupied - math.ceil((before[item] - count) / 64))
         result: dict[str, Any] = {"method": "no_safe_storage", "empty_slots": free}
+        if report_inventory:
+            result.update(inventory_before=before, empty_slots_before=free)
         if not planned:
             result["method"] = "no_clutter"
             return [], result
@@ -426,11 +431,14 @@ class _InventoryStationMixin(_WorkbenchMixin):
             return [], {**result, "error": "storage_life_changed"}
         if not isinstance(inventory.get("items"), list):
             return [], {**result, "error": "storage_transfer_unconfirmed"}
-        bag_removed = _positive_inv_delta(_inventory_counts_from_raw(inventory), before)
+        after = _inventory_counts_from_raw(inventory)
+        bag_removed = _positive_inv_delta(after, before)
         box_added = _positive_inv_delta(starting, ending) if ending is not None else {}
         amounts = {name: min(n, bag_removed.get(name, 0), box_added.get(name, 0)) for name, n in planned.items()}
         actual = [{"item": name, "count": n} for name, n in amounts.items() if n > 0]
         result["empty_slots"] = _compute_empty_slots(inventory)
+        if "inventory_before" in result:
+            result.update(inventory_after=after, slots_freed=max(0, result["empty_slots"] - result["empty_slots_before"]))
         if not actual:
             uncertain = reported_put or ending is None or any(name in bag_removed or name in box_added for name in planned)
             result["error"] = "storage_transfer_unconfirmed" if uncertain else (error or "storage_transfer_unconfirmed")
@@ -462,7 +470,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
 
 
     def clean_mining_inventory(
-        self, max_duration_s: float, *, allow_drop: bool = True,
+        self, max_duration_s: float, *, allow_drop: bool = True, report_inventory: bool = False,
+        require_slot_pressure: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
         session = _SkillBudgetSession(self.bot, max_duration_s, single_attempt=True)
         scoped = copy(self)
@@ -471,15 +480,19 @@ class _InventoryStationMixin(_WorkbenchMixin):
             inv = session.inventory()
             counts = _inventory_counts_from_raw(inv)
             over_cap = any(counts.get(item, 0) > cap for item, cap in _MINING_RETENTION_CAPS.items())
-            if _compute_empty_slots(inv) >= 3 and not over_cap:
+            needs_space = _compute_empty_slots(inv) < 3
+            if not needs_space and not over_cap:
                 return [], None
             status = session.status()
-            stored, detail = scoped._stash_mining_clutter(inv, 3, status=status)
-            if not over_cap or stored or detail.get("method") != "no_safe_storage" or detail.get("error"):
+            stored, detail = scoped._stash_mining_clutter(inv, 3, status=status, report_inventory=report_inventory)
+            needs_drop = over_cap or (require_slot_pressure and needs_space)
+            if not needs_drop or stored or detail.get("method") != "no_safe_storage" or detail.get("error"):
                 return stored, detail
             if not allow_drop:
                 return [], {**detail, "error": "cleanup_return_route_active",
                             "message": "仍在沿矿道回撤。可先箱存超量方块，抵达井口并确认能安全离开掉落范围后再丢弃。"}
+            if require_slot_pressure and not needs_space:
+                return [], {**detail, "error": "cleanup_space_available", "message": "还有空格，可继续作业，等找到安全容器再存放。"}
             yaw = status.get("yaw")
             origin = status.get("pos")
             if (
@@ -566,7 +579,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
             not motion.get("interrupted_by") and position and live.get("on_ground") is True
             and not live.get("in_water") and not live.get("in_lava") and math.dist(position[:3], goal) <= 0.65
         )
-        removed = _positive_inv_delta(_inventory_counts_from_raw(after), before)
+        after_counts = _inventory_counts_from_raw(after)
+        removed = _positive_inv_delta(after_counts, before)
         requested: dict[str, int] = {}
         for row in dropped:
             requested[row["item"]] = requested.get(row["item"], 0) + row["count"]
@@ -579,6 +593,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
             if returned > 0:
                 rebounded.append({"item": item, "count": returned})
         receipt["empty_slots"] = _compute_empty_slots(after)
+        if "inventory_before" in receipt:
+            receipt.update(inventory_after=after_counts, slots_freed=max(0, receipt["empty_slots"] - receipt["empty_slots_before"]))
         if rebounded:
             receipt["rebounded"] = rebounded
         if verified and not departed:

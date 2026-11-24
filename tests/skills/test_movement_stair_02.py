@@ -424,18 +424,21 @@ def test_staircase_tool_shares_episode_budget_with_direction_and_fence_probes(mo
     assert ("get_block" in paths) is (direction is None)
 
 
-@pytest.mark.parametrize("case", ["transit", "storage", "excavation"])
+@pytest.mark.parametrize("case", ["transit", "storage", "excavation", "rebound", "no_debit", "blocked", "ore_at_face", "roomy", "space_only"])
 def test_tunnel_cleanup_keeps_existing_routes_clear(case) -> None:
     from mc_agent.harness.mc_tools import McToolset
 
     position = [1000.5, -56, 1000.5]
+    excavation_pos = position.copy()
     chest = [1000, -56, 1001]
     bag, stored = 224, 0
+    item = "granite" if case == "space_only" else "cobbled_deepslate"
+    protected = [] if case in {"storage", "roomy"} else [{"name": "iron_shovel", "count": 1}] * 30
     writes = []
 
     def window():
         return {"window": "generic_9x3", "sections": {
-            "container": [{"name": "cobbled_deepslate", "count": stored}] if stored else [],
+            "container": [{"name": item, "count": stored}] if stored else [],
         }}
 
     def handler(request):
@@ -445,12 +448,12 @@ def test_tunnel_cleanup_keeps_existing_routes_clear(case) -> None:
         if path == "status":
             result = {"pos": position, "yaw": 1.0, "on_ground": True, "dimension": "overworld"}
         elif path == "inventory":
-            result = {"items": [
-                {"name": "cobbled_deepslate", "count": min(64, bag - offset)} for offset in range(0, bag, 64)
+            result = {"items": protected + [
+                {"name": item, "count": min(64, bag - offset)} for offset in range(0, bag, 64)
             ]}
         elif path == "get_block":
             pos = body["pos"]
-            name = "stone" if pos[1] < -56 else "air"
+            name = "stone" if pos[1] < -56 or case == "blocked" else "air"
             result = {"name": "chest" if case == "storage" and pos == chest else name}
         elif path == "view":
             assert case == "storage" and body["target"]["pos"] == chest
@@ -464,17 +467,29 @@ def test_tunnel_cleanup_keeps_existing_routes_clear(case) -> None:
             result = {"window": window()}
         elif path == "drop":
             writes.append(path)
-            assert body["item"] == "cobbled_deepslate"
-            bag -= body["count"]
+            assert body["item"] == item
+            if case != "no_debit":
+                bag -= body["count"]
             result = {}
+        elif path == "look":
+            writes.append(path)
+            if case == "rebound" and body["yaw"] == 1.0:
+                bag = 224
+            result = {}
+        elif path == "move_to":
+            writes.append(path)
+            position[:] = [body[axis] for axis in ("x", "y", "z")]
+            result = {"pos": position}
         else:
             raise AssertionError(path)
         return httpx.Response(200, json={"ok": True, "result": result})
 
     def tunnel_slice(*args, **kwargs):
         return {"ok": True, "steps_done": 8, "pos_before": [1000.5, -56, 1008.5],
-                "pos_after": position.copy(), "gained": {"cobbled_deepslate": 32},
-                "dug": [[1000, -56, 1000]] if case == "excavation" else []}
+                "pos_after": position.copy(), "gained": {item: 32},
+                "stop_reason": "ore_at_face" if case == "ore_at_face" else "completed",
+                "inventory_after": {item: 224},
+                "dug": [] if case == "transit" else [[1000, -56, 1000]]}
 
     with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
         toolset = McToolset(bot)
@@ -482,18 +497,38 @@ def test_tunnel_cleanup_keeps_existing_routes_clear(case) -> None:
         if case == "storage":
             toolset.skills.remember_placed_storage("chest", chest, "overworld")
         result = json.loads(toolset.mc_skill_tunnel("north", 8))
+        independently_observed = sum(row["count"] for row in bot.inventory()["items"] if row["name"] == item)
 
-    assert result["ok"] and result["gained"] == {"cobbled_deepslate": 32}
-    if case == "transit":
+    assert result["ok"] and result["gained"] == {item: 32}
+    assert result["inventory_after_phase"] == "excavation"
+    assert result["inventory_after"] == {item: 224}
+    cleanup = result["inventory_cleanup"]
+    assert cleanup["inventory_before"][item] == 224
+    assert independently_observed == bag
+    if case == "no_debit":
+        assert writes == ["look", "drop", "look"] and bag == 224 and "inventory_cleaned" not in result
+        assert cleanup["error"] == "cleanup_unconfirmed" and cleanup["slots_freed"] == 0
+        return
+    if case in {"transit", "blocked", "ore_at_face", "roomy"}:
         assert not writes and bag == 224 and "inventory_cleaned" not in result
-        assert result["inventory_cleanup"]["error"] == "cleanup_return_route_active"
+        assert cleanup["error"] == {
+            "transit": "cleanup_return_route_active", "blocked": "cleanup_no_safe_departure",
+            "ore_at_face": "cleanup_ore_at_face", "roomy": "cleanup_space_available",
+        }[case]
     else:
-        assert result["inventory_cleaned"] == [{"item": "cobbled_deepslate", "count": 32}]
-        assert bag == 192
+        assert cleanup["inventory_after"][item] == bag
+        if case == "rebound":
+            assert cleanup["rebounded"] == [{"item": item, "count": 32}]
+            assert cleanup["slots_freed"] == 0 and "inventory_cleaned" not in result
+        else:
+            removed = 64 if case == "space_only" else 32
+            assert result["inventory_cleaned"] == [{"item": item, "count": removed}]
+            assert bag == 224 - removed and cleanup["slots_freed"] == 1
         if case == "storage":
             assert writes == ["act"] and stored == 32
         else:
-            assert writes == ["drop"] and result["pos_after"] == position
+            assert writes == ["look", "drop", "move_to", "look"] and result["pos_after"] == position
+            assert result["pos_after_excavation"] == excavation_pos and position != excavation_pos
 
 
 def test_staircase_step0_dig_uses_budget_beyond_15s(monkeypatch) -> None:
