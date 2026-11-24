@@ -10,6 +10,7 @@ from typing import Any
 
 
 SURFACE_PREP_Y = 52
+SHINY_GEAR = "minecraft:story/shiny_gear"
 
 
 def _install_bare_drop_recovery_guidance(scene_bot: Any) -> None:
@@ -202,3 +203,151 @@ def _guard_bare_iron_crafting(toolset: Any, craft: Callable[..., str]) -> Callab
         return craft(item=item, count=count, **kwargs)
 
     return guarded
+
+
+def _install_bare_diamond_guard(toolset: Any) -> None:
+    """Reserve the first four diamonds for boots during the bare course."""
+    from mc_agent.harness import agent as actor
+    from mc_agent.harness import curriculum as cur
+    from mc_agent.kb import normalize_dimension
+    from mc_agent.skills import total_owned_counts
+    from mc_agent.skills.ensure import effective_item_count
+
+    playbook = cur.CURRICULUM_PLAYBOOKS[SHINY_GEAR]
+    boots_first = (
+        "开集及每次钻石 DFS 后用 mc_inventory 核对散钻。已带钻石靴就先在安全位置用 "
+        "mc_equip(item='diamond_boots', slot='feet') 穿上。包中够 4 钻时先在安全处用 "
+        "mc_skill_craft_gear(item='diamond_boots', equip_slot='feet')，复核脚槽和成就。"
+        "缺工作台时在安全位置用现有木板合成工作台，或沿已确认通道返回可用工作台。"
+    )
+    boots_handoff = (
+        "已确认四钻入包。站位安全时，先就地用 mc_skill_craft_gear(item='diamond_boots', equip_slot='feet')，"
+        "再核对脚部和进度。附近无安全台位或需要脱险时，沿已确认通道撤离。"
+    )
+    task = (
+        boots_first
+        + "钻石靴尚未完成且散钻不足 4 颗时，确认手持铁镐或更高等级镐。补矿使用 "
+          "mc_skill_mine_dfs(action='explore', target='diamond', target_y=-54, max_duration_s=90)，"
+          "goal_count 填 4 减实包散钻数。下潜和探巷都沿相邻 DFS 切片继续，撤离时走已确认的干燥路线。"
+          "确认穿靴成就后，按主控允许的 150 秒窗口在同井顺采至多 5 颗。"
+    )
+    cur.CURRICULUM_PLAYBOOKS[SHINY_GEAR] = dataclasses.replace(
+        playbook, task=task, post_ensure_task=task,
+        extra_tools=tuple(dict.fromkeys((*playbook.extra_tools, "mc_inventory", "mc_equip", "mc_craft", "mc_advancements"))),
+    )
+    run_agent = actor.run_mc_agent
+
+    def replan(code: str, message: str, *, requires_replan: bool = True, **details: Any) -> str:
+        return json.dumps({
+            "ok": False, "requires_replan": requires_replan, "gained": {}, "stop_reason": code,
+            "error": {"code": code, "message": message}, **details,
+        }, ensure_ascii=False)
+
+    def read_observation(path: str, *, method: str, body: dict[str, Any] | None = None) -> dict[str, Any] | str | None:
+        timeout_s, imminent = toolset._clamp_tool_budget(2.0, max_s=2.0, min_s=0.0)
+        if imminent:
+            return replan(
+                "episode_deadline_imminent", "本集剩余时间不足以核对钻石装备。请结束本集。",
+                requires_replan=False,
+            )
+        try:
+            result = toolset.bot.call(path, body, method=method, timeout_s=timeout_s, allow_reauth=False)
+        except Exception:
+            return None
+        return result if isinstance(result, dict) and result.get("ready") is not False else None
+
+    def read_boots_progress() -> bool | str | None:
+        progress = read_observation("advancements", method="POST", body={"status": "completed", "include_recipes": False})
+        if isinstance(progress, str):
+            return progress
+        completed = progress.get("advancements") if isinstance(progress, dict) else None
+        if not isinstance(completed, list):
+            return None
+        return any(
+            isinstance(row, dict) and row.get("status") == "completed"
+            and row.get("id") in (SHINY_GEAR, "story/shiny_gear") for row in completed
+        )
+
+    def run_with_diamond_guard(*args: Any, **kwargs: Any) -> dict:
+        if kwargs.get("toolset") is not toolset or kwargs.get("target_advancement") != SHINY_GEAR:
+            return run_agent(*args, **kwargs)
+        mine_dfs = toolset.mc_skill_mine_dfs
+        boots_verified = False
+        retreat_advised = False
+
+        def can_suggest_local_crafting(counts: dict[str, int], has_boots: bool) -> bool:
+            wood = effective_item_count("any_planks", counts) + 4 * effective_item_count("any_log", counts)
+            if not (has_boots or counts.get("crafting_table", 0) or wood >= 4):
+                return False
+            status = read_observation("status", method="GET")
+            health = status.get("health") if isinstance(status, dict) else None
+            return (
+                isinstance(status, dict) and status.get("ready") is True and status.get("alive") is True
+                and bool(status.get("dimension")) and normalize_dimension(status["dimension"]) == "overworld"
+                and status.get("on_ground") is True and type(health) in (int, float) and health > 10
+                and not any(status.get(key) for key in ("in_water", "in_lava", "submerged", "on_fire", "nearest_hostile", "busy"))
+            )
+
+        def guarded_diamond_dfs(
+            target: str = "iron", goal_count: int = 6, target_y: int | None = None,
+            action: str = "explore", max_duration_s: float = 32.0,
+        ) -> str:
+            nonlocal boots_verified, retreat_advised
+            ore = str(target or "").strip().lower().removeprefix("minecraft:")
+            mode = str(action or "").strip().lower()
+            diamond_explore = mode == "explore" and ore in {"diamond", "diamond_ore", "deepslate_diamond_ore"}
+            first_retreat = mode == "return_collar" and not retreat_advised
+            if not boots_verified and (diamond_explore or first_retreat):
+                inventory = read_observation("inventory", method="GET")
+                if diamond_explore and isinstance(inventory, str):
+                    return inventory
+                try:
+                    counts = total_owned_counts(inventory) if isinstance(inventory, dict) and isinstance(inventory.get("items"), list) else None
+                except (TypeError, ValueError, OverflowError):
+                    counts = None
+                if counts is None and diamond_explore:
+                    return replan(
+                        "shiny_gear_inventory_unavailable",
+                        "未能确认当前钻石数量。先复查背包，再决定补矿或穿靴；需要脱险时沿已确认通道撤离。",
+                    )
+                diamonds = (counts or {}).get("diamond", 0)
+                has_boots = (counts or {}).get("diamond_boots", 0) > 0
+                if diamond_explore and diamonds < 4 and not has_boots:
+                    goal_count = max(1, min(int(goal_count), 4 - diamonds))
+                elif diamonds >= 4 or has_boots:
+                    progress = read_boots_progress()
+                    if diamond_explore and isinstance(progress, str):
+                        return progress
+                    boots_verified = progress is True
+                    if not boots_verified and diamond_explore:
+                        return replan("shiny_gear_boots_pending", boots_first, diamond_count=diamonds, boots_owned=has_boots)
+                    if progress is False and can_suggest_local_crafting(counts or {}, has_boots):
+                        retreat_advised = True
+                        return json.dumps({
+                            "action": "return_collar", "skipped": True, "collar_reached": False,
+                            "requires_replan": True, "stop_reason": "shiny_gear_local_crafting_first",
+                            "message": boots_first if has_boots else boots_handoff,
+                            "diamond_count": diamonds, "boots_owned": has_boots,
+                        }, ensure_ascii=False)
+            raw = mine_dfs(target=target, goal_count=goal_count, target_y=target_y, action=action, max_duration_s=max_duration_s)
+            if diamond_explore and not boots_verified:
+                try:
+                    receipt = json.loads(raw)
+                except (TypeError, ValueError):
+                    return raw
+                confirmed = receipt.get("target_inventory_count") if isinstance(receipt, dict) else None
+                if type(confirmed) is int and confirmed >= 4 and receipt.get("ok") is True:
+                    progress = read_boots_progress()
+                    boots_verified = progress is True
+                    if progress is False:
+                        receipt["message"] = (boots_handoff + " " + str(receipt.get("message") or "")).strip()
+                        return json.dumps({"message": receipt["message"], **receipt}, ensure_ascii=False)
+            return raw
+
+        toolset.mc_skill_mine_dfs = guarded_diamond_dfs
+        try:
+            return run_agent(*args, **kwargs)
+        finally:
+            toolset.mc_skill_mine_dfs = mine_dfs
+
+    actor.run_mc_agent = run_with_diamond_guard
