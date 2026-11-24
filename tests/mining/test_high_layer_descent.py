@@ -1,10 +1,67 @@
+import json
+
 import httpx
 import pytest
 
 from mc_agent.bot import BotSession
 from mc_agent.skills.library import MacroSkills
 from mc_agent.skills.mining_dfs import BranchSpec, ShaftEdge
-from tests.mining._common import _MockMineWorld
+from tests.mining._common import _MiningClock, _MockMineWorld
+
+
+@pytest.mark.parametrize("approach", ["fresh_level_anchor", "recorded_level_route", "fresh_lower_anchor"])
+def test_first_dig_timeout_distinguishes_relocation_from_confirmed_advance(monkeypatch, approach):
+    start = (0, 64, 0)
+    face = (4, 63 if approach == "fresh_lower_anchor" else 64, 0)
+    world = _MockMineWorld(
+        start_pos=(0.5, 64.0, 0.5), surface_y=80, dimension="the_nether",
+        inventory_items=[{"name": "diamond_pickaxe", "count": 1, "slot": 9}],
+    )
+    for x in range(5):
+        y = face[1] if x == face[0] else start[1]
+        world.blocks[(x, y, 0)] = world.blocks[(x, y + 1, 0)] = "air"
+    clock = _MiningClock()
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.monotonic", clock.monotonic)
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", clock.sleep)
+    attempted = []
+
+    def handler(request):
+        if request.url.path.endswith("/dig"):
+            attempted.append(tuple(json.loads(request.content)["pos"]))
+            clock.sleep(request.extensions["timeout"]["read"])
+            raise httpx.ReadTimeout("the first dig did not return", request=request)
+        return world.handler(request)
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        engine.target_y = 15
+        if approach == "recorded_level_route":
+            collar = engine._create_node(kind="collar", anchor=start, parent_id=None, edge_from_parent=None, branches=[])
+            engine.collar_node_id = collar.node_id
+            engine._create_node(
+                kind="spine", anchor=face, parent_id=collar.node_id,
+                edge_from_parent=ShaftEdge("spine_forward", "east", [(x, 64, 0) for x in range(5)]),
+                branches=[BranchSpec("stair_down", "east", 49)],
+            )
+        else:
+            def relocated_collar(*args, **kwargs):
+                assert engine._move_exact(face)
+                return face, ["east"], None
+
+            monkeypatch.setattr(engine, "_ensure_solid_collar_anchor", relocated_collar)
+        result = engine.run(target="ancient_debris", target_y=15, goal_count=1, max_duration_s=20, strategy="fishbone")
+
+    assert len(attempted) == 1
+    assert result["timeout_path"] == "dig"
+    assert result["dug_count"] == result["target_gained"] == 0 and not result["gained"]
+    assert result["pos_after"] == [4.5, float(face[1]), 0.5]
+    assert engine.skills._is_block_avoided(attempted[0])
+    if approach == "fresh_level_anchor":
+        assert result["stop_reason"] == "time_slice" and result["requires_replan"]
+        assert "retry_with" not in result["suggested_next"]
+    else:
+        assert result["stop_reason"] == "time_slice_progress" and result["ok"]
 
 
 @pytest.mark.parametrize("passage", ["dry", "wet", "missing_floor", "hurt_after_move", "busy_after_move"])

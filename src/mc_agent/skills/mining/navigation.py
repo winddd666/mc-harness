@@ -1427,6 +1427,8 @@ class _NavigationMixin:
             ok, reason = self._navigate_to_node(goal_node_id, min_hp_ref=min_hp_ref)
             if reason == "walk_time_slice":
                 raise _MiningDeadline
+            if ok and self._budget_session is not None:
+                self._budget_session.rejoined_tip = self.nodes[goal_node_id].anchor
             return ok, reason
         except _MiningDeadline:
             # Navigation may have updated the active node at an intermediate anchor.
@@ -1545,6 +1547,8 @@ class _NavigationMixin:
                         return False
                     if _floor_pos(landed["pos"]) == candidate.anchor:
                         self.active_node_id = candidate.node_id
+                        if self._budget_session is not None:
+                            self._budget_session.rejoined_tip = candidate.anchor
                         return True
             except ApiError as err:
                 if err.code in {"hurt", "death", "interrupted", "dead", "disconnected"}:

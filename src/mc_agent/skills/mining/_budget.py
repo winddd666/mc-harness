@@ -72,6 +72,7 @@ class _BudgetSession:
         self.first_pos: list[float] | None = None
         self.first_health: float = 0.0
         self.last_status: dict[str, Any] = {}
+        self.rejoined_tip: tuple[int, int, int] | None = None
         self.normalize_stance = normalize_stance
         self.batch_recorded_walks = batch_recorded_walks
         self.require_dimension = False

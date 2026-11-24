@@ -185,12 +185,15 @@ class _RunnerMixin:
             moved = len(scoped.positions) >= 2 and scoped.positions[-1] != scoped.positions[0]
             stalled_dig = scoped.timeout_dig_pos is not None and scoped.timeout_dig_read_s >= 1.0
             last_pos = scoped.last_status.get("pos")
-            # Crossing an integer X/Z boundary can be a sub-block nudge into the obstruction.
-            nudged = (
+            # A level relocation before the first confirmed dig can just shuttle between candidate collars.
+            unconfirmed_relocation = (
                 act == "explore" and stalled_dig and moved
                 and scoped.positions[0][1] == scoped.positions[-1][1]
-                and scoped.first_pos is not None and last_pos is not None
-                and math.dist(scoped.first_pos, scoped.last_status.get("raw_pos", last_pos)) < 1.0
+                and (
+                    scoped.positions[-1] != scoped.rejoined_tip
+                    or scoped.first_pos is None or last_pos is None
+                    or math.dist(scoped.first_pos, scoped.last_status.get("raw_pos", last_pos)) < 1.0
+                )
             )
             if stalled_dig:
                 stalled_at_feet = bool(last_pos and _floor_pos(last_pos) == scoped.timeout_dig_pos)
@@ -248,7 +251,7 @@ class _RunnerMixin:
                         message="镐耐久不足，回井口补给途中达到时间上限。请继续 action='return_collar'，补好镐后再 explore。",
                     )
                 else:
-                    advanced = moved and not nudged
+                    advanced = moved and not unconfirmed_relocation
                     made_progress = bool(advanced or scoped.dug_count or gained or recrafted)
                     if (
                         stalled_dig and not made_progress
@@ -337,7 +340,7 @@ class _RunnerMixin:
                     "if_blocked": "处理前方障碍，或换到安全站位后重新规划。",
                 }
                 result["message"] = "本轮因时间限制中止。请先检查站位及障碍，避免原地用相同参数重试。"
-                if nudged:
+                if unconfirmed_relocation:
                     result["message"] = "本轮挖掘超时，已暂缓同一格。请先检查安全支路，或沿已记录的矿道回撤。"
                 elif budget < 90:
                     next_steps["retry_with"] = {"max_duration_s": max(20, min(90, math.ceil(budget + 15)))}
