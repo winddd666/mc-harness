@@ -611,10 +611,10 @@ class _RunnerMixin:
             made_progress = climb["climbed"] > 0 or progressed_inward or progressed_on_route
             interrupted = climb.get("interrupted_by")
             ok_climb = bool(climb["reached"]) and not interrupted
-            # Finish the water escape before returning if the ascent was safe to continue.
+            # After flooding, hand off from construction to the existing water escape.
             wet_after = False
             try:
-                if not interrupted and self.bot.status().get("in_water"):
+                if interrupted in {None, "entered_fluid"} and self.bot.status().get("in_water"):
                     esc = self.skills.escape_water()
                     wet_after = bool(esc.get("in_water"))
                     if wet_after:
@@ -630,7 +630,7 @@ class _RunnerMixin:
                     "strategy": self.strategy,
                     "stop_reason": "in_water",
                     "climb": climb,
-                    "message": "爬升途中仍在水中，请先用 staircase(vertical='up') 或 unstick 上岸/离开水域，再继续。",
+                    "message": "爬升途中仍在水中。请先脱离水域，确认干燥落脚后再继续回撤。",
                     "tree": self.snapshot(),
                 }
             result = {
