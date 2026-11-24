@@ -102,6 +102,59 @@ def test_poll_hands_off_interrupted_direct_shaft_seal(monkeypatch, after_place):
     assert incident["status"]["pos"] == (None if after_place == "unknown" else status["pos"])
 
 
+@pytest.mark.parametrize("change", ["none", "before_first", "after_first", "after_second", "drift"])
+def test_direct_shaft_seal_checks_the_life_before_each_placement_and_confirmation(monkeypatch, change):
+    start = [20834.5, 69, 33976.5]
+    status = {
+        "pos": start, "dimension": "overworld", "last_death": {"t": 1}, "health": 3.2,
+        "ready": True, "alive": True, "on_ground": True,
+    }
+    shooter = {"name": "skeleton", "id": 73, "dist": 4.5, "pos": [20834.5, 69, 33972.0]}
+    seal_cells = [(20834, 69, 33975), (20834, 70, 33975)]
+    writes = []
+
+    def respawn():
+        status.update(pos=[20834.5, 69, 33984.5], last_death={"t": 2}, health=20)
+
+    class TunnelBot:
+        def call(self, endpoint, body=None, **_kwargs):
+            if endpoint == "status":
+                return dict(status)
+            if endpoint == "inventory":
+                return {"items": [{"name": "cobblestone", "count": 8}]}
+            if endpoint == "get_entities":
+                return {"entities": [shooter]}
+            if endpoint == "get_block":
+                cell = tuple(body["pos"])
+                if cell == seal_cells[0] and change == "before_first":
+                    respawn()
+                return {"name": "cobblestone" if cell in writes else "air"}
+            if endpoint == "place":
+                writes.append(tuple(body["pos"]))
+                if (len(writes), change) in {(1, "after_first"), (2, "after_second")}:
+                    respawn()
+                elif len(writes) == 1 and change == "drift":
+                    status["pos"] = [20834.5, 69, 33977.1]
+                return {"ok": True}
+            pytest.fail(f"unexpected write: {endpoint}")
+
+    guard = GenerationGuard(TunnelBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard.combat_env, "arena_snapshot", lambda _pos: {"enclosure": "carved_shaft"})
+    monkeypatch.setattr(guard.combat_env, "probe_retreat", lambda *_args, **_kwargs: None)
+
+    result = guard._defend_or_flee(dict(status), shooter, {"cobblestone": 8}, ranged=True)
+
+    expected_placements = {"none": 2, "before_first": 0, "after_first": 1, "after_second": 2, "drift": 1}
+    assert writes == seal_cells[:expected_placements[change]]
+    if change == "none":
+        assert result["ok"] and result["mode"] == "sealed"
+    elif change == "drift":
+        assert not result["ok"] and not result.get("respawned")
+    else:
+        assert result["mode"] == "life_unavailable" and result["respawned"]
+        assert result["reason"] == "fortification_interrupted" and result["pos_after"] == status["pos"]
+
+
 @pytest.mark.parametrize("wall", ["placed", "existing"])
 @pytest.mark.parametrize("shooting_lane", ["covered", "flanking", "flanking_with_exit", "missing_position", "scan_timeout", "drifted"])
 def test_arrow_retreat_confirms_shaft_seal_against_live_shooters(monkeypatch, wall, shooting_lane):

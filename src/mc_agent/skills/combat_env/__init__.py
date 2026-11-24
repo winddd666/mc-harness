@@ -113,6 +113,13 @@ class CombatEnv(
             return operation()
         return self._run_fortification(status, operation)
 
+    @staticmethod
+    def _require_fortification_life(status: dict[str, Any], life: tuple[Any, Any]) -> None:
+        if not status.get("pos") or _combat_status_unavailable(status) or (
+            status.get("dimension"), status.get("last_death"),
+        ) != life:
+            raise _CombatFortificationInterrupted(status, life_unavailable=True)
+
     def _lava_combat_outcome(self, actions: Sequence[dict[str, Any]]) -> CombatOutcome:
         escape = self.escape_lava()
         return {

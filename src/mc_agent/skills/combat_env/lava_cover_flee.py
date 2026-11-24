@@ -1106,7 +1106,8 @@ class _LavaCoverFleeMixin:
         if allow_shaft_seal:
             snap = self.arena_snapshot(pos0)
             if snap["enclosure"] == "carved_shaft":
-                seal_options = {"verify_live_shooters": True} if verify_live_shooters else {}
+                expected_life = (st0.get("dimension"), st0.get("last_death"))
+                seal_options = {"seal_life": expected_life, "verify_live_shooters": verify_live_shooters}
                 seal = self.fortify(st0, lambda: self.build_tactical("full_seal", threat_pos=threat_pos, **seal_options))
                 if seal.get("ok"):
                     return {"ok": True, "mode": "sealed", "moved_dist": 0.0, "pos_after": seal.get("pos_after") or pos0, "seal": seal}
