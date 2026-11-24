@@ -1,8 +1,14 @@
+import json
+
+import httpx
 import pytest
 
+from mc_agent.bot import BotSession
 from mc_agent.harness.events import EventSink
 from mc_agent.harness.guardian import GenerationGuard
+from mc_agent.harness.mc_tools import McToolset
 from mc_agent.skills.combat_env import CombatEnv
+from mc_agent.skills.mining_dfs import ShaftEdge, ShaftNode
 
 
 class RetreatBot:
@@ -155,3 +161,56 @@ def test_bug026_default_nether_retreat_rechecks_footing_before_movement(monkeypa
     assert writes_after_death == []
     combat = incident["actions"][0]["result"]
     assert (combat["mode"] == "life_unavailable") is (during_probe == "new_life")
+
+
+def test_w37_shaft_move_hurt_returns_replan_without_replaying_retreat():
+    origin = [2.5, 30, 0.5]
+    interrupted = [2.1, 30, 0.5]
+    status = {
+        "pos": origin, "dimension": "the_nether", "alive": True, "ready": True,
+        "on_ground": True, "health": 19, "food": 20,
+    }
+    writes = []
+
+    def handler(request):
+        action = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if action == "status":
+            result = status
+        elif action == "get_block":
+            result = {"name": "netherrack" if body["pos"][1] < 30 else "air"}
+        elif action == "get_entities":
+            result = {"entities": []}
+        elif action == "events":
+            result = {"events": [{"seq": 1, "type": "hurt", "source": "on_fire"}] if writes else []}
+        elif action == "inventory":
+            result = {"items": []}
+        else:
+            assert action == "move_to" and not writes
+            assert body["range"] == 0.35 and body["stop_on"] == ["hurt", "death"]
+            writes.append(action)
+            status.update(pos=interrupted, health=18.33, on_fire=True)
+            result = {"interrupted_by": "hurt", "pos": interrupted}
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot)
+        engine = tools.skills.mining_dfs
+        collar, lower = (1, 30, 0), (2, 30, 0)
+        engine.nodes = {
+            1: ShaftNode(1, "collar", collar, None, None, []),
+            2: ShaftNode(2, "spine", lower, 1, ShaftEdge("spine_forward", "east", [collar, lower]), []),
+        }
+        engine.collar_node_id, engine.active_node_id = 1, 2
+        guard = GenerationGuard(bot, EventSink(lambda _: None), checkpoint=lambda: None)
+
+        reply = guard.run_tool_with_reflex("mc_skill_flee", tools.mc_skill_flee)
+        receipt = json.loads(reply)
+        guard.stabilize_after_tools([reply])
+
+        assert receipt["active_node_id"] == engine.active_node_id == 2
+
+    assert receipt["ok"] is False and receipt["requires_replan"] is True
+    assert receipt["mode"] == "retreat_shaft" and receipt["interrupted_by"] == receipt["stop_reason"] == "hurt"
+    assert receipt["pos_before"] == origin and receipt["pos_after"] == interrupted
+    assert receipt["hops"] == 0 and writes == ["move_to"]
