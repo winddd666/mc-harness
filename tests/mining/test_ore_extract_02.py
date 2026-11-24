@@ -474,7 +474,8 @@ def test_stair_descent_reuses_a_fresh_landing_status_before_the_next_step(monkey
     assert result["end_anchor"] == (3, 61, 0)
     assert scoped.positions == [(0, 64, 0), (1, 63, 0), (2, 62, 0), (3, 61, 0)]
     assert calls[calls.index("find_blocks") + 1] == "status"
-    assert calls.count("status") == 5 + result["steps_done"]
+    # One fresh footing read before each lower-face dig, plus the existing landing checks.
+    assert calls.count("status") == 5 + 2 * result["steps_done"]
 
 
 @pytest.mark.parametrize("outcome", ["already_removed", "removed_on_retry", "still_solid"])

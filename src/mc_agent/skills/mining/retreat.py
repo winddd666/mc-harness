@@ -213,7 +213,7 @@ class _RetreatMixin:
                 "timeout": min(4800, int((remaining - 0.3) * 1000)), "stop_on": ["hurt", "death"],
             })
         except ApiError as error:
-            if error.code != "path_not_found":
+            if error.code not in {"path_not_found", "timeout"}:
                 raise
         final = self.bot.status()
         if error := self._short_walk_stance_error(final, min_hp):

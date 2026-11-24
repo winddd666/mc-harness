@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from mc_agent.skills.mining._budget import _MiningDeadline
-from mc_agent.skills.mining._budget import _MiningMovementInterrupted
+from mc_agent.skills.mining._budget import _MiningMovementInterrupted, _MiningStepDamage
 from mc_agent.skills.mining._base import (
     deque,
     Callable,
@@ -610,6 +610,7 @@ class _VeinExtractMixin:
         parent_node_id: int,
         cache: dict[tuple[int, int, int], str],
         pickaxe: _CorridorPickaxe | None = None,
+        check_final_stance: Callable[[], None] | None = None,
     ) -> tuple[bool, str | None, list[list[int]], int]:
         mined_ores: list[list[int]] = []
         deferred_added = 0
@@ -620,6 +621,7 @@ class _VeinExtractMixin:
                 parent_node_id=parent_node_id,
                 cache=cache,
                 pickaxe=pickaxe,
+                check_stance=check_final_stance if dpos == cells[-1] else None,
             )
             deferred_added += def_delta
             if was_ore:
@@ -648,8 +650,11 @@ class _VeinExtractMixin:
         except ApiError:
             return "unknown_block"
         verify_runout = step_pt[1] <= from_cell[1]
-        if self._move_exact(step_pt, verify_runout=verify_runout):
-            return None
+        try:
+            if self._move_exact(step_pt, verify_runout=verify_runout, min_hp=min_hp):
+                return None
+        except _MiningStepDamage:
+            return "hurt"
         blocked = "movement_not_confirmed"
         if time.monotonic() + 2.5 >= deadline:
             return blocked
@@ -671,7 +676,7 @@ class _VeinExtractMixin:
                 return None
             if landed != from_cell:
                 if step_pt[1] in (from_cell[1], from_cell[1] - 1) and stance.get("on_ground") is True:
-                    return self._rejoin_overshot_step(step_pt, from_cell, stance, deadline=deadline, min_hp=min_hp)
+                    return self._rejoin_excavated_step(step_pt, from_cell, stance, deadline=deadline, min_hp=min_hp)
                 return blocked
 
             clearance = tuple(dict.fromkeys((*head_cells, step_pt)))
@@ -693,8 +698,13 @@ class _VeinExtractMixin:
 
         if any(name in FALLING_BLOCKS for name in names):
             self._require_excavated_step_stance(min_hp, from_cell=from_cell, deadline=deadline)
-        if time.monotonic() + 2.5 < deadline and self._move_exact(step_pt, timeout_ms=1500, verify_runout=verify_runout):
-            return None
+        try:
+            if time.monotonic() + 2.5 < deadline and self._move_exact(
+                step_pt, timeout_ms=1500, verify_runout=verify_runout, min_hp=min_hp,
+            ):
+                return None
+        except _MiningStepDamage:
+            return "hurt"
         return blocked
 
     def _wait_for_excavated_step_landing(
@@ -730,16 +740,16 @@ class _VeinExtractMixin:
             stance = self.bot.status()
         except ApiError as error:
             raise _MiningMovementInterrupted("not_ready", None) from error
-        displaced = False
         if from_cell is not None and deadline is not None and stance.get("on_ground") is False:
             stance = self._wait_for_excavated_step_landing(stance, from_cell, min_hp=min_hp, deadline=deadline)
-            displaced = bool(stance.get("pos")) and _floor_pos(stance["pos"]) != from_cell
         issue = self._recorded_walk_interruption(stance, min_hp)
-        if issue or displaced or stance.get("on_ground") is not True or stance.get("submerged"):
+        if issue or stance.get("on_ground") is not True or stance.get("submerged") or (
+            from_cell is not None and _floor_pos(stance["pos"]) != from_cell
+        ):
             raise _MiningMovementInterrupted(issue or "not_grounded", stance.get("raw_pos", stance.get("pos")))
 
 
-    def _rejoin_overshot_step(
+    def _rejoin_excavated_step(
         self,
         step: tuple[int, int, int],
         start: tuple[int, int, int],
@@ -754,7 +764,11 @@ class _VeinExtractMixin:
         dx, dz = step[0] - start[0], step[2] - start[2]
         overshoot = (current[0] - step[0], current[2] - step[2])
         rise = step[1] - current[1]
-        if overshoot not in {(dx, dz), (2 * dx, 2 * dz)} or not 0 <= rise <= start[1] - step[1]:
+        lateral = (
+            rise == 0 and current in self.known_corridor_positions
+            and overshoot in {(-dz, dx), (dz, -dx)}
+        )
+        if not lateral and (overshoot not in {(dx, dz), (2 * dx, 2 * dz)} or not 0 <= rise <= start[1] - step[1]):
             return blocked
         cache: dict[tuple[int, int, int], str] = {}
         if rise == 1 and overshoot != (dx, dz):
@@ -775,6 +789,14 @@ class _VeinExtractMixin:
             ):
                 return blocked
 
+        ready = self.bot.status()
+        if issue := self._short_walk_stance_error(ready, min_hp):
+            return blocked if issue == "not_grounded" else issue
+        if ready.get("busy") or _floor_pos(ready["pos"]) != current:
+            return blocked
+        if ready.get("last_death") != stance.get("last_death") or ready.get("dimension") != stance.get("dimension"):
+            return "not_ready"
+
         for x, y, z in recovery[1:]:
             if time.monotonic() + 2.5 >= deadline:
                 return blocked
@@ -794,7 +816,7 @@ class _VeinExtractMixin:
                 return "hurt"
             if (
                 actual.get("on_ground") is not True or actual.get("in_water") or actual.get("in_lava")
-                or not actual.get("pos") or _floor_pos(actual["pos"]) != (x, y, z)
+                or actual.get("submerged") or actual.get("busy") or not actual.get("pos") or _floor_pos(actual["pos"]) != (x, y, z)
             ):
                 return blocked
         self._record_corridor(step)

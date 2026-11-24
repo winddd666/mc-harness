@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from mc_agent.skills.mining._budget import _MiningDeadline
+from collections.abc import Callable
+
+from mc_agent.skills.mining._budget import _MiningDeadline, _MiningStepDamage
 from mc_agent.skills.mining._base import (
     deque,
     math,
@@ -484,6 +486,7 @@ class _NavigationMixin:
         parent_node_id: int,
         cache: dict[tuple[int, int, int], str],
         pickaxe: _CorridorPickaxe | None = None,
+        check_stance: Callable[[], None] | None = None,
     ) -> tuple[bool, str | None, bool, int]:
         """Dig one corridor cell safely; if it is a tracked ore, verify real drop pickup."""
         deferred_added = 0
@@ -531,6 +534,8 @@ class _NavigationMixin:
             should_collect = bool(is_tracked or collect_rock)
             retried_tool = False
             while True:
+                if check_stance is not None:
+                    check_stance()
                 try:
                     self.bot.call("dig", {"pos": [dpos[0], dpos[1], dpos[2]], "collect": should_collect, "stop_on": ["hurt", "death"]})
                     if pickaxe is not None and pickaxe.remaining:
@@ -682,11 +687,16 @@ class _NavigationMixin:
             return False
 
 
-    def _settled_position(self, cur: list[float] | None = None) -> tuple[list[float], bool]:
+    def _settled_position(
+        self, cur: list[float] | None = None, *, min_hp: float | None = None,
+    ) -> tuple[list[float], bool]:
         pos = list(cur) if cur else [0.0, 64.0, 0.0]
         on_ground = True
         for _ in range(6):
             st = self.bot.status()
+            health = st.get("health")
+            if min_hp is not None and isinstance(health, (int, float)) and health < min_hp:
+                raise _MiningStepDamage
             if st.get("pos"):
                 pos = [float(v) for v in st["pos"][:3]]
             if st.get("in_water") or st.get("in_lava") or st.get("alive") is False or st.get("ready") is False:
@@ -734,13 +744,16 @@ class _NavigationMixin:
         return reached
 
 
-    def _move_exact(self, pt: tuple[int, int, int], *, timeout_ms: int = 4500, verify_runout: bool = False) -> bool:
+    def _move_exact(
+        self, pt: tuple[int, int, int], *, timeout_ms: int = 4500, verify_runout: bool = False,
+        min_hp: float | None = None,
+    ) -> bool:
         fx, fy, fz = pt[0] + 0.5, float(pt[1]), pt[2] + 0.5
         try:
             self.bot.call("move_to", {"x": fx, "y": fy, "z": fz, "range": 0.35, "timeout": timeout_ms, "stop_on": ["hurt", "death"]})
         except ApiError:
             pass
-        cur, on_ground = self._settled_position()
+        cur, on_ground = self._settled_position(min_hp=min_hp)
         if not on_ground:
             return False
         if _floor_pos(cur) == pt:
@@ -765,7 +778,7 @@ class _NavigationMixin:
             except ApiError:
                 pass
             time.sleep(0.08)
-            cur, on_ground = self._settled_position(cur)
+            cur, on_ground = self._settled_position(cur, min_hp=min_hp)
             if not on_ground:
                 return False
             if _floor_pos(cur) == pt:
@@ -777,7 +790,7 @@ class _NavigationMixin:
                 self.bot.call("move_to", {"x": fx, "y": fy, "z": fz, "range": 0.3, "timeout": 2500, "stop_on": ["hurt", "death"]})
             except ApiError:
                 pass
-            cur, on_ground = self._settled_position(cur)
+            cur, on_ground = self._settled_position(cur, min_hp=min_hp)
             if on_ground and _floor_pos(cur) == pt:
                 self._record_corridor(pt)
                 return True

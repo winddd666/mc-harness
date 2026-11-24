@@ -1400,6 +1400,10 @@ class _RunnerMixin:
                 if self._backtrack_exceeds_explore_limit(edge, parent, min(cur_pos[1], node.anchor[1])):
                     if self._resume_local_branch(node.node_id, min_hp_ref=min_hp_ref):
                         continue
+                    if at_final_stair and self._queue_final_stair_ore_branch(
+                        node, edge, target_blocks=target_blocks, geofence=geofence, min_hp=min_hp_ref[0],
+                    ):
+                        continue
                     if self._retry_spine_descent_at_depth(node, edge, geofence=geofence, min_hp_ref=min_hp_ref):
                         continue
                     stop_reason = "shaft_rejoin_blocked"

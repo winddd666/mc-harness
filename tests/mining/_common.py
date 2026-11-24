@@ -103,6 +103,9 @@ class _MockMineWorld:
 
     def _settle_gravity_at_current_xz(self) -> None:
         gx, gy, gz = math.floor(self.pos[0]), math.floor(self.pos[1]), math.floor(self.pos[2])
+        # A dig nearby leaves a stance supported by soul sand at its measured fractional Y.
+        if 0.83 <= self.pos[1] - gy <= 0.93 and self.block_at((gx, gy, gz)) == "soul_sand":
+            return
         passable = {"air", "cave_air", "tall_grass", "short_grass", "fern", "torch", "wall_torch", "snow"}
         for _ in range(16):
             if self.block_at((gx, gy - 1, gz)) in passable:
