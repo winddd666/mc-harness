@@ -259,6 +259,7 @@ class _UtilityNicheMixin:
     ) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
         x, y, z = origin
         candidates = (origin, (x + 1, y, z), (x - 1, y, z), (x, y, z + 1), (x, y, z - 1))
+        walk_clearance = AIR_BLOCKS | _TORCH_BLOCKS
         cache: dict[tuple[int, int, int], str] = {}
         for stand in candidates:
             if stand not in self.known_corridor_positions:
@@ -269,7 +270,7 @@ class _UtilityNicheMixin:
                 if not all(pt in self.known_corridor_positions for pt in lane):
                     continue
                 if not all(
-                    self._get_block_name((lx, ly + dy, lz), cache) in AIR_BLOCKS
+                    self._get_block_name((lx, ly + dy, lz), cache) in walk_clearance
                     for lx, ly, lz in lane for dy in (0, 1)
                 ):
                     continue

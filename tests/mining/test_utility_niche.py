@@ -11,7 +11,9 @@ from mc_agent.skills.mining_dfs import BranchSpec, MiningDFSEngine, ShaftEdge, W
 from tests.mining._common import _MockMineWorld
 
 
-@pytest.mark.parametrize("case", ["dry", "lava", "open_cave", "hurt", "short_budget", "high_shaft", "high_open_cave"])
+@pytest.mark.parametrize("case", [
+    "dry", "lit_lane", "lava", "open_cave", "hurt", "short_budget", "high_shaft", "high_open_cave",
+])
 def test_iron_slice_reserves_enclosed_niche_without_changing_return_lane(tmp_path, case):
     """W43 GLM HY5 finished the iron quota in the middle of a dry, same-level edge."""
     y = 61 if case.startswith("high_") else 14
@@ -20,6 +22,9 @@ def test_iron_slice_reserves_enclosed_niche_without_changing_return_lane(tmp_pat
     world = _MockMineWorld(start_pos=(0.4, y, 0.5), surface_y=64, dimension="overworld")
     for x, y, z in corridor:
         world.blocks[x, y, z] = world.blocks[x, y + 1, z] = "air"
+    torch = (-1, y + 1, 0)
+    if case == "lit_lane":
+        world.blocks[torch] = "wall_torch"
     first_ore = (2, y, 0)
     world.blocks[first_ore] = "iron_ore"
     for side in (-1, 1):
@@ -62,7 +67,7 @@ def test_iron_slice_reserves_enclosed_niche_without_changing_return_lane(tmp_pat
             assert world.pos == niche_origin
         assert all(world.block_at(cell) == "air" for cell in corridor)
 
-        if case not in {"dry", "high_shaft"}:
+        if case not in {"dry", "lit_lane", "high_shaft"}:
             assert [cell for cell, _, _ in world.dig_log] == [first_ore]
             assert not engine.ledger.utility_niches
             assert "utility_niche" not in result
@@ -71,7 +76,10 @@ def test_iron_slice_reserves_enclosed_niche_without_changing_return_lane(tmp_pat
             assert result["utility_niche"]["stand"] == list(stand)
             assert placement[0:2] == stand[0:2] and abs(placement[2]) == 1
             assert [cell for cell, _, _ in world.dig_log] == [first_ore, (0, y + 1, placement[2]), placement]
-            assert skills._corridor_side_recess(world.pos) == (list(placement), True)
+            if case == "lit_lane":
+                assert world.block_at(torch) == "wall_torch"
+            else:
+                assert skills._corridor_side_recess(world.pos) == (list(placement), True)
             assert skills._local_workbench_site(bot.status(), furnace=True) == (list(placement), "air")
             assert engine.ledger.utility_niches == [(stand, placement)]
             assert WorldLedger(engine.ledger.path).utility_niches == [(stand, placement)]
