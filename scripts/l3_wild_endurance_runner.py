@@ -1536,11 +1536,8 @@ def _fixture_position(stage: str, x: float, y: float, z: float) -> tuple[float, 
 
 
 def compute_stage_baseline(stage: str) -> dict[str, Any]:
-    """Score the advancements a slice loadout pre-grants (P2-32 baseline vs earned points).
-
-    `final_score` counts every completed advancement, including the ~95 points that `midgame`
-    pre-grants in `stage_loadout_cmds`. Reporting this baseline separately makes cross-scene scores
-    comparable: earned = final_score - baseline_points.
+    """Return the scene loadout's pre-granted score, which counts toward final_score.
+    Earned points are the final score minus this baseline.
     """
     ids: list[str] = []
     for cmd in stage_loadout_cmds("__baseline__", stage, 0.0, 64.0, 0.0):
@@ -3155,6 +3152,7 @@ def _scene_supervisor_class(base: type, stage: str, focus_episodes: int) -> type
 
 def install_scene_focus(
     stage: str, episodes: int = 2, *, scene: SceneAnchor | None = None, reset_drill: Callable[[], None] | None = None,
+    toolset: Any = None,
 ) -> bool:
     """Use the stage's focused targets, preparing a fresh encounter before a drill pick."""
     spec = SCENE_FOCUS.get(stage)
@@ -3164,28 +3162,17 @@ def install_scene_focus(
 
     if stage == STRONGHOLD_STAGE:
         targets = tuple(
-            cur.CurriculumTarget(
-                **step,
-                points=cur.RULES_ADVANCEMENT_POINTS[step["key"]],
-                tier=3,
-                budget_class="expedition",
-                advancement_id=step["key"],
-            )
+            cur.CurriculumTarget(**step, points=cur.RULES_ADVANCEMENT_POINTS[step["key"]], tier=3,
+                                 budget_class="expedition", advancement_id=step["key"])
             for step in STRONGHOLD_FOCUS
         )
         remaining = None
     elif stage == DAY2_VILLAGE_STAGE:
         origin = (scene.x, scene.y, scene.z) if scene is not None else None
         target = cur._build_day2_village_search_target(origin, ())
-        target = dataclasses.replace(
-            target,
-            task=(
-                "开局在真实村庄外围 120–180 格。沿地表分段搜索，用 bell、dirt_path、hay_block 或村民确认村庄。"
-                "若当前方向没有村庄信号，回到出发区域换方向再查。"
-                + target.task
-            ),
-        )
-        targets = (target,)
+        intro = ("开局在真实村庄外围 120–180 格。沿地表分段搜索，用 bell、dirt_path、hay_block 或村民确认村庄。"
+                 "若当前方向没有村庄信号，回到出发区域换方向再查。")
+        targets = (dataclasses.replace(target, task=intro + target.task),)
         remaining = 1
     else:
         target_kwargs = {k: v for k, v in spec.items() if k != "episodes"}
@@ -3213,9 +3200,19 @@ def install_scene_focus(
     original = cur.select_next_target
     portal_playbook = cur.CURRICULUM_PLAYBOOKS[ENTER_NETHER] if stage == "probe_obsidian_portal" else None
     drill_needs_reset = reset_drill is not None
+    drill_active = False
+    if toolset is not None and stage in COMBAT_DRILL_STAGES:
+        registry = toolset.registry
+        excluded = ("mc_skill_mine_dfs", "mc_skill_harvest_logs", "mc_skill_mine_blocks")
+
+        def drill_registry(**kwargs: Any):
+            tools = registry(**kwargs)
+            return tools.exclude_tools(*excluded) if drill_active else tools
+        toolset.registry = drill_registry
 
     def _wrapped(bot: Any, **kwargs: Any):
-        nonlocal remaining, drill_needs_reset
+        nonlocal remaining, drill_needs_reset, drill_active
+        drill_active = False
         if remaining is None or remaining > 0:
             if drill_needs_reset and reset_drill is not None:
                 reset_drill()
@@ -3227,9 +3224,9 @@ def install_scene_focus(
                     if remaining is not None:
                         remaining -= 1
                     drill_needs_reset = reset_drill is not None
+                    drill_active = stage in COMBAT_DRILL_STAGES
                     if portal_playbook is not None:
-                        # Keep the standard key for material-progress accounting while the
-                        # supervisor uses the scene playbook for this focused episode.
+                        # Keep the standard key for material accounting with the scene playbook.
                         cur.CURRICULUM_PLAYBOOKS[ENTER_NETHER] = target
                     return target, frontier
             if reset_drill is not None:
@@ -3240,9 +3237,8 @@ def install_scene_focus(
         return original(bot, **kwargs)
 
     cur.select_next_target = _wrapped
-    focus = " -> ".join(target.key for target in targets)
     limit = "until verified" if remaining is None else f"up to {remaining} opening episode(s)"
-    print(f"[Scene Focus] stage={stage} {limit} -> {focus}", flush=True)
+    print(f"[Scene Focus] stage={stage} {limit} ->", " -> ".join(target.key for target in targets), flush=True)
     return True
 
 
@@ -3299,12 +3295,10 @@ class TraderKeeper(threading.Thread):
 
 
 def _network_error_summary(
-    runs_dir: pathlib.Path,
-    episodes: list[dict[str, Any]],
+    runs_dir: pathlib.Path, episodes: list[dict[str, Any]],
     *,
     error: Exception,
-    elapsed_s: float,
-    duration_s: float,
+    elapsed_s: float, duration_s: float,
 ) -> dict[str, Any]:
     """Preserve the last course checkpoint when a transport error aborts the supervisor."""
     checkpoint: dict[str, Any] = {}
@@ -3677,9 +3671,8 @@ def _run_live(args: argparse.Namespace) -> int:
                 bare_reserve = None
                 entry_ok = entry_used_reserve = True
                 print(f"[Scene] {bot_name} using verified bare reserve as initial anchor", flush=True)
-        if not entry_ok and args.stage in (
-            NETHER_STAGES | COMBAT_DRILL_STAGES | {"bare", DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE, *PROBE_STAGES}
-        ):
+        verified_stages = NETHER_STAGES | COMBAT_DRILL_STAGES | {"bare", DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE, *PROBE_STAGES}
+        if not entry_ok and args.stage in verified_stages:
             msg = f"Scene {args.stage} landing could not be verified"
             _write_not_ready_summary(
                 out_file,
@@ -3717,15 +3710,13 @@ def _run_live(args: argparse.Namespace) -> int:
             flush=True,
         )
 
-        qwen = QwenModel(
-            QwenSpec(
-                dotenv_path=str(ENV_FILE),
-                fallback_dotenv_path=str(MAIN_ROOT / ".env"),
-                provider=args.provider,
-                model_override=args.model,
-                rpm_budget_override=args.rpm_budget,
-            )
-        )
+        qwen = QwenModel(QwenSpec(
+            dotenv_path=str(ENV_FILE),
+            fallback_dotenv_path=str(MAIN_ROOT / ".env"),
+            provider=args.provider,
+            model_override=args.model,
+            rpm_budget_override=args.rpm_budget,
+        ))
         def _near_known_container(dim_cur: str, pos_cur: Any, radius: float = 8.0) -> bool:
             """True when the bot stands next to a remembered chest/container (so item loss is a stash, not a death)."""
             try:
@@ -3748,11 +3739,9 @@ def _run_live(args: argparse.Namespace) -> int:
         portal_calls: set[str] = set()
         portal_crossing: dict[str, Any] | None = None
         portal_fence_anchors: dict[str, tuple[float, float]] = {}
-        portal_guard = (
-            OverworldProgressGuard(bot, bot_name, scene)
-            if args.day1 or args.stage in {DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE}
-            else None
-        )
+        portal_guard = None
+        if args.day1 or args.stage in {DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE}:
+            portal_guard = OverworldProgressGuard(bot, bot_name, scene)
 
         def _recover_overworld(dimension: str | None = None) -> bool:
             if portal_guard is None or not portal_guard.keep_home(dimension):
@@ -3774,16 +3763,27 @@ def _run_live(args: argparse.Namespace) -> int:
             _install_dfs_course_guard(toolset, OBTAIN_ANCIENT_DEBRIS, "ancient_debris", 15, max_tunnel_steps=3)
         _install_enchant_guidance()
 
+        drill_reset_timed_out = False
+
         def _reset_combat_drill() -> None:
-            restock_scene(
-                bot_name, scene, reason="combat_drill_episode_reset", clear_inventory=True,
-                revoke_advancement=SCENE_FOCUS[scene.stage]["advancement_id"],
-            )
+            nonlocal drill_reset_timed_out
+            try:
+                restock_scene(
+                    bot_name, scene, reason="combat_drill_episode_reset", clear_inventory=True,
+                    revoke_advancement=SCENE_FOCUS[scene.stage]["advancement_id"],
+                )
+            except subprocess.TimeoutExpired as exc:
+                if drill_reset_timed_out:
+                    raise
+                drill_reset_timed_out = True
+                print(f"[Scene] {bot_name} drill reset timed out after {exc.timeout}s, will retry between episodes", flush=True)
+                raise TimeoutError("Combat drill RCON reset timed out") from exc
+            drill_reset_timed_out = False
             if not verify_scene_entry(bot, bot_name, scene, attempts=1):
                 raise RuntimeError("Combat drill entry could not be verified after reset")
 
         reset_drill = _reset_combat_drill if scene.stage in COMBAT_DRILL_STAGES else None
-        install_scene_focus(args.stage, args.focus_episodes, scene=scene, reset_drill=reset_drill)
+        install_scene_focus(args.stage, args.focus_episodes, scene=scene, reset_drill=reset_drill, toolset=toolset)
         if portal_guard is not None:
             from mc_agent.harness import curriculum as cur
 
@@ -3889,7 +3889,7 @@ def _run_live(args: argparse.Namespace) -> int:
             run_started = time.monotonic()
             try:
                 summary = sup.run(max_episodes=args.max_episodes or None)
-            except TransportError as exc:
+            except (TransportError, subprocess.TimeoutExpired) as exc:
                 summary = _network_error_summary(
                     runs_dir, sup.episodes, error=exc,
                     elapsed_s=time.monotonic() - run_started, duration_s=args.duration_s,
