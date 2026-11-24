@@ -109,6 +109,7 @@ class _BudgetSession:
         self.confirmed_stone_pickaxe_crafts = 0
         self.recraft_workbenches: _RecraftWorkbenchPlacements | None = None
         self.ore_breaks: list[dict[str, Any]] = []
+        self.torch_confirmations: list[dict[str, Any]] = []
         self.positions: list[tuple[int, int, int]] = []
         self.climb_routes: list[tuple[int, list[tuple[int, int, int]]]] = []
         self.session = copy.copy(bot)
