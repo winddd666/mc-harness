@@ -309,6 +309,12 @@ class MiningDFSEngine(
             ceiling = collar.anchor[1] if ceiling is None else max(ceiling, collar.anchor[1])
         return ceiling is not None and y <= ceiling - 20
 
+    @staticmethod
+    def _collar_climb_heights(ceiling_y: int) -> tuple[int, int]:
+        """Return the climb target and minimum accepted height for this collar."""
+        target_y = int(ceiling_y) - 16
+        return target_y, target_y - CLIMB_HEIGHT_TOLERANCE
+
     def _connect_descent_entry(
         self, anchor: tuple[int, int, int], route: list[tuple[int, int, int]],
     ) -> list[tuple[int, int, int]]:

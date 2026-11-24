@@ -51,7 +51,6 @@ from mc_agent.skills.mining._base import (
     DEPTH_RESET_THRESHOLD,
     SCAN_BAND,
     LAYER_SWITCH_MIN_DELTA,
-    CLIMB_HEIGHT_TOLERANCE,
     OFFSET_RETRY_STEPS,
     NODE_REJOIN_DISTANCE,
     SPINE_DESCEND_MIN_DELTA,
@@ -277,8 +276,10 @@ class _RunnerMixin:
                     )
             if is_climb and scoped.positions:
                 start_y, end_y = scoped.positions[0][1], scoped.positions[-1][1]
-                target_height = int(self.collar_ceiling_y) - 16 if self.collar_ceiling_y is not None else start_y
-                minimum_y = max(start_y, target_height - CLIMB_HEIGHT_TOLERANCE)
+                target_height, climb_floor = (
+                    self._collar_climb_heights(self.collar_ceiling_y) if self.collar_ceiling_y is not None else (start_y, start_y)
+                )
+                minimum_y = max(start_y, climb_floor)
                 status = scoped.last_status
                 in_fluid = status.get("in_water") or status.get("in_lava")
                 reached = self._climb_target_reached(status, minimum_y)
@@ -678,7 +679,7 @@ class _RunnerMixin:
             ceiling = self.collar_ceiling_y
             if ceiling is None:
                 ceiling = self.nodes[self.collar_node_id].anchor[1]
-            if not self._climb_target_reached(st0, ceiling - 16 - CLIMB_HEIGHT_TOLERANCE):
+            if not self._climb_target_reached(st0, self._collar_climb_heights(ceiling)[1]):
                 return {
                     "ok": False,
                     "requires_replan": True,
@@ -897,14 +898,9 @@ class _RunnerMixin:
         if self.collar_node_id is None or self.collar_node_id not in self.nodes:
             # Restore exactly once: this call mutates state, so it must not sit inside a boolean.
             restored = self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref)
-            if (
-                not restored
-                and self.collar_node_id not in self.nodes
-                and self.collar_ceiling_y is not None
-                and cur_pos[1] <= int(self.collar_ceiling_y) - 20
-            ):
+            climb_floor = self._collar_climb_heights(self.collar_ceiling_y)[1] if self.collar_ceiling_y is not None else cur_pos[1]
+            if not restored and self.collar_node_id not in self.nodes and cur_pos[1] < climb_floor:
                 # Automatic ascent heads toward the collar. Retired shafts need an explicit retreat.
-                climb_floor = self.collar_ceiling_y - 16 - CLIMB_HEIGHT_TOLERANCE
                 if (self.fluid_abandoned_deep or self.target_y < climb_floor or cur_pos[1] >= self.target_y - SCAN_BAND
                         or time.monotonic() + 6.0 >= deadline):
                     return {
@@ -1058,7 +1054,7 @@ class _RunnerMixin:
                         return self._deep_shaft_rejoin_failure()
                     if (
                         self.collar_ceiling_y is not None
-                        and cur_pos[1] <= int(self.collar_ceiling_y) - 20
+                        and cur_pos[1] < self._collar_climb_heights(self.collar_ceiling_y)[1]
                         and abs(cur_pos[1] - self.target_y) > 12
                     ):
                         # Same trap as the reset path: re-initialising far above the target layer
