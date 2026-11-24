@@ -2878,11 +2878,14 @@ class CurriculumSupervisor:
                     time.monotonic() + 1200.0,
                 )
             if target.key == "day1_night_iron_prep" and report.get("status") not in {"paused", "paused_for_world_job"}:
-                # Cap Day-1 night iron prep to 1 episode after iron_pickaxe so underground bots advance to Y=-54 diamonds.
-                self.cooldowns["day1_night_iron_prep"] = max(
-                    self.cooldowns.get("day1_night_iron_prep", 0.0),
-                    time.monotonic() + 900.0,
-                )
+                # Allow up to 2 episodes of Day-1 night iron prep so bots finish shield + iron armor before diving to Y=-54.
+                self._day1_night_iron_eps = int(getattr(self, "_day1_night_iron_eps", 0)) + 1
+                if self._day1_night_iron_eps >= 2:
+                    self.cooldowns["day1_night_iron_prep"] = max(
+                        self.cooldowns.get("day1_night_iron_prep", 0.0),
+                        time.monotonic() + 900.0,
+                    )
+                    self._day1_night_iron_eps = 0
             if target.key == "day2_village_search" and report.get("status") not in {"paused", "paused_for_world_job"}:
                 # Allow full Day 2 daytime village search (up to 3 episodes across different sectors);
                 # stops automatically as soon as a village is found in WorldMemory OR dusk/night hits (time_of_day >= 11000).
