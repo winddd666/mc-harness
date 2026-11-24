@@ -55,7 +55,9 @@ WT_ROOT = pathlib.Path(__file__).resolve().parents[1]
 MAIN_ROOT = pathlib.Path("/home/xzq/projects/mc")
 sys.path.insert(0, str(WT_ROOT / "src"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from bare_iron_course import _bare_iron_dfs_budget, _guard_bare_iron_crafting, _install_bare_drop_recovery_guidance  # noqa: E402
+from bare_iron_course import (  # noqa: E402
+    _bare_iron_dfs_budget, _guard_bare_iron_crafting, _install_bare_diamond_guard, _install_bare_drop_recovery_guidance,
+)
 from combat_drill_scenes import COMBAT_DRILL_FOCUS, COMBAT_DRILL_STAGES, combat_drill_ground_cmds, combat_drill_loadout_cmds  # noqa: E402
 
 BOT = "MapTest_01"
@@ -84,7 +86,6 @@ PORTAL_FRAME_RECOVERY_HINT = (
 )
 IRON_TOOLS = "minecraft:story/iron_tools"
 SMELT_IRON = "minecraft:story/smelt_iron"
-SHINY_GEAR = "minecraft:story/shiny_gear"
 DISTRACT_PIGLIN = "minecraft:nether/distract_piglin"
 OBTAIN_BLAZE_ROD = "minecraft:nether/obtain_blaze_rod"
 OBTAIN_ANCIENT_DEBRIS = "minecraft:nether/obtain_ancient_debris"
@@ -2924,108 +2925,6 @@ def _install_dfs_course_guard(
                 toolset.mc_craft, toolset.mc_skill_craft_gear = craft, gear
 
     actor.run_mc_agent = run_with_descent_guard
-
-
-def _install_bare_diamond_guard(toolset: Any) -> None:
-    """Reserve the first four diamonds for boots during the bare course."""
-    from mc_agent.harness import agent as actor
-    from mc_agent.harness import curriculum as cur
-    from mc_agent.skills import total_owned_counts
-
-    playbook = cur.CURRICULUM_PLAYBOOKS[SHINY_GEAR]
-    boots_first = (
-        "开集及每次钻石 DFS 后用 mc_inventory 核对散钻。已带钻石靴就先在安全位置用 "
-        "mc_equip(item='diamond_boots', slot='feet') 穿上。包中够 4 钻时先在安全处用 "
-        "mc_skill_craft_gear(item='diamond_boots', equip_slot='feet')，复核脚槽和成就。"
-        "缺工作台时在安全位置用现有木板合成工作台，或沿已确认通道返回可用工作台。"
-    )
-    task = (
-        boots_first
-        + "钻石靴尚未完成且散钻不足 4 颗时，确认手持铁镐或更高等级镐。补矿使用 "
-          "mc_skill_mine_dfs(action='explore', target='diamond', target_y=-54, max_duration_s=90)，"
-          "goal_count 填 4 减实包散钻数。下潜和探巷都沿相邻 DFS 切片继续，撤离时走已确认的干燥路线。"
-          "确认穿靴成就后，按主控允许的 150 秒窗口在同井顺采至多 5 颗。"
-    )
-    cur.CURRICULUM_PLAYBOOKS[SHINY_GEAR] = dataclasses.replace(
-        playbook, task=task, post_ensure_task=task,
-        extra_tools=tuple(dict.fromkeys((*playbook.extra_tools, "mc_inventory", "mc_equip", "mc_craft", "mc_advancements"))),
-    )
-    run_agent = actor.run_mc_agent
-
-    def replan(code: str, message: str, *, requires_replan: bool = True, **details: Any) -> str:
-        return json.dumps({
-            "ok": False, "requires_replan": requires_replan, "gained": {}, "stop_reason": code,
-            "error": {"code": code, "message": message}, **details,
-        }, ensure_ascii=False)
-
-    def read_observation(path: str, *, method: str, body: dict[str, Any] | None = None) -> dict[str, Any] | str | None:
-        timeout_s, imminent = toolset._clamp_tool_budget(2.0, max_s=2.0, min_s=0.0)
-        if imminent:
-            return replan(
-                "episode_deadline_imminent", "本集剩余时间不足以核对钻石装备。请结束本集。",
-                requires_replan=False,
-            )
-        try:
-            result = toolset.bot.call(path, body, method=method, timeout_s=timeout_s, allow_reauth=False)
-        except Exception:
-            return None
-        return result if isinstance(result, dict) and result.get("ready") is not False else None
-
-    def run_with_diamond_guard(*args: Any, **kwargs: Any) -> dict:
-        if kwargs.get("toolset") is not toolset or kwargs.get("target_advancement") != SHINY_GEAR:
-            return run_agent(*args, **kwargs)
-        mine_dfs = toolset.mc_skill_mine_dfs
-        boots_verified = False
-
-        def guarded_diamond_dfs(
-            target: str = "iron", goal_count: int = 6, target_y: int | None = None,
-            action: str = "explore", max_duration_s: float = 32.0,
-        ) -> str:
-            nonlocal boots_verified
-            ore = str(target or "").strip().lower().removeprefix("minecraft:")
-            if (
-                not boots_verified and str(action or "").strip().lower() == "explore"
-                and ore in {"diamond", "diamond_ore", "deepslate_diamond_ore"}
-            ):
-                inventory = read_observation("inventory", method="GET")
-                if isinstance(inventory, str):
-                    return inventory
-                try:
-                    counts = total_owned_counts(inventory) if inventory and isinstance(inventory.get("items"), list) else None
-                except (TypeError, ValueError, OverflowError):
-                    counts = None
-                if counts is None:
-                    return replan(
-                        "shiny_gear_inventory_unavailable",
-                        "未能确认当前钻石数量。先复查背包，再决定补矿或穿靴；需要脱险时沿已确认通道撤离。",
-                    )
-                diamonds = counts.get("diamond", 0)
-                has_boots = counts.get("diamond_boots", 0) > 0
-                if diamonds < 4 and not has_boots:
-                    goal_count = max(1, min(int(goal_count), 4 - diamonds))
-                else:
-                    progress = read_observation(
-                        "advancements", method="POST", body={"status": "completed", "include_recipes": False},
-                    )
-                    if isinstance(progress, str):
-                        return progress
-                    completed = (progress or {}).get("advancements")
-                    boots_verified = isinstance(completed, list) and any(
-                        isinstance(row, dict) and row.get("status") == "completed"
-                        and row.get("id") in (SHINY_GEAR, "story/shiny_gear")
-                        for row in completed
-                    )
-                    if not boots_verified:
-                        return replan("shiny_gear_boots_pending", boots_first, diamond_count=diamonds, boots_owned=has_boots)
-            return mine_dfs(target=target, goal_count=goal_count, target_y=target_y, action=action, max_duration_s=max_duration_s)
-
-        toolset.mc_skill_mine_dfs = guarded_diamond_dfs
-        try:
-            return run_agent(*args, **kwargs)
-        finally:
-            toolset.mc_skill_mine_dfs = mine_dfs
-
-    actor.run_mc_agent = run_with_diamond_guard
 
 
 def _install_fortress_blaze_guidance() -> None:
