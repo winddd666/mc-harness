@@ -196,6 +196,7 @@ def test_w37_shaft_move_hurt_returns_replan_without_replaying_retreat():
     with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
         tools = McToolset(bot)
         engine = tools.skills.mining_dfs
+        assert engine.run(action="status")["ok"]
         collar, lower = (1, 30, 0), (2, 30, 0)
         engine.nodes = {
             1: ShaftNode(1, "collar", collar, None, None, []),
