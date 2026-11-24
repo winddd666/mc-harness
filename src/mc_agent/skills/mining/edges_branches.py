@@ -265,9 +265,8 @@ class _EdgesBranchesMixin:
                 parent_node_id=parent_node_id,
                 cache=cache,
                 pickaxe=pickaxe,
-                # A dig or pickup can advance onto the block about to become the next stair.
-                check_final_stance=lambda: self._require_excavated_step_stance(
-                    min_hp_ref[0], from_cell=cur, deadline=deadline,
+                check_final_stance=lambda: self._check_stance_before_descent_dig(
+                    cur, down_targets[-1], deadline=deadline, min_hp=min_hp_ref[0],
                 ),
             )
             deferred_added += step_def
@@ -546,7 +545,9 @@ class _EdgesBranchesMixin:
         deferred_added = 0
         mined_ores: list[list[int]] = []
 
-        for _ in range(steps):
+        step_index = steps_worked = seals_before_step = 0
+        for step_index in range(1, steps + 1):
+            seals_before_step = breaches_sealed
             if time.monotonic() >= deadline:
                 stop_reason = "time_slice"
                 break
@@ -651,6 +652,7 @@ class _EdgesBranchesMixin:
                     except ApiError:
                         pass
 
+            steps_worked = step_index
             dig_ok, dig_err, step_ores, step_def = self._dig_step_cells(
                 faces,
                 collect_rock=(collect_rock or need_bridge or bool(adj_fluids)),
@@ -727,6 +729,7 @@ class _EdgesBranchesMixin:
             waypoints.append(confirmed)
         return {
             "steps_done": steps_done,
+            "steps_worked": step_index if breaches_sealed > seals_before_step else steps_worked,
             "stop_reason": stop_reason,
             "start_anchor": start_anchor,
             "end_anchor": end_anchor,

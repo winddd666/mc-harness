@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from mc_agent.skills.mining._budget import _MiningDeadline, _MiningStepDamage
+from mc_agent.skills.mining._budget import _MiningDeadline, _MiningMovementInterrupted, _MiningStepDamage
 from mc_agent.skills.mining._base import (
     deque,
     math,
@@ -476,6 +476,44 @@ class _NavigationMixin:
             if below in PASSABLE_BLOCKS | FLUID_BLOCKS | FLIMSY_FLOOR_BLOCKS or below.endswith(FLIMSY_FLOOR_SUFFIXES):
                 return False
         return True
+
+
+    def _offset_descent_has_drop(self, end: tuple[int, int, int], direction: str) -> bool:
+        """Reject an offset whose first stair would have no support or bridge footing."""
+        x, y, z = end
+        dx, dz = DIRECTIONS[direction]
+        column = [(x + dx, y + dy, z + dz) for dy in (1, 0, -1, -2, -3)]
+        if self._is_self_cavity(column[:-1]):
+            return False
+        try:
+            return all(self._get_block_name(cell) in AIR_BLOCKS for cell in column[-2:])
+        except ApiError:
+            return False
+
+
+    def _check_stance_before_descent_dig(
+        self, source: tuple[int, int, int], floor: tuple[int, int, int], *, deadline: float, min_hp: float,
+    ) -> None:
+        """A pickup can leave the bot on the block meant to become the next stair."""
+        above = (floor[0], floor[1] + 1, floor[2])
+        current = self._require_excavated_step_stance(
+            min_hp, from_cell=source, arrived_cell=above, deadline=deadline,
+        )
+        if current == source:
+            return
+        try:
+            clear = self._level_walk_is_clear(current, source)
+            stance = self.bot.status()
+            issue = self._short_walk_stance_error(stance, min_hp)
+            if clear and not issue and not stance.get("busy") and _floor_pos(stance["pos"]) == current:
+                reached, issue = self._follow_short_walk([source], deadline=deadline, min_hp=min_hp)
+                if reached:
+                    return
+                stance = self.bot.status()
+        except ApiError as exc:
+            raise _MiningMovementInterrupted("not_ready", None) from exc
+        cause = issue if issue in {"hurt", "not_ready"} else "not_grounded"
+        raise _MiningMovementInterrupted(cause, stance.get("raw_pos", stance.get("pos")))
 
 
     def _dig_cell_safely(

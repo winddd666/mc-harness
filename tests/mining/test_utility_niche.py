@@ -7,7 +7,7 @@ import pytest
 
 from mc_agent.bot import BotSession
 from mc_agent.skills.library import MacroSkills
-from mc_agent.skills.mining_dfs import MiningDFSEngine, WorldLedger
+from mc_agent.skills.mining_dfs import BranchSpec, MiningDFSEngine, ShaftEdge, WorldLedger
 from tests.mining._common import _MockMineWorld
 
 
@@ -79,3 +79,57 @@ def test_iron_slice_reserves_enclosed_niche_without_changing_return_lane(tmp_pat
             world.blocks[2, y + 1, 0] = "iron_ore"
             assert skills.mine_dfs(target="iron", target_y=y, goal_count=1)["target_gained"] == 1
             assert sum(name == "stone" for _, name, _ in world.dig_log) == 2
+
+
+@pytest.mark.parametrize("case", ["dry", "open_cave", "wet_return_step", "recorded_support"])
+def test_iron_slice_prepares_niche_at_recorded_stair_landing(tmp_path, case):
+    stand = (0, 34, 0)
+    origin = [0.5, 34.0, 0.5]
+    stair = [(-2, 36, 0), (-1, 35, 0), stand]
+    world = _MockMineWorld(start_pos=tuple(origin), surface_y=64, dimension="overworld")
+    clearance = {(x, y + dy, z) for x, y, z in stair for dy in range(3)}
+    for cell in clearance:
+        world.blocks[cell] = "air"
+    if case == "open_cave":
+        world.blocks[0, 34, -2] = world.blocks[0, 34, 2] = "air"
+    if case == "wet_return_step":
+        world.blocks[stair[1]] = "water"
+    ore = (1, 35, 0)
+    world.blocks[ore] = "iron_ore"
+    return_lane = {cell: world.block_at(cell) for cell in clearance}
+    return_lane.update({(x, y - 1, z): "stone" for x, y, z in stair})
+    overhead = [(0, 36, -1), (0, 36, 1)] if case == "recorded_support" else []
+    for x, y, z in overhead:
+        return_lane[x, y - 1, z] = "stone"
+
+    with BotSession("offline", transport=httpx.MockTransport(world.handler)) as bot:
+        skills = MacroSkills(bot)
+        engine = MiningDFSEngine(skills, ledger_path=tmp_path / "ledger.json")
+        skills._mining_dfs = engine
+        assert engine.run(action="status")["ok"]
+        for cell in overhead:
+            engine._record_corridor(cell)
+        collar = engine._init_collar(stair[0], target_y=16, geofence=None, viable_dirs=["east"])
+        landing = engine._create_node(
+            kind="switchback", anchor=stand, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "east", stair[::2]),
+            branches=[BranchSpec("stair_down", "east", 18, branch_target_y=16)],
+        )
+
+        result = skills.mine_dfs(target="iron", target_y=16, goal_count=1, max_duration_s=32)
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == world._count("raw_iron") == 1
+        assert world.pos == origin and engine.active_node_id == landing.node_id
+        assert all(world.block_at(cell) == block for cell, block in return_lane.items())
+        if case == "dry":
+            placement = tuple(result["utility_niche"]["placement"])
+            px, py, pz = placement
+            assert result["utility_niche"]["stand"] == list(stand)
+            assert (px, py) == stand[:2] and abs(pz) == 1
+            assert [cell for cell, _, _ in world.dig_log] == [ore, (px, py + 1, pz), placement]
+            assert WorldLedger(engine.ledger.path).utility_niches == [(stand, placement)]
+            assert skills._local_workbench_site(bot.status(), furnace=True) == (list(placement), "air")
+        else:
+            assert "utility_niche" not in result
+            assert not engine.ledger.utility_niches
+            assert [cell for cell, _, _ in world.dig_log] == [ore]
