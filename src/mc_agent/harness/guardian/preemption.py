@@ -92,19 +92,20 @@ class _PreemptionMixin:
             )
             tool_water_threat = trigger.get("source") == "tool_water_threat"
             shore_jump_settled = False
-            fall_start_pos = None
+            hot_floor_trigger = trigger.get("primary_type") == "hot_floor"
+            airborne_after_heat = hot_floor_trigger and trigger.get("hurt_source") == "hot_floor" and st_pre.get("on_ground") is False
+            dry_water_landing = tool_water_threat and st_pre.get("in_water") is False
+            fast_fall = not (dry_water_landing or life_unavailable) and trigger.get("primary_type") != "lava" and self._nether_fast_fall(st_pre)
+            fall_start_pos = st_pre["pos"] if fast_fall else None
             falling_summary = f"执行 {interrupted_name} 途中快速下坠，尚未确认落点，请待落地后重新规划"
-            if tool_water_threat and not life_unavailable and st_pre.get("in_water") is False:
+            if not life_unavailable and (dry_water_landing or fast_fall or airborne_after_heat):
                 settled = self._settle_dry_landing(st_pre, st_pre, self.bot, deadline=time.monotonic() + 0.7)
                 life_unavailable = life_changed(settled) or (
-                    observed_life is not None
+                    airborne_after_heat and not self._same_life(st_pre, settled)
+                ) or (
+                    dry_water_landing and observed_life is not None
                     and observed_life != (settled.get("dimension"), settled.get("last_death"))
                 )
-                st_pre = settled
-            elif not life_unavailable and trigger.get("primary_type") != "lava" and self._nether_fast_fall(st_pre):
-                fall_start_pos = st_pre["pos"]
-                settled = self._settle_dry_landing(st_pre, st_pre, self.bot, deadline=time.monotonic() + 0.7)
-                life_unavailable = life_changed(settled)
                 st_pre = settled
             lava_threat = trigger.get("primary_type") == "lava" or bool(st_pre.get("in_lava"))
             distance = trigger.get("distance")
@@ -136,7 +137,6 @@ class _PreemptionMixin:
                             primary_pos=attacker.get("pos") or (trigger.get("primary_pos") if same_attacker else None),
                             distance=attacker.get("dist", trigger.get("distance") if same_attacker else None),
                         )
-            hot_floor_trigger = trigger.get("primary_type") == "hot_floor"
             dimension = str(st_pre.get("dimension") or "").lower().removeprefix("minecraft:")
             check_hot_floor = hot_floor_trigger or (
                 (
@@ -151,7 +151,8 @@ class _PreemptionMixin:
             if (
                 check_hot_floor and not lava_threat and not life_unavailable
                 and st_pre.get("on_ground") is True
-                and not st_pre.get("in_water") and st_pre.get("pos")
+                and not (st_pre.get("in_water") or st_pre.get("submerged")) and st_pre.get("pos")
+                and not (airborne_after_heat and st_pre.get("busy"))
             ):
                 probe_bot = _GuardSession(self.raw_bot, self.bot.checkpoint, deadline=time.monotonic() + 0.6)
                 try:
@@ -648,7 +649,7 @@ class _PreemptionMixin:
             stop_reason = trigger.get("source") or "guardian_preempted"
             water_observation = trigger.get("water_observation")
             wet_pos = (water_observation or {}).get("pos")
-            preempt_pos = wet_pos or fall_start_pos or st_pre.get("pos")
+            preempt_pos = wet_pos or fall_start_pos or (trigger.get("primary_pos") if airborne_after_heat else None) or st_pre.get("pos")
             release = {"action_released": trigger["action_released"]} if "action_released" in trigger else {}
             hurt_detail = (
                 {"hurt_source": trigger["hurt_source"]}

@@ -392,6 +392,71 @@ def test_hot_floor_guard_verifies_dry_landing_after_crouch_failure(landing_safe)
         assert step["result"]["reason"] == "unsafe_landing"
 
 
+@pytest.mark.parametrize("landing", ["magma", "dry_stone", "still_airborne", "water", "new_life", "read_timeout", "busy", "lava"])
+def test_bug057_fresh_heat_preemption_rechecks_a_short_airborne_landing(monkeypatch, landing):
+    before = {
+        "pos": [-3531.5, 32.4, 1409.6], "health": 18.16, "dimension": "the_nether", "last_death": {"t": 1},
+        "ready": True, "alive": True, "on_ground": False, "blocking": True, "in_water": False, "in_lava": False,
+    }
+    status = dict(before)
+    reads, floors, writes, lava_recoveries = [], [], [], []
+
+    class BastionBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                if kwargs.get("timeout_s") == 0.25:
+                    assert kwargs["allow_reauth"] is False
+                    reads.append(action)
+                    if landing == "read_timeout":
+                        raise httpx.ReadTimeout("landing missed")
+                    if landing != "still_airborne":
+                        status.update(pos=[-3531.5, 32, 1409.6], on_ground=True)
+                    if landing == "new_life":
+                        status.update(last_death={"t": 2}, health=20)
+                    if landing == "water":
+                        status.update(in_water=True)
+                    if landing == "busy":
+                        status.update(busy="attack")
+                    if landing == "lava":
+                        status.update(in_lava=True)
+                return dict(status)
+            if action == "get_block":
+                floors.append(body["pos"])
+                return {"name": "stone" if landing == "dry_stone" else "magma_block"}
+            if action == "posture":
+                writes.append(body)
+                status["sneaking"] = body["sneak"]
+                return {"sneaking": True}
+            if action == "events":
+                return {"events": []}
+            pytest.fail(f"Unexpected action {action}")
+
+    guard = GenerationGuard(BastionBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+
+    def escape_lava():
+        lava_recoveries.append(dict(status))
+        return {"ok": False, "in_lava": True}
+
+    monkeypatch.setattr(guard.combat_env, "escape_lava", escape_lava)
+    receipt = guard.handle_preemption({
+        "source": "tool_interrupted_hurt", "primary_type": "hot_floor", "hurt_source": "hot_floor",
+        "observed_life": (before["dimension"], before["last_death"]), "primary_pos": before["pos"],
+    }, interrupted_name="mc_move_to")
+
+    assert len(reads) == (2 if landing == "still_airborne" else 1)
+    assert receipt["reflex_mode"] == {"new_life": "life_unavailable", "lava": "lava_escape"}.get(landing, "hot_floor")
+    assert receipt["requires_replan"]
+    assert receipt["pos_at_preemption"] == before["pos"]
+    assert [sample["in_lava"] for sample in lava_recoveries] == ([True] if landing == "lava" else [])
+    if landing == "magma":
+        assert floors == [[-3532, 31, 1409]]
+        assert writes == [{"sneak": True, "shield": True, "jump": False}]
+        assert receipt["status_after"]["on_ground"] is True
+    else:
+        assert not writes
+        assert bool(floors) is (landing == "dry_stone")
+
+
 @pytest.mark.parametrize("feedback, confirmed", [
     ({"projectiles": []}, False),
     ({"projectiles": [], "used": {"arrow": 1}}, True),
