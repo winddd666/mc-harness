@@ -529,7 +529,6 @@ class _RetreatGuardMixin:
         except (ApiError, httpx.HTTPError, _RecoveryBudgetExceeded):
             pass
 
-
     def _verify_flee_step(
         self, action: str, body: dict[str, Any], *, deadline: float | None = None,
     ) -> dict[str, Any]:
@@ -543,20 +542,17 @@ class _RetreatGuardMixin:
         ):
             raise _UnsafeFleeExit
 
-        probe_deadline = time.monotonic() + 2.0
-        if deadline is not None:
-            probe_deadline = min(probe_deadline, deadline)
+        probe_deadline = min(time.monotonic() + 2.0, deadline if deadline is not None else math.inf)
         probe_bot = _GuardSession(self.raw_bot, self.bot.checkpoint, deadline=probe_deadline)
         probe_env = CombatEnv(probe_bot, geofence=self.geofence)
 
-        def probe(yaw: float, distance: float) -> tuple[int, bool] | None:
+        def probe(yaw: float, distance: float, **options: bool) -> tuple[int, bool] | None:
             try:
-                route = probe_env.probe_retreat(pos, yaw, distance)
+                return probe_env.probe_retreat(pos, yaw, distance, **options)
             except _RecoveryBudgetExceeded:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise
-                route = None
-            return route
+                return None
 
         def short_route(yaw: float, lengths: tuple[float, ...]) -> tuple[float, int] | None:
             if (
@@ -573,8 +569,12 @@ class _RetreatGuardMixin:
                 if not enemy_pos or (enemy_pos[0] - pos[0]) * ux + (enemy_pos[2] - pos[2]) * uz > 0.05:
                     return None
             foot_y = math.floor(pos[1] + 0.05)
-            length = next((length for length in lengths if probe(yaw, length) == (foot_y, False)), None)
-            if length is None:
+            step_down = str(status.get("dimension") or "").removeprefix("minecraft:") == "overworld"
+            for length in lengths:
+                route = probe(yaw, length, **({"allow_step_down": True} if step_down else {}))
+                if route == (foot_y, False) or (step_down and route == (foot_y - 1, False)):
+                    break
+            else:
                 return None
             try:
                 if not probe_env.has_safe_footing(pos, deadline=probe_deadline):
@@ -595,8 +595,8 @@ class _RetreatGuardMixin:
                 or not point or math.dist(point[:3], pos[:3]) > 0.2
             ):
                 return None
-            self.events.emit("guardian.flee_exit_shortened", action=action, pos=point, yaw=yaw, distance=length)
-            return length, foot_y
+            self.events.emit("guardian.flee_exit_shortened", action=action, pos=point, yaw=yaw, distance=length, landing_y=route[0])
+            return length, route[0]
 
         if action == "control":
             yaw = float(body["yaw"])

@@ -152,6 +152,54 @@ def test_w20_hy10_flee_checks_a_short_supported_prefix_before_rejecting_the_exit
         assert result["error"]["code"] == ("respawned" if terrain == "new_life" else "unsafe_landing")
 
 
+@pytest.mark.parametrize("terrain", ["step", "cliff", "lava", "new_life"])
+@pytest.mark.parametrize("endpoint", ["control", "move_to"])
+def test_explicit_flee_uses_a_short_supported_step_down(terrain, endpoint):
+    status = {
+        "pos": [0.5, 64, 0.5], "dimension": "overworld", "last_death": {"t": 1},
+        "ready": True, "alive": True, "on_ground": True, "health": 9.0,
+    }
+    writes = []
+
+    class RidgeBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "get_block":
+                _, y, z = body["pos"]
+                if terrain == "new_life" and z < 0:
+                    status["last_death"] = {"t": 2}
+                if y == 63 and z >= 0:
+                    return {"name": "stone"}
+                if y == 62 and z in (-2, -1):
+                    return {"name": {"cliff": "air", "lava": "lava"}.get(terrain, "stone")}
+                return {"name": "air"}
+            writes.append((action, body))
+            return {"ok": True}
+
+    bot = RidgeBot()
+    guard = GenerationGuard(bot, EventSink(lambda _: None), checkpoint=lambda: None)
+    body = (
+        {"forward": True, "sprint": True, "jump": True, "yaw": 0.0, "ms": 1200}
+        if endpoint == "control" else {"x": 0.5, "z": -5.5}
+    )
+    result = json.loads(guard.run_tool_with_reflex("mc_skill_flee", lambda: json.dumps(
+        bot.call(endpoint, {**body, "stop_on": ["death"]}),
+    )))
+
+    assert result["ok"] is (terrain == "step")
+    if terrain == "step":
+        (action, move), = writes
+        assert action == endpoint
+        if action == "control":
+            assert not move["sprint"] and not move["jump"] and move["ms"] == 220
+        else:
+            assert (move["y"], move["z"]) == (63, -1.15)
+    else:
+        assert not writes
+        assert result["error"]["code"] == ("respawned" if terrain == "new_life" else "unsafe_landing")
+
+
 @pytest.mark.parametrize("landing", ["respawned", "airborne", "water"])
 def test_blocked_flee_preserves_the_checked_retreat_observation(monkeypatch, landing):
     from mc_agent.skills.combat_env import CombatEnv
