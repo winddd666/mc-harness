@@ -123,7 +123,8 @@ class _RunnerMixin:
         _norm_tgt = str(target or "").strip().lower().removeprefix("minecraft:")
         _dig_cap = 16.0 if _norm_tgt in {"obsidian", "crying_obsidian"} else 8.0
         scoped = _BudgetSession(original_bot, deadline - min(0.5, budget / 10),
-                                dig_timeout_s=_dig_cap, normalize_stance=act != "explore")
+                                dig_timeout_s=_dig_cap, normalize_stance=act != "explore",
+                                batch_recorded_walks=is_climb or act == "return_collar")
         self._deadline = scoped.deadline
         self._budget_session = scoped
         self.bot = scoped.session

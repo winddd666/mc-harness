@@ -2,14 +2,227 @@
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
-from ._base import ApiError, PASSABLE_BLOCKS, UTILITY_BLOCKS, _floor_pos
-from ._budget import _MiningMovementInterrupted
+from ._base import (
+    ApiError, PASSABLE_BLOCKS, UTILITY_BLOCKS, _floor_pos, _interpolate_cells,
+    _is_two_block_vertical_gap, _is_two_step_stair,
+)
+from ._budget import _MiningDeadline, _MiningMovementInterrupted
 
 
 class _RetreatMixin:
+    def _walk_waypoints(
+        self,
+        waypoints: list[tuple[int, int, int]],
+        *,
+        reverse: bool = False,
+        min_hp_ref: list[float],
+        deadline: float | None = None,
+        resume_edge_kind: str | None = None,
+        record_climb: bool = False,
+    ) -> tuple[bool, str | None]:
+        if deadline is None:
+            deadline = getattr(self, "_deadline", None)
+        ordered = list(reversed(waypoints)) if reverse else list(waypoints)
+        if resume_edge_kind is not None and ordered:
+            if deadline is not None and time.monotonic() >= deadline:
+                return False, "walk_time_slice"
+            stance = self.bot.status()
+            if stance.get("on_ground", True):
+                current = _floor_pos(stance["pos"])
+                resumed = self._route_at_position(ordered, current, resume_edge_kind)
+                if resumed is not None:
+                    route, offset = resumed
+                    ordered = route[offset:]
+        scoped = self._budget_session
+        if record_climb and len(ordered) > 1 and scoped is not None:
+            scoped.climb_routes.append((max(0, len(scoped.positions) - 1), ordered))
+        batch_until = passed_waypoint = -1
+        for index, wp in enumerate(ordered):
+            if index <= passed_waypoint:
+                continue
+            if deadline is not None and time.monotonic() >= deadline:
+                # Live n0211: a 60-waypoint walk held one tool call for 3+ minutes with the bot
+                # unattended. Abort on the slice boundary and report it instead.
+                return False, "walk_time_slice"
+            st = self.bot.status()
+            if issue := self._recorded_walk_interruption(st, min_hp_ref[0]):
+                return False, issue
+            cur = _floor_pos(st["pos"])
+            if cur == wp:
+                continue
+            recorded_segment = index > 0 and cur == ordered[index - 1]
+            if scoped is not None and scoped.batch_recorded_walks and recorded_segment and index > batch_until:
+                if batch := self._plan_recorded_walk_batch(ordered, index, cur):
+                    batch_until, cells = batch
+                    limit = min(scoped.deadline, deadline) if deadline is not None else scoped.deadline
+                    landed, error = self._walk_recorded_batch(cells, deadline=limit, min_hp=min_hp_ref[0])
+                    if error is not None:
+                        return False, error
+                    if landed is not None:
+                        reached = cells[:cells.index(landed) + 1]
+                        passed_waypoint = max(
+                            (i for i in range(index, batch_until + 1) if ordered[i] in reached),
+                            default=index - 1,
+                        )
+                        if passed_waypoint >= index:
+                            continue
+                        cur = landed
+                        recorded_segment = cur == ordered[index - 1]
+            mixed_stair = self._recorded_mixed_stair(cur, wp) if recorded_segment else None
+            hops = mixed_stair or _interpolate_cells(cur, wp)
+            if len(hops) > 1:
+                # Recorded stairs can omit an intermediate stair or pillar step.
+                recorded_stair = recorded_segment and _is_two_step_stair(cur, wp)
+                recorded_vertical_gap = recorded_segment and _is_two_block_vertical_gap(cur, wp)
+                stepped_all = True
+                for previous, hop in zip(hops, hops[1:]):
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return False, "walk_time_slice"
+                    if (hop == wp or recorded_vertical_gap) and previous == (hop[0], hop[1] - 1, hop[2]):
+                        if self._pillar_to_recorded_step(hop, deadline=deadline, min_hp=min_hp_ref[0]):
+                            continue
+                    if not self._step_to(hop, from_cell=previous, repair_support=(hop == wp or recorded_stair)):
+                        if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                            return False, issue
+                        if (recorded_segment and (hop == wp or recorded_stair)
+                                and self._repair_recorded_descent_floor(previous, hop)
+                                and self._move_exact(hop, verify_runout=True)):
+                            continue
+                        if recorded_stair and hop != wp and hop[1] < previous[1] and self._drop_to_recorded_step(
+                            hop, min_hp=min_hp_ref[0],
+                        ):
+                            continue
+                        stepped_all = False
+                        break
+                if stepped_all:
+                    continue
+                if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                    return False, issue
+            if deadline is not None and time.monotonic() >= deadline:
+                return False, "walk_time_slice"
+            verify_runout = wp[1] <= cur[1]
+            if self._move_exact(wp, verify_runout=verify_runout):
+                continue
+            if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                return False, issue
+            dx_w = wp[0] - cur[0]
+            dy_w = wp[1] - cur[1]
+            dz_w = wp[2] - cur[2]
+            next_wp = ordered[index + 1] if index + 1 < len(ordered) else None
+            if dy_w == 0 or (recorded_segment and next_wp is not None):
+                detour_deadline = min(deadline if deadline is not None else math.inf, time.monotonic() + 8.0)
+                detoured, detour_error = self._walk_waypoint_detour(
+                    wp, next_wp, level=dy_w == 0, min_hp=min_hp_ref[0], deadline=detour_deadline,
+                )
+                if detoured:
+                    continue
+                if detour_error:
+                    return False, detour_error
+            if max(abs(dx_w), abs(dz_w)) == 2 and abs(dy_w) in (0, 2):
+                mid_wp = (cur[0] + dx_w // 2, cur[1] + (dy_w // 2), cur[2] + dz_w // 2)
+                if self._move_exact(mid_wp, verify_runout=verify_runout) and self._move_exact(wp, verify_runout=verify_runout):
+                    continue
+                if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                    return False, issue
+            # A failed approach can still land directly below the recorded step.
+            if dy_w > 0 and self._pillar_to_recorded_step(wp, deadline=deadline, min_hp=min_hp_ref[0]):
+                continue
+            cleared = self._clear_incidental_obstruction_only(wp)
+            self.dug_during_return += cleared
+            if cleared > 0:
+                if self._move_exact(wp, verify_runout=verify_runout):
+                    continue
+                if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
+                    return False, issue
+            # A recorded corridor cell that got filled in (collapse / inflow debris) used to end
+            # the walk here ("backtrack_blocked") and force a full staircase re-dig (live s12/s15).
+            repaired = self._clear_route_obstruction(wp)
+            if repaired > 0:
+                self.dug_during_return += repaired
+                if self._move_exact(wp, verify_runout=verify_runout):
+                    continue
+            return False, self._describe_backtrack_obstruction(cur, wp)
+        return True, None
+
+    def _plan_recorded_walk_batch(
+        self, waypoints: list[tuple[int, int, int]], index: int, start: tuple[int, int, int],
+    ) -> tuple[int, list[tuple[int, int, int]]] | None:
+        if start not in self.known_corridor_positions:
+            return None
+        cells = [start]
+        stride = None
+        last = index - 1
+        for i in range(index, min(len(waypoints), index + 8)):
+            waypoint = waypoints[i]
+            dx, dy, dz = (b - a for a, b in zip(cells[-1], waypoint))
+            span = abs(dx) + abs(dz)
+            if not span or dx * dz or abs(dy) not in {0, span} or len(cells) - 1 + span > 8:
+                break
+            step = (dx // span, dy // span, dz // span)
+            if stride is not None and step != stride:
+                break
+            section = _interpolate_cells(cells[-1], waypoint)[1:]
+            if any(cell not in self.known_corridor_positions for cell in section):
+                break
+            cells.extend(section)
+            stride = step
+            last = i
+        return (last, cells) if len(cells) >= 5 else None
+
+    def _walk_recorded_batch(
+        self, cells: list[tuple[int, int, int]], *, deadline: float, min_hp: float,
+    ) -> tuple[tuple[int, int, int] | None, str | None]:
+        scoped = self._budget_session
+        now = time.monotonic()
+        if scoped is None or deadline - now < 3.0:
+            return None, None
+        cache: dict[tuple[int, int, int], str] = {}
+        previous_deadline, previous_timeout = scoped.deadline, scoped.timeout_path
+        scoped.deadline = min(previous_deadline, deadline, now + 2.0)
+        try:
+            if not all(
+                not self.skills._is_block_avoided(cell) and self._level_walk_is_clear(cell, cell, cache=cache)
+                for cell in cells
+            ):
+                return None, None
+            lower_steps = [min(a, b, key=lambda cell: cell[1]) for a, b in zip(cells, cells[1:]) if a[1] != b[1]]
+            if any(self._get_block_name((x, y + 2, z), cache) not in PASSABLE_BLOCKS for x, y, z in lower_steps):
+                return None, None
+        except (ApiError, _MiningDeadline):
+            return None, None
+        finally:
+            scoped.deadline, scoped.timeout_path = previous_deadline, previous_timeout
+        if deadline - time.monotonic() < 2.0:
+            return None, None
+        stance = self.bot.status()
+        if error := self._short_walk_stance_error(stance, min_hp):
+            return None, error
+        if _floor_pos(stance["pos"]) != cells[0] or stance.get("busy"):
+            return None, "movement_not_confirmed"
+        remaining = deadline - time.monotonic()
+        if remaining < 2.0:
+            return None, None
+        x, y, z = cells[-1]
+        try:
+            self.bot.call("move_to", {
+                "x": x + 0.5, "y": y, "z": z + 0.5, "range": 0.35,
+                "timeout": min(4800, int((remaining - 0.3) * 1000)), "stop_on": ["hurt", "death"],
+            })
+        except ApiError as error:
+            if error.code != "path_not_found":
+                raise
+        final = self.bot.status()
+        if error := self._short_walk_stance_error(final, min_hp):
+            return None, error
+        landed = _floor_pos(final["pos"])
+        if landed not in cells or final.get("busy"):
+            return None, "movement_not_confirmed"
+        return landed, None
+
     def _walk_waypoint_detour(
         self, blocked: tuple[int, int, int], rejoin: tuple[int, int, int] | None,
         *, level: bool, min_hp: float, deadline: float,

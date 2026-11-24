@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import json
+import math
+
+import httpx
+import pytest
+
+from mc_agent.bot import BotSession
+from mc_agent.skills.library import MacroSkills
+from mc_agent.skills.mining_dfs import ShaftEdge
+from tests.mining._common import _MockMineWorld
+
+
+@pytest.mark.parametrize(
+    ("rise", "case"),
+    [
+        (0, "clear"), (1, "clear"), (-1, "clear"),
+        (1, "partial"), (1, "partial_midstep"), (1, "hurt"),
+        (1, "wrong_height"), (1, "transport_timeout"), (0, "gravel"), (0, "long"),
+    ],
+)
+def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    route = [(step, 36 + rise * step, 0) for step in range(13 if case == "long" else 7)]
+    start, collar_pos = route[0], route[-1]
+    world = _MockMineWorld(start_pos=(0.5, float(start[1]), 0.5), surface_y=80, dimension="overworld")
+    for x, y, z in route:
+        for dy in (0, 1, 2):
+            world.blocks[x, y + dy, z] = "air"
+    if case == "gravel":
+        world.blocks[route[2]] = "gravel"
+
+    movement = []
+    writes_after_injury = []
+    injured = False
+    stops = 0
+
+    def handler(request):
+        nonlocal injured, stops
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if injured and endpoint in {"move_to", "control", "look", "dig", "place"}:
+            writes_after_injury.append(endpoint)
+        if endpoint == "stop":
+            stops += 1
+        if endpoint == "move_to":
+            args = json.loads(request.content)
+            target = tuple(math.floor(args[axis]) for axis in "xyz")
+            movement.append(target)
+            if target == collar_pos and len(movement) == 1:
+                assert args["stop_on"] == ["hurt", "death"]
+                if case in {"partial", "partial_midstep"}:
+                    x, y, z = route[2 if case == "partial" else 3]
+                    world.pos[:] = [x + 0.5, float(y), z + 0.5]
+                    return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+                if case == "wrong_height":
+                    x, y, z = collar_pos
+                    world.pos[:] = [x + 0.5, float(y - 1), z + 0.5]
+                    return httpx.Response(200, json={"ok": True, "result": {"pos": world.pos}})
+                if case == "transport_timeout":
+                    raise httpx.ReadTimeout("offline timeout after movement dispatch", request=request)
+                if case == "hurt":
+                    injured = True
+                    world.pos[:] = [1.6, 37.2, 0.5]
+                    return httpx.Response(
+                        200, json={"ok": True, "result": {"interrupted_by": "hurt", "pos": world.pos}},
+                    )
+        return world.handler(request)
+
+    with BotSession("tok", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(
+            kind="collar", anchor=collar_pos, parent_id=None, edge_from_parent=None, branches=[],
+        )
+        engine.collar_node_id = collar.node_id
+        stored = route[::2] if rise else route
+        engine._create_node(
+            kind="spine", anchor=start, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down" if rise else "spine_forward", "west", stored[::-1]),
+            branches=[],
+        )
+        for cell in route:
+            engine._record_corridor(cell)
+        result = engine.run(action="return_collar", max_duration_s=20)
+
+    if case == "hurt":
+        assert result["stop_reason"] == "hurt" and result["pos_after"] == [1.6, 37.2, 0.5]
+        assert movement == [collar_pos] and not writes_after_injury
+        return
+    if case == "wrong_height":
+        assert result["stop_reason"] == "movement_not_confirmed" and not result["collar_reached"]
+        assert movement == [collar_pos]
+        return
+    if case == "transport_timeout":
+        assert result["stop_reason"] == "time_slice" and result["timeout_path"] == "move_to"
+        assert movement == [collar_pos] and stops == 1
+        return
+    assert result["stop_reason"] == "returned_to_collar" and result["collar_reached"]
+    if case == "clear":
+        assert movement == [collar_pos]
+    elif case == "long":
+        assert movement == [route[8], collar_pos]
+    elif case == "partial":
+        assert movement == [collar_pos, *route[3:]]
+    elif case == "partial_midstep":
+        assert movement == [collar_pos, *route[4:]]
+    else:
+        assert movement[0] != collar_pos
+        assert [cell for cell, _, _ in world.dig_log] == [route[2]]
