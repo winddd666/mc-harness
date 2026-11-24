@@ -104,6 +104,8 @@ class _SmeltingMixin:
                 if pos not in existing:
                     existing.append(pos)
         existing.sort(key=lambda p: math.dist(p, st.get("pos") or [0, 64, 0]))
+        if not existing and (remembered := self._nearby_remembered_workstation(st, "furnace")):
+            existing.append(remembered)
 
         furnaces: list[dict[str, Any]] = []
         placed_new: list[list[int]] = []
@@ -111,10 +113,13 @@ class _SmeltingMixin:
             for pos in existing[:desired_k]:
                 furnaces.append({"pos": pos, "source": "existing"})
             need_new = max(0, desired_k - len(furnaces))
-            site_blocked = (
-                need_new > 0 and self._requires_safe_workbench_site(st)
-                and self._local_workbench_site(st, furnace=True) is None
-            )
+            site_blocked = False
+            if need_new > 0 and self._requires_safe_workbench_site(st):
+                if existing:
+                    site_blocked = self._local_workbench_site(st, furnace=True) is None
+                else:
+                    st, site = self._workbench_site_with_backtrack(st, furnace=True)
+                    site_blocked = site is None
             if need_new > 0 and not site_blocked:
                 # keep >=16 cobblestone after crafting furnaces
                 cobble = int(counts.get("cobblestone", 0))
@@ -964,21 +969,29 @@ class _SmeltingMixin:
             furnace_status = {}
             dim = None
         if furnace_pos is None:
+            furnace_pos = self._nearby_remembered_workstation(furnace_status, "furnace")
+        if furnace_pos is None:
             if not furnace_status.get("pos"):
                 return self._no_safe_utility_position()
-            if counts.get("furnace", 0) < 1:
-                if self._requires_safe_workbench_site(furnace_status) and self._local_workbench_site(furnace_status, furnace=True) is None:
+            site = None
+            if self._requires_safe_workbench_site(furnace_status):
+                furnace_status, site = self._workbench_site_with_backtrack(furnace_status, furnace=True)
+                if site is None:
                     return self._no_safe_utility_position()
+            if counts.get("furnace", 0) < 1:
                 cg = self.craft_gear("furnace", 1)
                 if not cg.get("ok"):
                     return {**cg, "smelt_stage": "prepare_furnace"}
-                furnace_status = self.bot.status()
+                after_craft = self.bot.status()
+                if self._workbench_stance(after_craft) != self._workbench_stance(furnace_status):
+                    site = None
+                furnace_status = after_craft
                 if not furnace_status.get("pos"):
                     return self._no_safe_utility_position()
                 dim = normalize_dimension(furnace_status.get("dimension"))
             try:
                 if self._requires_safe_workbench_site(furnace_status):
-                    furnace_pos = self._place_safe_underground_furnace(furnace_status)
+                    furnace_pos = self._place_safe_underground_furnace(furnace_status, site=site)
                     if furnace_pos is None:
                         return self._no_safe_utility_position()
                 else:

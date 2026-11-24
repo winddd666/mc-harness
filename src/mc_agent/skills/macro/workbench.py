@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,6 +26,8 @@ from ._base import (
 _AIR = {"air", "cave_air", "void_air"}
 _CARDINAL = ((1, 0), (0, 1), (-1, 0), (0, -1))
 _DRY_WALK = PASSABLE_WALK_BLOCKS - {"water", "flowing_water", "lava", "flowing_lava"}
+_SAFE_WORKBENCH_WALK = _DRY_WALK.difference(HAZARD_BLOCK_TYPES)
+_MAX_WORKBENCH_ROUTE_STEPS = 8
 _POCKET_TERRAIN = {
     *STAIR_FILLER_BLOCKS, "grass_block", "coarse_dirt", "podzol", "sandstone", "red_sandstone", "calcite",
 }
@@ -220,6 +223,16 @@ class _WorkbenchMixin:
                 owner._local_workbench_placements = pending
         return pending
 
+    def _unsettled_workbench(self, stance: tuple[Any, ...] | None, carried: int) -> dict[str, Any] | None:
+        placements = self._workbench_placements()
+        previous = placements.get(stance)
+        if previous is None:
+            return None
+        if previous.after is not None and previous.after < previous.before <= carried:
+            del placements[stance]
+            return None
+        return previous.retry_required()
+
     def _furnace_blocks_passage(
         self, cell: tuple[int, int, int], cache: dict[tuple[int, int, int], str],
     ) -> bool:
@@ -309,8 +322,115 @@ class _WorkbenchMixin:
                 carve = target, block
         return carve
 
-    def _place_safe_underground_furnace(self, status: dict[str, Any]) -> list[int] | None:
-        site = self._local_workbench_site(status, furnace=True)
+    def _dry_workbench_step(
+        self, cell: tuple[int, int, int], cache: dict[tuple[int, int, int], str],
+    ) -> bool:
+        x, y, z = cell
+        if self.geofence and self.geofence.check_point(x + 0.5, z + 0.5, action="mc_move_to"):
+            return False
+        floor = _cached_block_name(self.bot, x, y - 1, z, cache)
+        return (
+            floor != "unknown" and floor not in HAZARD_BLOCK_TYPES and _is_solid_ground(floor)
+            and all(_cached_block_name(self.bot, x, y + h, z, cache) in _SAFE_WORKBENCH_WALK for h in (0, 1))
+        )
+
+    def _recorded_workbench_route(
+        self, status: dict[str, Any], origin: tuple[int, int, int], engine: Any, *, furnace: bool,
+    ) -> tuple[tuple[int, int, int], ...]:
+        # Recesses prepared by DFS are on a confirmed level lane.
+        stands = {stand for stand, _ in engine.ledger.utility_niches}
+        collar = engine.nodes.get(engine.collar_node_id)
+        if collar is not None:
+            stands.add(collar.anchor)
+        if not any(stand != origin and stand[1] == origin[1]
+                   and math.dist(origin, stand) <= _MAX_WORKBENCH_ROUTE_STEPS for stand in stands):
+            return ()
+        cells = engine.known_corridor_positions | engine.ledger.known_corridor_positions
+        if origin not in cells:
+            return ()
+        pending = deque([(origin, ())])
+        seen = {origin}
+        cache: dict[tuple[int, int, int], str] = {}
+        while pending:
+            cell, route = pending.popleft()
+            x, y, z = cell
+            if route and cell in stands:
+                site = self._local_workbench_site({**status, "pos": [x + 0.5, y, z + 0.5]}, furnace=furnace)
+                if site is not None and site[1] in _AIR:
+                    return route
+            if len(route) == _MAX_WORKBENCH_ROUTE_STEPS:
+                continue
+            for dx, dz in _CARDINAL:
+                step = (x + dx, y, z + dz)
+                if step in seen or step not in cells:
+                    continue
+                seen.add(step)
+                if self._dry_workbench_step(step, cache):
+                    pending.append((step, (*route, step)))
+        return ()
+
+    def _workbench_site_with_backtrack(
+        self, status: dict[str, Any], *, furnace: bool = False,
+    ) -> tuple[dict[str, Any], tuple[list[int], str] | None]:
+        site = self._local_workbench_site(status, furnace=furnace)
+        stance = self._workbench_stance(status)
+        engine = self._mining_in_dimension(status)
+        if site is not None or stance is None or engine is None:
+            return status, site
+        origin = stance[2:]
+        route = self._recorded_workbench_route(status, origin, engine, furnace=furnace)
+        for step in route:
+            if not self._dry_workbench_step(step, {}):
+                return status, None
+            current = self.bot.status()
+            if (current.get("busy") or self._mining_in_dimension(current) is not engine
+                    or self._workbench_stance(current) != (*stance[:2], *origin)):
+                return current, None
+            x, y, z = step
+            moved = self.bot.call(
+                "move_to",
+                {"x": x + 0.5, "y": y, "z": z + 0.5, "range": 0.35, "timeout": 1500, "stop_on": ["hurt", "death"]},
+                timeout_s=2.0,
+            )
+            status = self.bot.status()
+            before_hp, after_hp = current.get("health"), status.get("health")
+            hurt = isinstance(before_hp, (int, float)) and isinstance(after_hp, (int, float)) and after_hp < before_hp
+            if (moved.get("interrupted_by") or self._mining_in_dimension(status) is not engine
+                    or hurt or self._workbench_stance(status) != (*stance[:2], *step)):
+                return status, None
+            origin = step
+        if route:
+            site = self._local_workbench_site(status, furnace=furnace)
+            if site is not None and site[1] in _AIR:
+                return status, site
+        return status, None
+
+    def _nearby_remembered_workstation(self, status: dict[str, Any], block: str) -> list[int] | None:
+        origin = status.get("pos")
+        if self.world_memory is None or not status.get("dimension") or not origin:
+            return None
+        dim = normalize_dimension(status["dimension"])
+        reach = 3.2 if block == "crafting_table" else 3.5
+        for candidate in self.world_memory.query_pois([block], origin=origin, dim=dim, limit=3):
+            pos = candidate["pos"]
+            center = (pos[0] + 0.5, pos[1] + 0.5, pos[2] + 0.5)
+            if math.dist(origin[:3], center) > reach:
+                continue
+            if (_cached_block_name(self.bot, *pos) == block
+                    and CombatEnv(self.bot).has_los(origin, center, dst_height=0.0)["clear"]):
+                current = self.bot.status()
+                if (current.get("dimension") and normalize_dimension(current["dimension"]) == dim
+                        and current.get("alive") is not False and current.get("last_death") == status.get("last_death")
+                        and current.get("pos") == origin):
+                    return pos
+                return None
+        return None
+
+    def _place_safe_underground_furnace(
+        self, status: dict[str, Any], *, site: tuple[list[int], str] | None = None,
+    ) -> list[int] | None:
+        if site is None:
+            site = self._local_workbench_site(status, furnace=True)
         if site is None:
             return None
         pos, before = site

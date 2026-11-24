@@ -1344,6 +1344,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
                 and abs(int(b["pos"][1]) - py) <= 2
                 and float(b.get("dist", 99)) <= 4.5
             ]
+            if not blocks and (remembered := self._nearby_remembered_workstation(st, "crafting_table")):
+                return {"ok": True, "reused": True, "pos": remembered, "dimension": dim}
             if blocks:
                 nearest = min(blocks, key=lambda b: float(b.get("dist", 999)))
                 pos = nearest.get("pos")
@@ -1376,16 +1378,14 @@ class _InventoryStationMixin(_WorkbenchMixin):
         )
         if needs_safe_site and (counts.get("crafting_table", 0) > 0 or _plank_equivalent(counts) >= 4 + reserved_planks):
             stance = self._workbench_stance(st)
-            placements = self._workbench_placements()
-            previous = placements.get(stance)
-            if previous is not None:
-                table_count = counts.get("crafting_table", 0)
-                if previous.after is None or not previous.after < previous.before <= table_count:
-                    return previous.retry_required()
-                del placements[stance]
-            site = self._local_workbench_site(st)
+            if pending := self._unsettled_workbench(stance, counts.get("crafting_table", 0)):
+                return pending
+            st, site = self._workbench_site_with_backtrack(st)
             if site is None:
                 return self._no_safe_utility_position()
+            stance = self._workbench_stance(st)
+            if pending := self._unsettled_workbench(stance, counts.get("crafting_table", 0)):
+                return pending
         if counts.get("crafting_table", 0) < 1:
             required_planks = 4 + reserved_planks
             recipe_item = target_item or "crafting_table"
@@ -1548,11 +1548,19 @@ class _InventoryStationMixin(_WorkbenchMixin):
         if site is not None:
             return self._place_local_workbench(stance, site, temporary_tables)
         side, narrow_lane = self._underground_utility_site(st)
+        if narrow_lane and side is None:
+            if pending := self._unsettled_workbench(self._workbench_stance(st), counts.get("crafting_table", 0)):
+                return pending
+            st, site = self._workbench_site_with_backtrack(st)
+            if site is None:
+                return self._no_safe_utility_position()
+            stance = self._workbench_stance(st)
+            if pending := self._unsettled_workbench(stance, counts.get("crafting_table", 0)):
+                return pending
+            return self._place_local_workbench(stance, site, temporary_tables)
         if dim == "the_nether":
             return self._place_nether_workbench(st, side, narrow_lane, temporary_tables)
         if narrow_lane:
-            if side is None:
-                return self._no_safe_utility_position()
             placed = self.bot.call("place", {"item": "crafting_table", "pos": side})
             self._remember_crafting_table_placement(placed.get("pos") or side, temporary_tables, st)
             return {"ok": True, "reused": False, "pos": side, **placed}

@@ -14,6 +14,111 @@ LOCAL_TABLE = [373007, 43, 395015]
 OLD_TABLE = [373003, 42, 395015]
 
 
+@pytest.mark.parametrize("operation, terrain", [
+    ("sync", "open"), ("start", "open"), ("table", "open"),
+    ("sync", "wet_route"), ("sync", "thorny_route"), ("sync", "stale_recess"), ("sync", "hurt"),
+    ("table", "foreign_dimension"), ("sync", "manual"), ("table", "manual"),
+])
+def test_workstations_reuse_furnace_or_backtrack_on_verified_working_lane(tmp_path, operation, terrain):
+    y = 14
+    stand = (3, y, 0)
+    recess = (3, y, 1)
+    manual = (-1, y, 0)
+    path = {(x, y + h, 0) for x in range(-1, 6) for h in (0, 1)}
+    air = path | ({recess, (3, y + 1, 1)} if terrain != "stale_recess" else set())
+    status = {"pos": [0.5, y, 0.5], "dimension": "overworld", "alive": True, "on_ground": True, "health": 20, "food": 20}
+    item = "crafting_table" if operation == "table" else "furnace"
+    bag = {item: 1, "raw_iron": 1, "coal": 1}
+    moves, writes = [], []
+    placed = None
+    output = 0
+
+    def handle(request):
+        nonlocal placed, output
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "status":
+            result = status
+        elif route == "find_blocks":
+            result = {"blocks": []}
+        elif route == "inventory":
+            result = {"items": [{"name": name, "count": n} for name, n in bag.items() if n]}
+        elif route == "get_block":
+            cell = tuple(body["pos"])
+            block = item if cell == placed else "air" if cell in air else "stone"
+            if cell == (1, y, 0):
+                block = {"wet_route": "water", "thorny_route": "sweet_berry_bush"}.get(terrain, block)
+            result = {"name": block}
+        elif route == "move_to":
+            assert body["stop_on"] == ["hurt", "death"]
+            moves.append((body["x"], body["y"], body["z"]))
+            status["pos"] = list(moves[-1])
+            result = {"pos": status["pos"]}
+            if terrain == "hurt":
+                result["interrupted_by"] = "hurt"
+                status["health"] = 16
+        elif route == "place":
+            assert body["item"] == item and placed is None
+            placed = tuple(body["pos"])
+            writes.append(("place", placed))
+            bag[item] -= 1
+            result = {"placed": item, "pos": list(placed)}
+        elif route == "view":
+            assert body["target"] == {"pos": list(placed)}
+            result = {"window": "furnace", "sections": {"input": [], "fuel": [],
+                      "output": [{"name": "iron_ingot", "count": output}] if output else []},
+                      "info": {"burning": False}}
+        elif route == "act":
+            assert body["target"] == {"pos": list(placed)}
+            op = body["ops"][0]
+            writes.append((op["op"], placed))
+            if op["op"] == "put":
+                output = 1
+                bag["raw_iron"] = 0
+                result = {"done": [{"op": "put", "put": "raw_iron", "count": 1, "to": "input"}]}
+            else:
+                assert output == 1 and op["from"] == "output"
+                output = 0
+                result = {"done": [{"op": "take", "from": "output", "took": {"iron_ingot": 1}}]}
+        else:
+            raise AssertionError((route, body))
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handle)) as bot:
+        tools = McToolset(bot, world_memory=WorldMemory())
+        skills = tools.skills
+        engine = skills._mining_dfs = MiningDFSEngine(skills, ledger_path=tmp_path / "mining.json")
+        assert engine.run(action="status")["ok"]
+        engine.known_corridor_positions.update(path)
+        engine.ledger.record_utility_niche(stand, recess)
+        if terrain == "manual":
+            assert json.loads(tools.mc_place(item, *manual))["ok"]
+            writes.clear()
+        if terrain == "foreign_dimension":
+            status["dimension"] = "the_nether"
+        if operation == "table":
+            result = skills.ensure_crafting_table()
+        elif operation == "start":
+            result = skills.smelt_start("raw_iron", 1)
+        else:
+            result = json.loads(tools.mc_skill_smelt("raw_iron", 1))
+
+    if terrain == "manual":
+        key = "pos" if operation == "table" else "furnace_pos"
+        assert result["ok"] and result[key] == list(manual)
+        assert not moves and writes == ([] if operation == "table" else [("put", manual), ("take", manual)])
+    elif terrain == "open":
+        assert result["ok"] and placed == recess
+        assert moves == [(x + 0.5, y, 0.5) for x in (1, 2, 3)]
+        assert writes[0] == ("place", recess)
+        if operation != "table":
+            assert ("put", recess) in writes
+    else:
+        assert not result["ok"] and result["error"] == "no_safe_utility_position"
+        assert moves == ([(1.5, y, 0.5)] if terrain == "hurt" else [])
+        assert not writes and bag[item] == 1
+
+
 @pytest.mark.parametrize("operation", ["sync", "start", "table"])
 @pytest.mark.parametrize("terrain", ["closed", "side_recess", "surface"])
 def test_high_workstations_keep_recorded_route_open(tmp_path, operation, terrain):
