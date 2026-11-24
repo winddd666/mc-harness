@@ -80,7 +80,7 @@ class _SurvivalHandoffMixin:
     SURVIVAL_RANGED_CLEARANCE = 16
 
     def _track_survival_handoff(self, status: dict[str, Any], *, mode: str | None = None, watch_ranged: bool = False) -> None:
-        if not self._survival_handoff_enabled or self._survival_episode is not None:
+        if not self._survival_handoff_enabled:
             return
         hp = status.get("health")
         if (
@@ -88,11 +88,17 @@ class _SurvivalHandoffMixin:
             or not isinstance(hp, (float, int)) or not math.isfinite(hp) or hp <= 0 or not _point(status.get("pos"))
         ):
             return
-        phase = _SurvivalPhase.ENGAGE if mode in _ENGAGE_MODES else _SurvivalPhase.DISENGAGE
         now = time.monotonic()
+        life = (status["dimension"], status.get("last_death"))
+        watch_ranged = watch_ranged or now - self._last_ranged_hurt_at <= self.SURVIVAL_QUIET_S
+        episode = self._survival_episode
+        if episode is not None:
+            if episode.life == life:
+                episode.watch_ranged |= watch_ranged
+            return
+        phase = _SurvivalPhase.ENGAGE if mode in _ENGAGE_MODES else _SurvivalPhase.DISENGAGE
         self._survival_episode = _SurvivalEpisode(
-            (status["dimension"], deepcopy(status.get("last_death"))), phase, now + self.SURVIVAL_HOLD_S,
-            now, float(hp), now, watch_ranged or now - self._last_ranged_hurt_at <= self.SURVIVAL_QUIET_S,
+            deepcopy(life), phase, now + self.SURVIVAL_HOLD_S, now, float(hp), now, watch_ranged,
         )
         self.events.emit("guardian.survival_phase", phase=phase)
 

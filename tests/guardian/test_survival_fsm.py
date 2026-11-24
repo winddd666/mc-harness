@@ -153,6 +153,35 @@ def test_survival_handoff_checks_projectile_lanes_beyond_melee_clearance(monkeyp
     assert clock[0] == pytest.approx({"late_arrow": 1006, "unlocated": 1020}.get(source, 1004))
 
 
+@pytest.mark.parametrize("new_life", [False, True])
+def test_late_ranged_warning_updates_pending_survival_handoff(monkeypatch, scene, new_life):
+    guard, bot, clock, _ = scene
+    bot.target = {"id": 42, "name": "pillager", "pos": [-7.9, 64, 0.5]}
+    guard._incident(bot.status, ["fresh_hurt"], [], [])
+    clock[0] += 1
+    if new_life:
+        bot.status["last_death"] = {"t": 2}
+    guard._incident(bot.status, ["pre_hurt_ranged"], [], [])
+    moves = []
+
+    def flee(threat_pos, **options):
+        moves.append(threat_pos)
+        assert options["expected_life"] == ("overworld", {"t": 1})
+        return {"ok": False, "mode": "flee", "reason": "no_safe_retreat"}
+
+    monkeypatch.setattr(guard.combat_env, "flee", flee)
+    handoff = guard.wait_for_survival_handoff(interrupt_pending=lambda: False)
+
+    assert handoff["safe"] is False
+    if new_life:
+        assert handoff["reason"] == "life_changed" and not bot.scan_radii and not moves
+    else:
+        assert handoff["reason"] == "time_budget"
+        assert bot.scan_radii and set(bot.scan_radii) == {16}
+        assert moves and all(pos == bot.target["pos"] for pos in moves)
+    assert clock[0] == pytest.approx(1001 if new_life else 1020)
+
+
 def test_survival_handoff_waits_for_confirmed_dry_shore(monkeypatch, scene):
     guard, bot, clock, _ = scene
     bot.status.update(in_water=True, submerged=True, on_ground=False)
