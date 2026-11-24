@@ -562,8 +562,12 @@ def test_poll_checks_shield_after_surface_melee_retreat(
     )
 
 
-@pytest.mark.parametrize("landing", ["pursued", "blocked", "clear", "airborne", "busy", "respawned", "stale_hit"])
-def test_poll_refaces_pursuing_melee_after_repeated_damage_with_shield(monkeypatch, landing):
+@pytest.mark.parametrize("landing, interrupted", [
+    ("pursued", False), ("blocked", False), ("clear", False), ("airborne", False), ("busy", False),
+    ("respawned", False), ("stale_hit", False), ("pursued", True), ("zero_progress", True),
+    ("respawned", True), ("airborne", True), ("submerged", True), ("unknown_ready", True),
+])
+def test_poll_refaces_pursuing_melee_after_repeated_damage_with_shield(monkeypatch, landing, interrupted):
     clock = [100.0]
     monkeypatch.setattr("mc_agent.harness.guardian.time.monotonic", lambda: clock[0])
     attacker = {"id": 77, "name": "zombie", "dist": 2.5, "pos": [3.0, 64, 0.5]}
@@ -607,6 +611,15 @@ def test_poll_refaces_pursuing_melee_after_repeated_damage_with_shield(monkeypat
                 status["busy"] = "move_to"
             if landing == "respawned":
                 status["last_death"] = {"t": 2}
+            if landing == "submerged":
+                status["submerged"] = True
+            if landing == "unknown_ready":
+                del status["ready"]
+            if interrupted:
+                return {
+                    "ok": False, "mode": "flee", "reason": "retreat_position_changed",
+                    "moved_dist": 0.0 if landing == "zero_progress" else 2.25,
+                }
         return {"ok": True, "mode": "flee", "moved_dist": 3.0}
 
     monkeypatch.setattr(guard, "_defend_or_flee", retreat)

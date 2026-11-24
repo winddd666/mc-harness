@@ -1430,9 +1430,15 @@ class _PollLoopMixin:
                         dimension == "overworld" and melee_retreat
                         and ((0.0 < hp_val <= 4.0 and recent_ranged_hurt) or (not deaths and now - previous_melee_hurt_at < 8.0))
                     )
+                    partial_retreat_distance = cf_result.get("moved_dist")
+                    interrupted_after_moving = (
+                        cf_result.get("reason") == "retreat_position_changed"
+                        and isinstance(partial_retreat_distance, (int, float))
+                        and math.isfinite(partial_retreat_distance) and partial_retreat_distance >= 0.35
+                    )
                     face_after_melee_retreat = (
                         already_blocking and not cf_result.get("respawned") and (nether_melee_retreat or surface_shield_retreat)
-                        and cf_result.get("reason") in {None, "no_safe_retreat", "unsafe_landing"}
+                        and (interrupted_after_moving or cf_result.get("reason") in {None, "no_safe_retreat", "unsafe_landing"})
                     )
                     check_critical_surface_landing = (
                         dimension == "overworld" and melee_retreat and already_blocking
@@ -1523,7 +1529,11 @@ class _PollLoopMixin:
                         ):
                             if landing.get("blocking") and not landing.get("busy") and (
                                 face_after_melee_retreat or (check_critical_surface_landing and current_hp <= 4.0)
-                            ) and not landing["nearest_hostile"].get("blocked_by_wall"):
+                            ) and not landing["nearest_hostile"].get("blocked_by_wall") and (
+                                not interrupted_after_moving or (
+                                    self._same_life(status, landing) and landing.get("alive") is True and not landing.get("submerged")
+                                )
+                            ):
                                 face = self._action(
                                     "face_attacker_after_retreat",
                                     lambda: self.bot.call("look", {"entity_id": target_id}, timeout_s=0.9),
