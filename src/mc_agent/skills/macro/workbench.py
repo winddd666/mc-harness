@@ -212,7 +212,11 @@ class _WorkbenchMixin:
     def _no_safe_utility_position(**context: Any) -> dict[str, Any]:
         return {
             "ok": False, "error": "no_safe_utility_position", "requires_replan": True,
-            "message": "矿道两侧没有可用侧格。请到带侧龛的拓宽处放置，保持回程通道畅通。",
+            "message": (
+                "当前 1×2 矿道两侧无空侧格（严禁再调 mc_skill_tunnel 往前直挖，直道不会长出侧龛！）。"
+                "请直接用 mc_dig 挖掉身旁左右实心墙 1 格（同高 y 及头顶 y+1，如 [x±1,y,z] 或 [x,y,z±1]）"
+                "开出 1 格侧龛，再立刻重调 mc_skill_smelt / mc_skill_craft_gear。"
+            ),
             **context,
         }
 
