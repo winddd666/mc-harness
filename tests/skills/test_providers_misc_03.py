@@ -232,6 +232,7 @@ def test_flee_budget_reaches_shaft_waypoints_and_seals(monkeypatch, episode_budg
         toolset = McToolset(bot, geofence=VoidGeofence())
         toolset._episode_deadline_mono = None if episode_budget is None else start + episode_budget
         engine = toolset.skills.mining_dfs
+        assert engine.run(action="status")["ok"]
         engine.nodes = {
             1: ShaftNode(1, "collar", (0, 30, 0), None, None, []),
             2: ShaftNode(2, "spine", (0, 30, 1), 1, ShaftEdge("spine_forward", "south", [(0, 30, 0)]), []),
