@@ -686,7 +686,8 @@ def test_boundary_switches_water_macro_to_lava_escape_on_contact(monkeypatch, la
 
 
 @pytest.mark.parametrize("health", [9.8, 10.0, 15.5])
-def test_trident_hit_directs_low_health_swimmer_to_shore_after_shield(monkeypatch, health):
+@pytest.mark.parametrize("shielded", [False, True])
+def test_trident_hit_directs_low_health_swimmer_to_shore_after_shield(monkeypatch, health, shielded):
     status = {
         "pos": [9264.9, 62.3, -11339.2], "health": health, "food": 20, "oxygen": 285,
         "in_water": True, "on_ground": False, "ready": True, "alive": True, "blocking": False,
@@ -701,16 +702,17 @@ def test_trident_hit_directs_low_health_swimmer_to_shore_after_shield(monkeypatc
                 hurt = {"seq": 1, "type": "hurt", "source": "trident"}
                 return {"events": [] if kwargs["params"]["since"] else [hurt]}
             if action == "inventory":
-                return {"items": [], "offhand": {"name": "shield"}}
+                return {"items": [], "offhand": {"name": "shield"} if shielded else None}
             if action == "posture":
                 status["blocking"] = body["shield"]
             return {"ok": True}
 
     guard = GenerationGuard(RiverBot(), EventSink(lambda _: None), checkpoint=lambda: None)
 
-    def reach_shore(pos, *, keep_shield, shield_target_id):
+    def reach_shore(pos, *, keep_shield, shield_target_id, under_attack=False):
         assert pos == [9257.9, 62.3, -11339.2]
-        assert keep_shield and shield_target_id == 44 and status["blocking"]
+        assert keep_shield is shielded and shield_target_id == 44 and status["blocking"] is shielded
+        assert under_attack is (health < 10.0)
         status.update(in_water=False, on_ground=True)
         return {"ok": True, "in_water": False}
 
@@ -718,7 +720,7 @@ def test_trident_hit_directs_low_health_swimmer_to_shore_after_shield(monkeypatc
     monkeypatch.setattr(guard, "_escape_water", lambda *_args, **_kwargs: {"ok": False, "in_water": True})
     incident = guard.poll()
 
-    actions = ["face_attacker", "raise_shield"]
+    actions = ["face_attacker", "raise_shield"] if shielded else []
     if health >= 10:
         actions.append("escape_water")
     assert [action["action"] for action in incident["actions"]] == [*actions, "escape_to_shore"]

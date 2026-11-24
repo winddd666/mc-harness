@@ -724,7 +724,7 @@ class _PollLoopMixin:
                             shield_target_id=att_w_dict.get("id") if att_w_dict else nh_id,
                             **({"surface_first": True} if drowning else {}),
                             **({"avoid_close_threat": True} if melee_shore and att_pos_w else {}),
-                            **({"under_attack": True} if urgent_water_melee else {}),
+                            **({"under_attack": True} if urgent_water_melee or urgent_trident_shore else {}),
                             **({"sneak_on_magma": True} if underwater_hot_floor else {}),
                         ),
                     )
