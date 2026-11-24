@@ -1,6 +1,73 @@
 from tests.guardian._common import *  # noqa: F401,F403
 from tests.guardian._common import _goal_bot
 
+
+@pytest.mark.parametrize("landing", ["lava", "dry", "unreadable", "new_life", "slow"])
+def test_nether_move_stops_when_a_fast_fall_has_lava_below(monkeypatch, landing):
+    from threading import Event, current_thread
+
+    state = {
+        "pos": [3771.4, 46, 44.5], "dimension": "the_nether", "last_death": {"t": 1},
+        "health": 20, "on_ground": True, "ready": True, "alive": True, "in_lava": False, "in_water": False,
+    }
+    moves = []
+    seen = Event()
+    stopped = Event()
+    target = [3795, 61]
+
+    class FortressBot:
+        def call(self, endpoint, body=None, **kwargs):
+            if endpoint == "status":
+                if moves and current_thread().name == "mc-creeper-watch" and landing in {"new_life", "slow"}:
+                    seen.set()
+                return dict(state)
+            if endpoint == "move_to":
+                moves.append(endpoint)
+                state.update(pos=[3789.2, 40.3, 45.7], on_ground=False, velocity=[2.0, -13.0, 0])
+                if landing == "new_life":
+                    state["last_death"] = {"t": 2}
+                if landing == "slow":
+                    state["velocity"][1] = -1.0
+                if landing == "lava":
+                    assert stopped.wait(1.7), "Finished moving without responding to lava under the fall"
+                else:
+                    assert seen.wait(1.7)
+                return {"ok": True, "pos": state["pos"]}
+            if endpoint == "get_block":
+                assert landing not in {"new_life", "slow"}
+                seen.set()
+                if landing == "unreadable":
+                    raise httpx.ReadTimeout("unknown fall terrain")
+                return {"name": ("lava" if landing == "lava" else "netherrack") if body["pos"][1] == 39 else "air"}
+            if endpoint == "stop":
+                moves.append(endpoint)
+                stopped.set()
+                return {"released": True}
+            if endpoint == "events":
+                return {"events": []}
+            pytest.fail(f"Unexpected action: {endpoint}")
+
+    bot = FortressBot()
+    guard = GenerationGuard(bot, EventSink(lambda _: None), checkpoint=lambda: None)
+
+    def escape():
+        assert stopped.is_set() and not state["in_lava"] and state["health"] == 20
+        moves.append("escape")
+        state.update(pos=[3795.8, 38, 47.1], on_ground=True)
+        return {"ok": True, "in_lava": False, "pos_after": state["pos"]}
+
+    def move():
+        bot.call("status", method="GET")
+        return json.dumps(bot.call("move_to", {"x": target[0], "z": target[1], "stop_on": ["death"]}))
+
+    monkeypatch.setattr(guard.combat_env, "escape_lava", escape)
+    result = json.loads(guard.run_tool_with_reflex("mc_move_to", move))
+    if landing == "lava":
+        assert moves == ["move_to", "stop", "escape"]
+        assert result["reflex_mode"] == "lava_escape" and result["action_released"]
+    else:
+        assert moves == ["move_to"] and result["ok"]
+
 @pytest.mark.parametrize("api_error", [False, True])
 def test_hurt_interrupted_move_enters_lava_reflex_with_distant_hostile(monkeypatch, api_error):
     moves = []

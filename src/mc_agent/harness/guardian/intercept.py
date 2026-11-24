@@ -158,11 +158,10 @@ class _InterceptMixin:
         blocked_collar_approaches: set[tuple[float, float]] = set()
         watch_terrain_damage = check_support_dig or watch_mining_water
         watch_low_oxygen = watch_mining_water or check_unstick_exit
-        drowned_threat_range = None
         if watch_move_water:
             drowned_threat_range = self.MOVE_DROWNED_THREAT_RANGE
-        elif watch_scout_water or watch_mining_water:
-            drowned_threat_range = 6.0
+        else:
+            drowned_threat_range = 6.0 if watch_scout_water or watch_mining_water else None
         def terrain_damage_trigger(
             status: dict[str, Any], call: Callable[..., dict[str, Any]], *, movement_lava=False, check_hot_floor=False,
         ) -> ThreatTrigger | None:
@@ -203,11 +202,12 @@ class _InterceptMixin:
                 return None
             starting_hp = previous_health if previous_health is not None else before.get("health")
             health = current.get("health")
+            contact = None
             if current.get("in_lava") or (
                 isinstance(starting_hp, (int, float)) and isinstance(health, (int, float)) and 0 < health < starting_hp
             ):
-                return terrain_damage_trigger(current, call, movement_lava=True)
-            return None
+                contact = terrain_damage_trigger(current, call, movement_lava=True)
+            return contact or self._nether_move_over_lava(current, call)
 
         def terrain_hit_near_distant_melee(name: str, distance: float, call: Callable[..., dict[str, Any]]) -> bool:
             if distance <= 4.5 or (name != "creeper" and name not in PRE_HURT_MELEE_MOBS):

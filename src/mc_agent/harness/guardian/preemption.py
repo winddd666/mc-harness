@@ -52,6 +52,23 @@ from mc_agent.harness.guardian._base import (
 
 
 class _PreemptionMixin:
+    def _nether_move_over_lava(
+        self, status: dict[str, Any], call: Callable[..., dict[str, Any]],
+    ) -> ThreatTrigger | None:
+        if not self._nether_fast_fall(status):
+            return None
+        probe = _GuardSession(self.raw_bot, lambda: None, deadline=time.monotonic() + 0.3, call_override=call)
+        try:
+            if not CombatEnv(probe)._is_airborne_above_lava(status, start_pos=status["pos"]):
+                return None
+        except (_RecoveryBudgetExceeded, ApiError, httpx.HTTPError):
+            return None
+        self.events.emit("guardian.nether_move_over_lava", pos=status["pos"], velocity=status["velocity"])
+        return {
+            "source": "boundary_threat", "primary_type": "lava", "primary_entity_id": None,
+            "primary_pos": status["pos"], "distance": 0.0, "observed_life": (status["dimension"], status.get("last_death")),
+        }
+
     def handle_preemption(
         self, trigger: ThreatTrigger, *, interrupted_name: str, last_work_action: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
