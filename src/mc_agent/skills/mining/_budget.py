@@ -52,7 +52,10 @@ class _BudgetSession:
 
     _RETRYABLE_PROBES = frozenset({"status", "inventory", "get_block", "get_entities", "find_blocks"})
 
-    def __init__(self, bot: Any, deadline: float, *, dig_timeout_s: float = 8.0, normalize_stance: bool = False) -> None:
+    def __init__(
+        self, bot: Any, deadline: float, *,
+        dig_timeout_s: float = 8.0, normalize_stance: bool = False, batch_recorded_walks: bool = False,
+    ) -> None:
         self.deadline = deadline
         self.dig_timeout_s = float(dig_timeout_s)
         self.pickup_budget_remaining = 6.0
@@ -64,6 +67,7 @@ class _BudgetSession:
         self.first_pos: list[float] | None = None
         self.last_status: dict[str, Any] = {}
         self.normalize_stance = normalize_stance
+        self.batch_recorded_walks = batch_recorded_walks
         self.require_dimension = False
         self._observed_dimension: str | None = None
         self._observed_death_time: Any = None

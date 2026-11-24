@@ -67,6 +67,7 @@ from mc_agent.skills.mining._base import (
     OFFSET_RETRY_STEPS,
     NODE_REJOIN_DISTANCE,
     SPINE_DESCEND_MIN_DELTA,
+    RADAR_SPINE_DESCEND_MIN_DELTA,
     RECRAFT_PICK_DURABILITY,
     MAX_IDLE_ITERATIONS,
     MAX_IDLE_SECONDS,
@@ -263,12 +264,38 @@ class MiningDFSEngine(
 
     def _next_explore_branch(
         self, node: ShaftNode, blocked_branches: set[int], *, target_blocks: tuple[str, ...], geofence: Any,
+        min_hp_ref: list[float],
     ) -> BranchSpec | None:
+        edge = node.edge_from_parent
+        drop = node.anchor[1] - self.target_y
+        descent_gap = RADAR_SPINE_DESCEND_MIN_DELTA if self.radar_enabled else SPINE_DESCEND_MIN_DELTA
+        if (
+            node.kind == "spine" and (edge is not None or self.radar_enabled) and drop > descent_gap
+            and not any(b.kind == "stair_down" and b.branch_target_y == self.target_y for b in node.branches)
+            and (not self.radar_enabled or self._best_radar_target_for_anchor(node.anchor, at_spine=True) is None)
+        ):
+            # Refresh a saved spine whose plan has no descent for the current target.
+            forward = edge.direction if edge is not None else next(
+                (branch.direction for branch in node.branches if branch.kind == "spine_forward"), "north",
+            )
+            plan = self._spine_branches(forward, node.anchor, geofence)
+            if plan and plan[0].kind == "stair_down":
+                node.branches.insert(0, plan[0])
         pending = [
             branch for branch in node.branches if branch.status == "pending" and id(branch) not in blocked_branches
         ]
         first = pending[0] if pending else None
         level_kinds = {"spine_forward", "branch_leaf"}
+        if (
+            first is not None and first.kind in level_kinds and node.kind == "spine"
+            and self.radar_enabled and self._far_above_target(node.anchor[1])
+        ):
+            descent = next((branch for branch in pending if branch.kind == "stair_down"), None)
+            if descent is not None:
+                return descent
+            first_new = len(node.branches)
+            if edge is not None and self._retry_spine_descent_at_depth(node, edge, geofence=geofence, min_hp_ref=min_hp_ref):
+                return node.branches[first_new]
         if (
             first is None or first.kind not in level_kinds or node.kind != "spine" or not self.surgical_enabled
             or abs(node.anchor[1] - self.target_y) > SCAN_BAND or (self.locked_cluster or {}).get("mob_nearby")
@@ -280,7 +307,6 @@ class MiningDFSEngine(
         if self._radar_direction_projection(node.anchor, first.direction, at_spine=True) > 0:
             return first
 
-        edge = node.edge_from_parent
         forward = edge.direction if edge is not None else first.direction
         for candidate in self._spine_branches(forward, node.anchor, geofence):
             projection = self._radar_direction_projection(node.anchor, candidate.direction, at_spine=True)
@@ -301,6 +327,9 @@ class MiningDFSEngine(
             return candidate
         return first
 
+
+    def _far_above_target(self, y: int) -> bool:
+        return y - self.target_y > 30
 
     def _below_collar_relocation_height(self, y: int) -> bool:
         collar = self.nodes.get(self.collar_node_id)
