@@ -527,3 +527,51 @@ def test_surgical_pocket_stops_writes_after_losing_the_expected_footing(monkeypa
     expected_writes = {"before_dig": [], "after_dig": ["dig"], "failed_move": ["dig", "dig", "move_to"]}
     assert writes == expected_writes[displaced_at]
     assert world.block_at(ore) == "iron_ore" and world._count("raw_iron") == 0
+
+
+@pytest.mark.parametrize("pickup_confirmed", [True, False])
+def test_vein_ore_under_an_adjacent_recorded_step_restores_its_support(monkeypatch, pickup_confirmed):
+    side, step, support = (0, 67, 1), (0, 67, 0), (0, 66, 0)
+    stance = [0.5, 67.0, 1.5]
+    world = _MockMineWorld(
+        start_pos=tuple(stance), surface_y=80, dimension="overworld",
+        inventory_items=[{"name": "stone_pickaxe", "count": 1, "slot": 9},
+                         {"name": "cobblestone", "count": 4, "slot": 10}],
+    )
+    for x, y, z in (step, side):
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    world.blocks[support] = "coal_ore"
+    digs = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "dig":
+            body = json.loads(request.content)
+            digs.append((tuple(body["pos"]), list(world.pos), body["collect"]))
+            response = world.handler(request)
+            if not pickup_confirmed:
+                world.entities.clear()
+                if world._count("coal"):
+                    world._consume_item("coal", 1)
+            return response
+        if endpoint == "inventory" and pickup_confirmed:
+            for item in world.entities[:]:
+                if item.get("item") == "coalx1":
+                    world._add_item("coal", 1)
+                    world.entities.remove(item)
+        return world.handler(request)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        engine._record_corridor(step)
+        engine._record_corridor(side)
+        collected, _, _ = engine._mine_vein_ore_cell(
+            support, "coal_ore", anchor=side, target_set={"coal_ore"}, cache={},
+        )
+
+    assert collected is pickup_confirmed and world._count("coal") == int(pickup_confirmed)
+    assert digs == [(support, stance, False)] and world.pos == stance
+    assert world.block_at(support) == "cobblestone"
+    assert world.place_log == [(support, "cobblestone")]
