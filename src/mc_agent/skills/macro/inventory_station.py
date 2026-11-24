@@ -1370,8 +1370,11 @@ class _InventoryStationMixin(_WorkbenchMixin):
 
         inv_raw, counts = _inventory_snapshot_and_counts(self.bot)
         site = None
-        if (target_item == "furnace" and temporary_tables is not None and dim == "overworld" and py < 55
-                and (counts.get("crafting_table", 0) > 0 or _plank_equivalent(counts) >= 4 + reserved_planks)):
+        needs_safe_site = (
+            self._requires_safe_workbench_site(st) if py >= 55
+            else target_item == "furnace" and temporary_tables is not None and dim == "overworld"
+        )
+        if needs_safe_site and (counts.get("crafting_table", 0) > 0 or _plank_equivalent(counts) >= 4 + reserved_planks):
             stance = self._workbench_stance(st)
             placements = self._workbench_placements()
             previous = placements.get(stance)

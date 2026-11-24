@@ -54,6 +54,24 @@ class _WorkbenchMixin:
         engine = self._mining_dfs
         return engine if engine is not None and engine.matches_dimension(status) else None
 
+    @staticmethod
+    def _recorded_workbench_clearance(engine: Any, cell: tuple[int, int, int]) -> bool:
+        x, y, z = cell
+        return (
+            cell in engine.known_corridor_positions or cell in engine.ledger.known_corridor_positions
+            or engine._is_recorded_shaft_position(cell)
+            or engine._is_recorded_shaft_position((x, y - 1, z))
+        )
+
+    def _requires_safe_workbench_site(self, status: dict[str, Any]) -> bool:
+        pos = status.get("pos")
+        if not pos:
+            return False
+        if pos[1] < 55:
+            return True
+        engine = self._mining_in_dimension(status)
+        return engine is not None and self._recorded_workbench_clearance(engine, tuple(map(math.floor, pos[:3])))
+
     def _confirmed_mining_in_dimension(self, before: dict[str, Any]) -> Any | None:
         engine = self._mining_in_dimension(before)
         if engine is None:
@@ -165,7 +183,7 @@ class _WorkbenchMixin:
     def _underground_utility_site(self, status: dict[str, Any]) -> tuple[list[int] | None, bool]:
         pos = status.get("pos")
         if (
-            not pos or pos[1] >= 55 or status.get("on_ground") is not True
+            not self._requires_safe_workbench_site(status) or status.get("on_ground") is not True
             or status.get("in_water") or status.get("in_lava")
         ):
             return None, False
@@ -203,14 +221,10 @@ class _WorkbenchMixin:
         return pending
 
     def _furnace_blocks_passage(
-        self, cell: tuple[int, int, int], cache: dict[tuple[int, int, int], str], status: dict[str, Any],
+        self, cell: tuple[int, int, int], cache: dict[tuple[int, int, int], str],
     ) -> bool:
         # Match the candidate's layout. The bot can be standing at a bend or a dead end.
         x, y, z = cell
-        engine = self._mining_in_dimension(status)
-        if engine is not None and cell in engine.ledger.known_corridor_positions:
-            return True
-
         def walkable(dx: int, dz: int, *, confirmed: bool) -> bool:
             allowed = _DRY_WALK if confirmed else _DRY_WALK | {"unknown"}
             if any(_cached_block_name(self.bot, x + dx, y + h, z + dz, cache) not in allowed for h in (0, 1)):
@@ -263,10 +277,13 @@ class _WorkbenchMixin:
         protected = {tuple(job["pos"]) for job in jobs if job["remaining"] > 0} | self.protected_positions
         cache: dict[tuple[int, int, int], str] = {}
         terrain = CombatEnv(self.bot)
+        engine = self._mining_in_dimension(status)
         carve = None
         for target in targets:
             tx, ty, tz = target
             if (tx, tz) in occupied or tuple(target) in protected:
+                continue
+            if engine is not None and self._recorded_workbench_clearance(engine, (tx, ty, tz)):
                 continue
             if self.geofence and self.geofence.check_point(tx + 0.5, tz + 0.5, action="mc_place"):
                 continue
@@ -274,13 +291,15 @@ class _WorkbenchMixin:
             if floor == "unknown" or floor in HAZARD_BLOCK_TYPES or not _is_solid_ground(floor):
                 continue
             block = _cached_block_name(self.bot, *target, cache)
+            if y >= 55 and block not in _AIR:
+                continue
             if ty > y and (
                 block not in _AIR or _cached_block_name(self.bot, tx, ty + 1, tz, cache) not in _POCKET_TERRAIN | {"bedrock"}
             ):
                 continue
             if block not in _AIR and (narrow or block not in _POCKET_TERRAIN or floor not in _POCKET_TERRAIN):
                 continue
-            if furnace and self._furnace_blocks_passage((tx, ty, tz), cache, status):
+            if furnace and self._furnace_blocks_passage((tx, ty, tz), cache):
                 continue
             if not terrain.has_los(origin, (tx + 0.5, ty, tz + 0.5), dst_height=0.85)["clear"]:
                 continue
@@ -332,7 +351,7 @@ class _WorkbenchMixin:
             raise
 
     def _place_local_workbench(
-        self, stance: tuple[Any, ...], site: tuple[list[int], str], temporary_tables: list[list[int]],
+        self, stance: tuple[Any, ...], site: tuple[list[int], str], temporary_tables: list[list[int]] | None,
     ) -> dict[str, Any]:
         pos, block = site
         observed = _cached_block_name(self.bot, *pos)

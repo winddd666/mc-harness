@@ -112,7 +112,7 @@ class _SmeltingMixin:
                 furnaces.append({"pos": pos, "source": "existing"})
             need_new = max(0, desired_k - len(furnaces))
             site_blocked = (
-                need_new > 0 and (st.get("pos") or [0, 64, 0])[1] < 55
+                need_new > 0 and self._requires_safe_workbench_site(st)
                 and self._local_workbench_site(st, furnace=True) is None
             )
             if need_new > 0 and not site_blocked:
@@ -236,7 +236,7 @@ class _SmeltingMixin:
     def _place_furnace_near(self, placed: list[list[int]]) -> list[int] | None:
         st = self.bot.status()
         p = st.get("pos") or [0, 64, 0]
-        if p[1] < 55:
+        if self._requires_safe_workbench_site(st):
             return self._place_safe_underground_furnace(st)
         bx, by, bz = math.floor(float(p[0])), math.floor(float(p[1])), math.floor(float(p[2]))
         offsets = [(1, 0), (-1, 0), (0, 1), (0, -1), (2, 0), (0, 2), (-2, 0), (0, -2)]
@@ -967,7 +967,7 @@ class _SmeltingMixin:
             if not furnace_status.get("pos"):
                 return self._no_safe_utility_position()
             if counts.get("furnace", 0) < 1:
-                if furnace_status["pos"][1] < 55 and self._local_workbench_site(furnace_status, furnace=True) is None:
+                if self._requires_safe_workbench_site(furnace_status) and self._local_workbench_site(furnace_status, furnace=True) is None:
                     return self._no_safe_utility_position()
                 cg = self.craft_gear("furnace", 1)
                 if not cg.get("ok"):
@@ -977,7 +977,7 @@ class _SmeltingMixin:
                     return self._no_safe_utility_position()
                 dim = normalize_dimension(furnace_status.get("dimension"))
             try:
-                if furnace_status["pos"][1] < 55:
+                if self._requires_safe_workbench_site(furnace_status):
                     furnace_pos = self._place_safe_underground_furnace(furnace_status)
                     if furnace_pos is None:
                         return self._no_safe_utility_position()

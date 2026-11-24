@@ -5,11 +5,91 @@ import pytest
 
 from mc_agent.bot import BotSession
 from mc_agent.harness.mc_tools import McToolset
+from mc_agent.harness.world_memory import WorldMemory
+from mc_agent.skills.mining_dfs import MiningDFSEngine
 
 
 ORIGIN = [373006.5, 43, 395015.8]
 LOCAL_TABLE = [373007, 43, 395015]
 OLD_TABLE = [373003, 42, 395015]
+
+
+@pytest.mark.parametrize("operation", ["sync", "start", "table"])
+@pytest.mark.parametrize("terrain", ["closed", "side_recess", "surface"])
+def test_high_workstations_keep_recorded_route_open(tmp_path, operation, terrain):
+    y = 123
+    path = {(x, y + h, 0) for x in (-1, 0, 1) for h in (0, 1)}
+    recess = (0, y, 1)
+    air = path | ({recess, (0, y + 1, 1)} if terrain == "side_recess" else set())
+    pos = [0.5, y, 0.5]
+    item = "crafting_table" if operation == "table" else "furnace"
+    bag = {item: 1, "raw_iron": 1, "coal": 1}
+    placements = []
+    placed = None
+    output = 0
+
+    def handle(request):
+        nonlocal placed, output
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "status":
+            result = {"pos": pos, "dimension": "overworld", "alive": True, "on_ground": True, "health": 20, "food": 20}
+        elif route == "find_blocks":
+            result = {"blocks": []}
+        elif route == "inventory":
+            result = {"items": [{"name": name, "count": n} for name, n in bag.items() if n]}
+        elif route == "get_block":
+            cell = tuple(body["pos"])
+            result = {"name": item if cell == placed else "air" if cell in air else "stone"}
+        elif route == "place":
+            assert body["item"] == item and not placements
+            placed = tuple(body.get("pos") or [1, y, 0])
+            placements.append(body.get("pos"))
+            bag[item] -= 1
+            result = {"placed": item, "pos": list(placed)}
+        elif route == "view":
+            assert body["target"] == {"pos": list(placed)}
+            result = {"window": "furnace", "sections": {"input": [], "fuel": [],
+                      "output": [{"name": "iron_ingot", "count": output}] if output else []},
+                      "info": {"burning": False}}
+        elif route == "act":
+            assert body["target"] == {"pos": list(placed)}
+            op = body["ops"][0]
+            if op["op"] == "put":
+                output = 1
+                bag["raw_iron"] = 0
+                result = {"done": [{"op": "put", "put": "raw_iron", "count": 1, "to": "input"}]}
+            else:
+                assert output == 1 and op["from"] == "output"
+                output = 0
+                result = {"done": [{"op": "take", "from": "output", "took": {"iron_ingot": 1}}]}
+        else:
+            raise AssertionError((route, body))
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handle)) as bot:
+        tools = McToolset(bot, world_memory=WorldMemory())
+        skills = tools.skills
+        engine = skills._mining_dfs = MiningDFSEngine(skills, ledger_path=tmp_path / "mining.json")
+        assert engine.run(action="status")["ok"]
+        if terrain != "surface":
+            engine.known_corridor_positions.update(path)
+        if operation == "table":
+            result = skills.ensure_crafting_table()
+        elif operation == "start":
+            result = skills.smelt_start("raw_iron", 1)
+        else:
+            result = json.loads(tools.mc_skill_smelt("raw_iron", 1))
+
+    if terrain == "closed":
+        assert not result["ok"] and result["error"] == "no_safe_utility_position"
+        assert not placements and bag[item] == 1
+    else:
+        assert result["ok"]
+        if terrain == "side_recess":
+            assert placements == [list(recess)] and placed not in path
+        else:
+            assert placed == (1, y, 0)
 
 
 @pytest.mark.parametrize("site", ["unsupported", "wrong_position", "disappeared", "lost_ack"])
