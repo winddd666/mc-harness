@@ -42,11 +42,11 @@ from typing import Any, TextIO
 if __package__:
     from .combat_drill_scenes import COMBAT_DRILL_STAGES
     from .fleet_lifecycle import LifecycleCounter
-    from .v2_triage import is_http_429_failure, normalize_tool_error_code
+    from .v2_triage import BowDrillEvidence, bow_drill_evidence, is_http_429_failure, normalize_tool_error_code
 else:
     from combat_drill_scenes import COMBAT_DRILL_STAGES
     from fleet_lifecycle import LifecycleCounter
-    from v2_triage import is_http_429_failure, normalize_tool_error_code
+    from v2_triage import BowDrillEvidence, bow_drill_evidence, is_http_429_failure, normalize_tool_error_code
 
 WT_ROOT = pathlib.Path(__file__).resolve().parents[1]
 MAIN_ROOT = pathlib.Path("/home/xzq/projects/mc")
@@ -569,6 +569,7 @@ class BotRow:
     portal_advancement: str = ""
     throughput: ProbeThroughput | None = None
     started_at: str = ""
+    bow_evidence: BowDrillEvidence | None = None
 
     @property
     def gained_short(self) -> list[str]:
@@ -886,6 +887,7 @@ def triage_bot_dir(bd: pathlib.Path) -> BotRow:
         portal_crossing=portal_crossing,
         portal_advancement=portal_advancement,
         throughput=throughput,
+        bow_evidence=bow_drill_evidence(episodes, event_files) if stage == "combat_surface_bow" else None,
         rate_waits=rate_waits,
         gained=sorted(set(gained)),
         top_tools=[(k, tool_calls[k], tool_fails[k]) for k in sorted(tool_calls, key=lambda t: -tool_calls[t])[:6]],
@@ -1116,6 +1118,18 @@ def _write_markdown(
         for r in wd_rows:
             lines.append(f"| `{r.name}` | {r.scene_ticks} | {r.scene_preempt_skips} |")
 
+    bow_rows = [r for r in rows if r.bow_evidence is not None]
+    if bow_rows:
+        lines.extend([
+            "", "### 弓装战考归因", "",
+            "通用验证来自课程记录。出箭与命中按动作计，击杀按有明确回执的集数计，同集可有多个击杀来源。", "",
+            "| Bot | 通用验证集 | Actor 射击派发 | 弓出箭 | 弓命中 | Actor 弓杀集 | Actor 近战击杀集 | Guardian 击杀集 | 未归因验证集 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for r in bow_rows:
+            values = " | ".join(str(count) for count in dataclasses.astuple(r.bow_evidence))
+            lines.append(f"| `{r.name}` | {values} |")
+
     lines.extend(["", "## 4. 跨模型 P0/P1 错误榜单", ""])
     ranked = sorted(err_counts.items(), key=lambda kv: (-len(err_bots[kv[0]]), -kv[1]))
     if ranked:
@@ -1266,6 +1280,9 @@ def cmd_triage(wave: str, markdown: str | bool | None = None, runs_root: pathlib
         if r.portal_crossing:
             placed = r.portal_crossing.get("placed_obsidian")
             print(f"        Nether crossing confirmed, placed_obsidian={placed}, advancement={r.portal_advancement}")
+        if r.bow_evidence is not None:
+            counts = " ".join(f"{label}={count}" for label, count in dataclasses.asdict(r.bow_evidence).items())
+            print(f"        bow drill {counts}")
         if r.throughput is not None:
             probe = r.throughput
             print(
