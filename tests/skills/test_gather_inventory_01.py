@@ -188,6 +188,8 @@ def test_harvest_logs_skips_the_rest_of_an_unreachable_trunk() -> None:
                 {"pos": list(pos), "name": "oak_log", "dist": pos[0]}
                 for pos in [*blocked_trunk, *alternatives] if pos not in harvested
             ]}
+        elif route == "get_block":
+            result = {"name": "dirt"}
         elif route == "dig":
             pos = tuple(json.loads(request.content)["pos"])
             attempts.append(pos)
@@ -230,8 +232,10 @@ def test_harvest_logs_tries_one_supported_approach_to_elevated_logs(terrain) -> 
             scans.append(standing.copy())
             result = {"blocks": [{"pos": log, "name": "oak_log"}]}
         elif route == "get_block":
-            x, y, _ = body["pos"]
-            if terrain == "water" and x != 0:
+            x, y, z = body["pos"]
+            if [x, y + 1, z] == log:
+                name = "oak_log"
+            elif terrain == "water" and x != 0:
                 name = "water"
             else:
                 name = "dirt" if y <= (63 if x == 0 else 64) else "air"
