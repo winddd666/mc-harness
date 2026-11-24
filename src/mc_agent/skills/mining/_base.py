@@ -471,6 +471,7 @@ class WorldLedger:
             "crafting_table": [],
             "furnace": [],
         }
+        self.utility_niches: list[tuple[tuple[int, int, int], tuple[int, int, int]]] = []
         self.saved_shafts: list[dict[str, Any]] = []
         if self.path is not None:
             self.load()
@@ -517,6 +518,14 @@ class WorldLedger:
             bucket.append(pt)
             if len(bucket) > 24:
                 del bucket[:-24]
+
+    def record_utility_niche(self, stand: tuple[int, int, int], placement: tuple[int, int, int]) -> None:
+        if stand[1] != placement[1] or abs(stand[0] - placement[0]) + abs(stand[2] - placement[2]) != 1:
+            return
+        entry = (stand, placement)
+        if entry not in self.utility_niches:
+            self.utility_niches.append(entry)
+            del self.utility_niches[:-24]
 
     def nearest_utility(
         self,
@@ -587,6 +596,14 @@ class WorldLedger:
                         for p in arr
                         if isinstance(p, list) and len(p) >= 3
                     ]
+        niches = raw.get("utility_niches")
+        for entry in niches if isinstance(niches, list) else ():
+            if isinstance(entry, list) and len(entry) == 2 and all(
+                isinstance(cell, list) and len(cell) == 3 and all(type(v) is int for v in cell)
+                for cell in entry
+            ):
+                stand, placement = entry
+                self.record_utility_niche(tuple(stand), tuple(placement))
         for sh in raw.get("saved_shafts") or []:
             if isinstance(sh, dict) and isinstance(sh.get("collar_anchor"), list) and len(sh["collar_anchor"]) >= 3:
                 sh_copy = dict(sh)
@@ -607,6 +624,7 @@ class WorldLedger:
             "utility_blocks": {
                 k: [list(p) for p in v[-24:]] for k, v in self.utility_blocks.items()
             },
+            "utility_niches": self.utility_niches,
             "saved_shafts": self.saved_shafts[-8:],
         }
         try:

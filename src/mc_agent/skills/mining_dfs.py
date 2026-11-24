@@ -6,6 +6,7 @@ from mc_agent.skills.mining._budget import (
     _MiningDeadline,
     _CollarResupplyDeadline,
     _MiningLifeChanged,
+    _MiningMovementInterrupted,
     _BudgetSession,
 )
 from mc_agent.skills.mining._base import (
@@ -112,6 +113,7 @@ from mc_agent.skills.mining.collar_radar import _CollarRadarMixin
 from mc_agent.skills.mining.climb_drops import _ClimbDropsMixin
 from mc_agent.skills.mining.vein_extract import _VeinExtractMixin
 from mc_agent.skills.mining.retreat import _RetreatMixin
+from mc_agent.skills.mining.utility_niches import _UtilityNicheMixin
 from mc_agent.skills.mining._dimension_ledger import _DimensionLedgerMixin
 from mc_agent.skills.mining.edges_branches import _EdgesBranchesMixin
 from mc_agent.skills.mining.layer_replan import _LayerReplanMixin
@@ -123,6 +125,7 @@ class MiningDFSEngine(
     _ClimbDropsMixin,
     _VeinExtractMixin,
     _RetreatMixin,
+    _UtilityNicheMixin,
     _DimensionLedgerMixin,
     _EdgesBranchesMixin,
     _LayerReplanMixin,
@@ -346,6 +349,18 @@ class MiningDFSEngine(
     def _run_with_pickaxe_handoff(self, scoped: _BudgetSession, **kwargs: Any) -> dict[str, Any]:
         try:
             result = self._run(**kwargs)
+            if result.get("ok") and result.get("target") == "iron" and result.get("target_gained", 0) > 0:
+                try:
+                    if niche := self._prepare_utility_niche(scoped):
+                        result["utility_niche"] = niche
+                except _MiningMovementInterrupted as exc:
+                    if exc.position is None and result.get("pos_after") is not None:
+                        result["last_confirmed_pos"] = result["pos_after"]
+                    result.update(
+                        ok=False, requires_replan=True, stop_reason=exc.stop_reason, pos_after=exc.position,
+                        message="预留侧龛时动作中断。请先核对当前站位和附近威胁。",
+                    )
+                    return result
         except _MiningDeadline:
             self._finish_pickaxe_handoff(scoped)
             raise
