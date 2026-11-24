@@ -84,6 +84,7 @@ from mc_agent.harness.guardian._base import (
 )
 
 from mc_agent.harness.guardian.freezing import _FreezingMixin
+from mc_agent.harness.guardian.lava_move_retry import _LavaMoveRetry
 from mc_agent.harness.guardian.spawn_handoff import _SpawnHandoffMixin
 from mc_agent.harness.guardian.shoot_guard import _ShootGuardMixin
 from mc_agent.harness.guardian.survival_fsm import _SurvivalEpisode, _SurvivalHandoffMixin, _point
@@ -273,6 +274,7 @@ class GenerationGuard(
         self._stationary_warnings: dict[str, _StationaryWarning] = {}
         self._stationary_melee_dig_timeout: tuple[float, dict[str, Any], list[float], float | None] | None = None
         self._last_stalled_lava: tuple[tuple[float, ...], tuple[Any, ...], float] | None = None
+        self._lava_move_retry = _LavaMoveRetry(events)
         self._ranged_combat_stance_until: float = float("-inf")
         self._ranged_cover_active_until: float = float("-inf")
         self._last_ranged_hurt_at = float("-inf")

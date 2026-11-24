@@ -840,21 +840,21 @@ class _InterceptMixin:
                         furnace_life = (before["dimension"], before.get("last_death"))
                     furnace_transfer = {"furnace_pos": list(pos), "confirmation": "unconfirmed", "done": [],
                                         "response_received": False, "requires_window_read": True}
-
             def record_furnace_reply(reply: dict[str, Any]) -> None:
                 if furnace_transfer is not None:
                     confirmed = self._confirm_furnace_transfers(reply)
                     furnace_transfer.update(response_received=True, done=confirmed,
                                             confirmation="confirmed" if confirmed else "unconfirmed")
-
             try:
                 if track_move:
+                    self._lava_move_retry.begin(body, move_start)
                     move_in_progress.set()
                 try:
                     res = actor_call(path, body, **kwargs)
                 finally:
                     if track_move:
                         move_in_progress.clear()
+                        self._lava_move_retry.finish()
             except _RecoveryBudgetExceeded:
                 if pending_trigger and not self._in_reflex:
                     raise ReflexPreempted(pending_trigger[0]) from None

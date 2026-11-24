@@ -131,6 +131,7 @@ class _SensingMixin:
                     self._stationary_warnings.clear()
                     self._stationary_melee_dig_timeout = None
                     self._last_stalled_lava = None
+                    self._lava_move_retry.clear()
                     self._water_hurt_streak = 0
                     self._last_water_escape_at, self._last_water_escape_failed = float("-inf"), False
                     self._blocked_bunker = None
