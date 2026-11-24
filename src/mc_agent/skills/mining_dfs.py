@@ -185,6 +185,7 @@ class MiningDFSEngine(
         self.collar_node_id = None
         self.active_node_id = None
         self._explore_backtrack_stop = None
+        self._last_stalled_move = self._target_dry_streak = None
         self.sealed_positions.clear()
         self._last_radar_anchor = None
 

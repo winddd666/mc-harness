@@ -143,10 +143,10 @@ class _RunnerMixin:
                 result["goal_met"] = t_gained >= requested
                 result["dug_count"] = scoped.dug_count
                 self._track_locked_cluster_yield(result, attempted="target_gained" in result)
+                profile = _resolve_target_profile(
+                    target, target_y, dimension=normalize_dimension(scoped.last_status.get("dimension")),
+                )
                 if scoped.last_inventory is not None:
-                    profile = _resolve_target_profile(
-                        target, target_y, dimension=normalize_dimension(scoped.last_status.get("dimension")),
-                    )
                     self._report_target_inventory(
                         result, scoped.last_inventory, profile["expected_items"], requested,
                         target=profile["profile_key"],
@@ -154,6 +154,7 @@ class _RunnerMixin:
                 self._report_explore_depth(
                     result, target_y=self.target_y, budget=budget, ascent_levels=scoped.confirmed_ascent_levels,
                 )
+                self._report_explore_yield(result, scoped, target=profile["profile_key"])
             if self.drop_receipts:
                 result["target_drop_receipts"] = list(self.drop_receipts.values())
             if scoped.ore_breaks:
@@ -285,6 +286,7 @@ class _RunnerMixin:
                         result, target_y=int(profile["target_y"]), budget=budget,
                         ascent_levels=scoped.confirmed_ascent_levels,
                     )
+                self._report_explore_yield(result, scoped, target=profile["profile_key"])
             if is_climb and scoped.positions:
                 start_y, end_y = scoped.positions[0][1], scoped.positions[-1][1]
                 target_height, climb_floor = (

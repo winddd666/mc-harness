@@ -73,6 +73,7 @@ class _BudgetSession:
         self.first_health: float = 0.0
         self.last_status: dict[str, Any] = {}
         self.rejoined_tip: tuple[int, int, int] | None = None
+        self.last_move_target: tuple[int, int, int] | None = None
         self.normalize_stance = normalize_stance
         self.batch_recorded_walks = batch_recorded_walks
         self.require_dimension = False
@@ -235,6 +236,11 @@ class _BudgetSession:
                     payload["timeout"] = min(action_limit_ms if duration is None else int(duration), action_limit_ms)
             kwargs["timeout_s"] = httpx.Timeout(read_timeout, pool=phase_timeout, connect=phase_timeout, write=phase_timeout)
             try:
+                if endpoint == "move_to" and payload is not None:
+                    coordinates = [payload.get(axis) for axis in ("x", "y", "z")]
+                    self.last_move_target = _floor_pos(coordinates) if all(
+                        type(value) in (int, float) and math.isfinite(value) for value in coordinates
+                    ) else None
                 if self.recraft_workbenches and endpoint == "dig":
                     cell = (payload or {}).get("pos")
                     if isinstance(cell, (list, tuple)) and len(cell) == 3 and all(type(axis) is int for axis in cell):
