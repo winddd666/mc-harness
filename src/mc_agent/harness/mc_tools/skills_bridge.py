@@ -409,19 +409,27 @@ class _SkillsBridgeMixin:
         return self._run_skill(lambda: check_and_stabilize(self.bot))
 
 
-    def _cleanup_inventory_after(self, res: Any, *, skills: MacroSkills | None = None) -> Any:
-        """BUG-029: enforce retention caps after every mining-style skill."""
-        if not isinstance(res, dict):
-            return res
+    def _cleanup_mining_inventory_after(self, res: dict[str, Any], budget: float, *, allow_drop: bool) -> None:
+        if budget <= 0:
+            return
+        cleaned, cleanup = self.skills.clean_mining_inventory(budget, allow_drop=allow_drop)
+        if cleaned:
+            res["inventory_cleaned"] = cleaned
+        if cleanup is not None:
+            res["inventory_cleanup"] = cleanup
+            if cleanup.get("pos_after") is not None:
+                res["pos_after"] = cleanup["pos_after"]
+
+
+    def _cleanup_inventory_after(self, res: dict[str, Any], *, skills: MacroSkills) -> None:
         try:
-            _, cleaned = (skills if skills is not None else self.skills)._ensure_free_slots(min_free=3)
+            _, cleaned = skills._ensure_free_slots(min_free=3)
         except Exception:
             cleaned = []
         if cleaned:
             res["inventory_cleaned"] = [
                 {"item": d.get("item"), "count": d.get("count")} for d in cleaned
             ]
-        return res
 
 
     def mc_skill_harvest_logs(self, target_logs: int = 4, radius: int = 32) -> str:
@@ -816,8 +824,13 @@ class _SkillsBridgeMixin:
                     "error": {"code": "time_slice", "message": "隧道预算已用尽。请先核对位置和背包，再重新规划。"},
                 }
             if session is None or (not session.timed_out and result.get("stop_reason") != "time_slice"):
-                self._cleanup_inventory_after(result, skills=skills)
-                if session is not None and session.timed_out:
+                if result.get("dug") == []:
+                    cleanup_budget = 8.0 if session is None else min(8.0, session.deadline - time.monotonic())
+                    self._cleanup_mining_inventory_after(result, cleanup_budget, allow_drop=False)
+                else:
+                    self._cleanup_inventory_after(result, skills=skills)
+                if ((session is not None and session.timed_out)
+                        or (result.get("inventory_cleanup") or {}).get("method") == "cleanup_time_budget"):
                     result["cleanup_deadline_hit"] = True
             if session is not None and session.timed_out:
                 session.stop_pending()
@@ -928,15 +941,8 @@ class _SkillsBridgeMixin:
                 # BUG-029: mine_dfs is the main long-mining path and does not
                 # call _ensure_free_slots; enforce retention caps here.
                 cleanup_budget = min(8.0, started + eff_duration_s + 3.0 - time.monotonic())
-                if cleanup_budget > 0:
-                    return_route_active = norm_action == "return_collar" and res.get("collar_reached") is not True
-                    cleaned, cleanup = self.skills.clean_mining_inventory(cleanup_budget, allow_drop=not return_route_active)
-                    if cleaned:
-                        res["inventory_cleaned"] = cleaned
-                    if cleanup is not None:
-                        res["inventory_cleanup"] = cleanup
-                        if cleanup.get("pos_after") is not None:
-                            res["pos_after"] = cleanup["pos_after"]
+                return_route_active = norm_action == "return_collar" and res.get("collar_reached") is not True
+                self._cleanup_mining_inventory_after(res, cleanup_budget, allow_drop=not return_route_active)
             return res
 
         return self._run_skill(_invoke)
