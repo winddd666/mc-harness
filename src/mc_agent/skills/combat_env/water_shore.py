@@ -486,12 +486,12 @@ class _WaterShoreMixin:
             below_surface = bool(raised_pos and raised_pos[1] < 55)
             if (
                 surface_first and search_status.get("in_water") and search_status.get("submerged") is True and raised_pos
-                and (below_surface or (isinstance(oxygen, (int, float)) and oxygen <= 0))
+                and (below_surface or water_oxygen_below(search_status, 5))
                 and raised_pos[1] - surge_origin[1] < 0.5
             ):
                 escape_pocket = self._nearby_water_air_pocket(
                     raised_pos, max_steps=2 if below_surface else 1,
-                    max_rise=2 if below_surface and water_oxygen_below(search_status, 5) else 0,
+                    max_rise=2 if water_oxygen_below(search_status, 5) else 0,
                     threat_pos=threat_pos if avoid_close_threat else None,
                 )
                 if escape_pocket is not None:
@@ -506,10 +506,9 @@ class _WaterShoreMixin:
                         return interruption
                     search_status = current
                     current_pos = current.get("pos")
-                    current_oxygen = current.get("oxygen")
                     if (
                         pocket is not None and current.get("in_water") and current.get("submerged") is True
-                        and (below_surface or (isinstance(current_oxygen, (int, float)) and current_oxygen <= 0))
+                        and (below_surface or water_oxygen_below(current, 5))
                         and current_pos and math.dist(current_pos[:3], raised_pos[:3]) <= 0.25
                     ):
                         yaw, _ = aim_yaw_pitch(current_pos, pocket)

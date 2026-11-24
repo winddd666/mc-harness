@@ -567,14 +567,15 @@ def test_water_retreat_turns_inward_at_geofence(submerged):
 
 
 @pytest.mark.parametrize("terrain", ["open", "roof", "lava", "drift", "new_life", "new_life_during_probe"])
-def test_w20_stalled_drowning_can_use_a_nearby_water_column_to_reach_air(terrain):
+@pytest.mark.parametrize("floor_y,oxygen", [(16, 4), (61, 0), (61, 4)])
+def test_stalled_drowning_can_use_a_nearby_water_column_to_reach_air(terrain, floor_y, oxygen):
     from mc_agent.skills.combat_env import CombatEnv, yaw_to_unit_xz
 
-    start = [241023.5, 16.2, 193556.3]
-    column = [241023.5, 17.2, 193557.5]
-    breathing = [241023.5, 18.9, 193557.5]
+    start = [241023.5, floor_y + 0.2, 193556.3]
+    column = [241023.5, floor_y + 1.2, 193557.5]
+    breathing = [241023.5, floor_y + 2.9, 193557.5]
     state = {
-        "pos": start, "dimension": "overworld", "last_death": {"t": 1}, "health": 3.17, "oxygen": 4,
+        "pos": start, "dimension": "overworld", "last_death": {"t": 1}, "health": 3.17, "oxygen": oxygen,
         "ready": True, "alive": True, "in_water": True, "submerged": True, "on_ground": False, "yaw": 0.0,
     }
     steps = []
@@ -590,16 +591,17 @@ def test_w20_stalled_drowning_can_use_a_nearby_water_column_to_reach_air(terrain
                 return {"blocks": []}
             if action == "get_block":
                 x, y, z = body["pos"]
+                relative_y = y - floor_y
                 if terrain == "new_life_during_probe" and state["pos"] == column:
                     state.update(last_death={"t": 2}, pos=[240965.5, 65, 193590.5])
-                if x == 241023 and z in {193556, 193557} and y in {16, 17}:
+                if x == 241023 and z in {193556, 193557} and relative_y in {0, 1}:
                     return {"name": "water"}
                 if x == 241023 and z == 193557:
-                    if y == 19 and terrain in {"roof", "lava"}:
+                    if relative_y == 3 and terrain in {"roof", "lava"}:
                         return {"name": "stone" if terrain == "roof" else "lava"}
-                    if y in {18, 19}:
+                    if relative_y in {2, 3}:
                         return {"name": "water"}
-                    if y in {20, 21}:
+                    if relative_y in {4, 5}:
                         return {"name": "air"}
                 return {"name": "stone"}
             if action == "look":
@@ -608,7 +610,7 @@ def test_w20_stalled_drowning_can_use_a_nearby_water_column_to_reach_air(terrain
                 dx, dz = yaw_to_unit_xz(body.get("yaw", state["yaw"]))
                 if body.get("forward") and dz > 0.9 and abs(dx) < 0.2:
                     steps.append("swim_to_column")
-                    state["pos"] = column if terrain != "drift" else [241024.1, 17.2, 193557.5]
+                    state["pos"] = column if terrain != "drift" else [241024.1, column[1], column[2]]
                     if terrain == "new_life":
                         state.update(last_death={"t": 2}, pos=[240965.5, 65, 193590.5])
                 elif not body.get("forward") and state["pos"] == column:
