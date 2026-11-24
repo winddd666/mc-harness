@@ -1104,6 +1104,8 @@ def prepare_scene_ground(
         return cmds
     if stage in COMBAT_DRILL_STAGES:
         drill_cmds = combat_drill_ground_cmds(bot_name, stage, ix, iy, iz) or []
+        if stage != "combat_tunnel":  # Keep underground mobs out of surface fixture checks.
+            drill_cmds[:0] = [f"kill @e[type=minecraft:{mob},x={ix - 24},y={iy - 20},z={iz - 24},dx=48,dy=18,dz=48]" for mob in ("zombie", "skeleton", "creeper", "spider")]
         return cmds + [f"execute in minecraft:overworld run {command}" for command in drill_cmds]
     if stage in PROBE_HEIGHTS:
         py = PROBE_HEIGHTS[stage]
