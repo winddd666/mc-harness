@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import datetime
+from functools import lru_cache
 import json
 import math
 from pathlib import Path
@@ -17,6 +18,7 @@ from ..errors import ApiError, AuthError, BotNotReadyError, DeathLoopCooldownErr
 from ..kb import RECIPES_1_21, normalize_dimension
 from ..skills import InventoryManager, compute_advancement_frontier, highest_pickaxe_tier, total_owned_counts
 from ..skills.ensure import EXTRA_OBJECTIVE_RECIPES, PhysicalPrerequisiteResolver, SMELT_SOURCES, collect_smelt_batch
+from ..skills.macro._base import inspect_local_enclosure, ray_wall_blocker
 from .events import EventSink, JsonlEvents
 from .geofence import VoidGeofence
 from .guardian import GenerationGuard, ReflexPreempted
@@ -1024,6 +1026,83 @@ def _combined_available_counts(
     return bag_counts, chest_counts, combined
 
 
+_GEAR_MILESTONES = {"minecraft:story/iron_tools", "minecraft:story/shiny_gear"}
+_SURFACE_KEYS = {"island_recon_sweep", "day2_village_search", "minecraft:adventure/sleep_in_bed", "minecraft:adventure/trade"}
+_NON_SURFACE_HUSBANDRY = {"make_a_sign_glow", "obtain_netherite_hoe", "wax_on", "wax_off", "place_dried_ghast_in_water", "axolotl_in_a_bucket", "kill_axolotl_target"}
+_BREED_FEED = {"cow": ("wheat",), "mooshroom": ("wheat",), "sheep": ("wheat",), "goat": ("wheat",),
+               "pig": ("carrot", "potato", "beetroot"), "chicken": ("wheat_seeds", "beetroot_seeds", "melon_seeds", "pumpkin_seeds"),
+               "rabbit": ("carrot", "golden_carrot", "dandelion"), "camel": ("cactus",), "frog": ("slime_ball",),
+               "turtle": ("seagrass",), "horse": ("golden_carrot", "golden_apple"), "donkey": ("golden_carrot", "golden_apple"),
+               "cat": ("cod", "salmon"), "ocelot": ("cod", "salmon"), "wolf": ("beef", "chicken", "porkchop", "mutton", "rabbit", "rotten_flesh", "cooked_beef", "cooked_chicken", "cooked_porkchop", "cooked_mutton", "cooked_rabbit"),
+               "fox": ("sweet_berries", "glow_berries"), "llama": ("hay_block",), "panda": ("bamboo",),
+               "axolotl": ("tropical_fish_bucket",), "bee": ("dandelion", "poppy", "blue_orchid", "allium", "azure_bluet"),
+               "sniffer": ("torchflower_seeds",), "strider": ("warped_fungus",), "hoglin": ("crimson_fungus",), "armadillo": ("spider_eye",)}
+
+def _live_rows(bot: BotSession, endpoint: str, field: str, types: list[str], radius: int = 24) -> list[dict[str, Any]] | None:
+    try:
+        rows = bot.call(endpoint, {"types": types, "radius": radius}).get(field)
+        return rows if isinstance(rows, list) and all(isinstance(r, dict) for r in rows) else None
+    except Exception:
+        return None
+
+def _surface_confirmed(bot: BotSession, pos: Sequence[float] | None, dim: str) -> bool:
+    if dim != "overworld" or pos is None or len(pos) < 3 or pos[1] < 55 or not all(math.isfinite(v) for v in pos):
+        return False
+    try:
+        cache: dict[tuple[int, int, int], str] = {}
+        geometry = inspect_local_enclosure(bot, pos, block_cache=cache)
+        x, y, z = map(math.floor, pos)
+        if geometry["structure"] != "surface" or any(cache.get((x, y+d, z)) == "unknown" for d in (2, 3, 4)):
+            return False
+        types = ["grass_block", "dirt_path", "sand", "red_sand", "podzol", "mycelium", "snow", "snow_block"]
+        markers = _live_rows(bot, "find_blocks", "blocks", types, 8)
+        return any(str(b.get("name")).removeprefix("minecraft:") in types and abs(float(b["pos"][1]) - y) <= 2 for b in markers or [] if isinstance(b.get("pos"), (tuple, list)) and len(b["pos"]) >= 3)
+    except Exception:
+        return False
+
+def _dispatch_allowed(bot: BotSession, key: str, completed: set[str], inv: dict[str, Any], bag: dict[str, int], surface: Callable[[], bool]) -> bool:
+    husbandry = key.startswith("minecraft:husbandry/")
+    name = key.rsplit("/", 1)[-1]
+    if (husbandry or key in {"island_recon_sweep", "day2_village_search"}) and not _GEAR_MILESTONES <= completed:
+        return False
+    if (key in _SURFACE_KEYS or (husbandry and name not in _NON_SURFACE_HUSBANDRY)) and not surface():
+        return False
+    if key == "minecraft:story/smelt_iron":
+        return key not in completed and total_owned_counts(inv).get("iron_ingot", 0) == 0
+    if not husbandry:
+        return True
+    if name == "make_a_sign_glow":
+        return bag.get("glow_ink_sac", 0) > 0 or any(str(e.get("name")).removeprefix("minecraft:") == "glow_squid" for e in _live_rows(bot, "get_entities", "entities", ["glow_squid"]) or [])
+    if name == "silk_touch_nest":
+        tools = [*(inv.get("items") or []), inv.get("held"), inv.get("offhand")]
+        silk = any(str(it.get("name", "")).endswith(("_pickaxe", "_axe", "_shovel", "_hoe")) and any(str(e.get("name")).removeprefix("minecraft:") == "silk_touch" and e.get("level") in (1, "1") for e in it.get("enchantments") or [] if isinstance(e, dict)) for it in tools if isinstance(it, dict))
+        return silk and any(str(b.get("name")).removeprefix("minecraft:") == "bee_nest" for b in _live_rows(bot, "find_blocks", "blocks", ["bee_nest"]) or [])
+    if name == "ride_a_boat_with_a_goat":
+        return any(str(e.get("name")).removeprefix("minecraft:") == "goat" for e in _live_rows(bot, "get_entities", "entities", ["goat"]) or [])
+    if name == "breed_an_animal":
+        eligible = [species for species, foods in _BREED_FEED.items() if sum(bag.get(f, 0) for f in foods) >= 2]
+        nearby = _live_rows(bot, "get_entities", "entities", eligible) if eligible else []
+        return any(len({e["id"] for e in nearby or [] if e.get("id") is not None and str(e.get("name")).removeprefix("minecraft:") == species}) >= 2 for species in eligible)
+    return True
+
+def _shelter_satisfied(bot: BotSession, st: dict[str, Any] | None = None) -> bool:
+    try:
+        st = bot.status() if st is None else st
+        pos = st.get("pos")
+        if normalize_dimension(st.get("dimension")) != "overworld" or not isinstance(pos, (list, tuple)) or len(pos) < 3 or st.get("ready") is False or st.get("alive") is False or st.get("on_ground") is False or any(st.get(k) for k in ("in_water", "in_lava", "on_fire")):
+            return False
+        cache: dict[tuple[int, int, int], str] = {}
+        geometry = inspect_local_enclosure(bot, pos, block_cache=cache)
+        hostiles = _live_rows(bot, "get_entities", "entities", ["hostile"])
+        nearest = st.get("nearest_hostile")
+        if hostiles is None or (nearest and not any(e.get("id") == nearest.get("id") for e in hostiles)):
+            return False
+        if geometry["structure"] == "sealed_bunker" and geometry["ceiling_dy"] == 2:
+            return all(ray_wall_blocker(bot, tuple(pos), tuple(e["pos"]), block_cache=cache) is not None for e in hostiles)
+        return pos[1] <= 50 and geometry["structure"] == "carved_shaft" and not hostiles
+    except Exception:
+        return False
+
 def _can_attempt_target(adv_id: str, counts: dict[str, int], *, has_iron_or_better: bool) -> bool:
     """客观物理硬前置过滤（修复 D1 ★：严禁把空包铁镐当成缺红石/缺钻镐任务的万能通行证）。"""
     iron_equiv = counts.get("iron_ingot", 0) + counts.get("raw_iron", 0) + counts.get("iron_block", 0) * 9
@@ -1099,8 +1178,6 @@ def _can_attempt_target(adv_id: str, counts: dict[str, int], *, has_iron_or_bett
         return has_diamond_pick or counts.get("diamond", 0) >= 3 or has_bucket or counts.get("obsidian", 0) >= 10
     if adv_id == "minecraft:story/iron_tools":
         return iron_equiv >= 3 or has_iron_or_better
-    if adv_id == "minecraft:husbandry/make_a_sign_glow":
-        return counts.get("glow_ink_sac", 0) >= 1 or has_iron_or_better
     if adv_id in {"minecraft:adventure/throw_trident", "minecraft:adventure/totem_of_undying"}:
         return counts.get("trident" if adv_id.endswith("trident") else "totem_of_undying", 0) >= 1
     if adv_id == "minecraft:adventure/voluntary_exile":
@@ -1129,21 +1206,10 @@ def _can_attempt_target(adv_id: str, counts: dict[str, int], *, has_iron_or_bett
             counts.get("splash_potion", 0) >= 1 or counts.get("fermented_spider_eye", 0) >= 1
         )
     if adv_id == "minecraft:husbandry/plant_seed":
-        return any(
-            counts.get(k, 0) >= 1
-            for k in (
-                "wheat_seeds",
-                "beetroot_seeds",
-                "melon_seeds",
-                "pumpkin_seeds",
-                "carrot",
-                "potato",
-                "wooden_hoe",
-                "stone_hoe",
-                "iron_hoe",
-                "diamond_hoe",
-            )
-        )
+        return any(counts.get(k, 0) >= 1 for k in (
+            "wheat_seeds", "beetroot_seeds", "melon_seeds", "pumpkin_seeds", "carrot", "potato",
+            "wooden_hoe", "stone_hoe", "iron_hoe", "diamond_hoe",
+        ))
     return True
 
 
@@ -1171,19 +1237,8 @@ def _enrich_target_with_world_memory(
 
     if include_storage_hint:
         watch_items = (
-            "iron_pickaxe",
-            "diamond_pickaxe",
-            "iron_ingot",
-            "raw_iron",
-            "diamond",
-            "obsidian",
-            "bucket",
-            "water_bucket",
-            "redstone",
-            "lapis_lazuli",
-            "emerald",
-            "wheat",
-            "white_bed",
+            "iron_pickaxe", "diamond_pickaxe", "iron_ingot", "raw_iron", "diamond", "obsidian",
+            "bucket", "water_bucket", "redstone", "lapis_lazuli", "emerald", "wheat", "white_bed",
         )
         stored_useful = [
             f"{it}×{chest_counts[it]}"
@@ -1523,12 +1578,12 @@ def select_next_target(
     )
     has_iron_or_better = any(counts.get(k, 0) > 0 for k in ("iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"))
 
-    # When an active furnace leash is in effect, restrict opportunistic work to micro/short surface/local tasks!
+    surface = lru_cache(maxsize=1)(lambda: _surface_confirmed(bot, origin_pos, cur_dim))
+    def allowed(key: str) -> bool:
+        return _dispatch_allowed(bot, key, completed, inv, eff_bag_for_boost, surface)
     leash_active = leash is not None
 
     if not leash_active:
-        # 尸袋安全回收：最近 260s 内、主世界、非虚空(y>=-60)、水平距离<=120m 且当前缺铁镐时，尝试 1 集捡回掉落装备
-        # 白天全距离可触发；入夜仅允许近距(<=40m)地下矿井(y<48)快速回井捡装，避免黑夜地表长途裸奔送双杀
         if (
             cur_dim == "overworld"
             and not has_iron_or_better
@@ -1559,18 +1614,8 @@ def select_next_target(
                     bag_counts.get(k, 0) > 0
                     for k in ("stone_pickaxe", "iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe")
                 )
-                # BUG-149 + W35-W48 audit (0/82 iron/diamond recovered, 11 double deaths):
-                # Require daytime + high-value gear history + no naked descent into caves/pits.
-                high_value_run = bool(
-                    completed.intersection(
-                        {
-                            "minecraft:story/iron_tools",
-                            "minecraft:story/mine_diamond",
-                            "minecraft:story/shiny_gear",
-                            "minecraft:story/obtain_armor",
-                        }
-                    )
-                )
+                # BUG-149: high-value gear history, no naked descent into caves/pits.
+                high_value_run = bool(completed & (_GEAR_MILESTONES | {"minecraft:story/mine_diamond", "minecraft:story/obtain_armor"}))
                 cross_layer_unreachable = (
                     (is_underground_drop or is_lower_layer_drop)
                     and vert_gap >= 8.0
@@ -1624,7 +1669,7 @@ def select_next_target(
                 return (
                     CurriculumTarget(
                         key="night_shelter_no_surface_logs",
-                        title="早期夜间避险：严禁回地表砍树，安全躲夜等天亮",
+                        title="早期夜间避险：严禁回地表砍树，快速进入安全掩体",
                         points=0,
                         tier=0,
                         budget_class="short",
@@ -1633,10 +1678,10 @@ def select_next_target(
                             "[早期夜间严禁地表砍树：当前已入黄昏/黑夜且无石镐、缺木料！]\n"
                             + (
                                 f"你当前位于地下 y={int(origin_pos[1])}，**严禁调 climb_out 或 mc_skill_staircase(up) 爬回黑夜地表砍树送死**！"
-                                "请留在当前安全矿道/掩体内封堵来路、盘点现有材料等待天亮。\n"
+                                "请进入无怪安全矿道 y<=50 或封堵来路形成安全掩体，达成即结束本集，无需等天亮。\n"
                                 if in_underground
                                 else "你当前处于黑夜地表且裸装无甲，**严禁调 mc_skill_harvest_logs 满地表找树送死**！"
-                                "请立即远离敌怪，优先进入已有掩体/矿道口或就地挖 3 格地洞封顶躲夜，等天亮后再补原木与石镐。"
+                                "请立即远离敌怪，优先进入已有掩体/矿道口或就地挖 3 格地洞封顶躲夜，确认安全即结束本集，无需等天亮。"
                             )
                         ),
                         extra_tools=(),
@@ -1663,8 +1708,6 @@ def select_next_target(
                     ),
                 )
             return pb0, frontier_data
-        # Go straight from stone_pickaxe -> bootstrap_iron_age (underground Y=16 iron+shield)
-        # before spending 3-5 minutes wandering the surface unarmed in `island_recon_sweep`.
         if cur_dim == "overworld" and not has_iron_or_better and not _is_cooled("bootstrap_iron_age"):
             pb1, _ = _enrich_target_with_world_memory(
                 CURRICULUM_PLAYBOOKS["bootstrap_iron_age"],
@@ -1691,7 +1734,7 @@ def select_next_target(
             and not is_dusk_or_night
             and world_memory is not None
             and cur_dim == "overworld"
-            and (origin_pos is None or float(origin_pos[1]) >= 62.0)
+            and allowed("island_recon_sweep")
             and not _is_cooled("island_recon_sweep")
         ):
             has_villager_mem = bool(world_memory.habitats.get(("overworld", "villager")))
@@ -1701,23 +1744,6 @@ def select_next_target(
                 return _build_island_recon_target(origin_pos, unexp, tier=0), frontier_data
 
     candidates: list[tuple[tuple[int, int, int, str], CurriculumTarget]] = []
-
-    if (
-        not leash_active
-        and enable_island_recon
-        and not recon_done
-        and not is_dusk_or_night
-        and world_memory is not None
-        and cur_dim == "overworld"
-        and not _is_cooled("island_recon_sweep")
-    ):
-        ow_chunks = sum(1 for (d, _, _) in world_memory.visited_chunks if d == "overworld")
-        has_villager_mem = bool(world_memory.habitats.get(("overworld", "villager")))
-        has_lava_mem = any(e.name == "lava" and e.dim == "overworld" for e in world_memory.pois.values())
-        if ow_chunks < 16 and not (has_villager_mem and has_lava_mem) and (origin_pos is None or float(origin_pos[1]) >= 62.0):
-            unexp = world_memory.unexplored_directions(origin_pos or [0.0, 64.0, 0.0], dim="overworld")
-            recon_target = _build_island_recon_target(origin_pos, unexp, tier=1)
-            candidates.append(((1, 0, -65, "island_recon_sweep"), recon_target))
 
     has_village_known = False
     if world_memory is not None and cur_dim == "overworld":
@@ -1741,12 +1767,11 @@ def select_next_target(
         not leash_active
         and enable_island_recon
         and has_iron_or_better
-        and ("minecraft:story/shiny_gear" in completed or _is_cooled("minecraft:story/shiny_gear"))
+        and allowed("day2_village_search")
         and not nether_ready_after_shiny
         and not is_dusk_or_night
         and world_memory is not None
         and cur_dim == "overworld"
-        and (origin_pos is None or float(origin_pos[1]) >= 58.0)
         and not has_village_known
         and not _is_cooled("day2_village_search")
     ):
@@ -1766,20 +1791,8 @@ def select_next_target(
             biome=cur_biome,
             exploration_brief=str(expl_summary.get("brief") or "") if expl_summary else "",
         )
-        if origin_pos is not None and float(origin_pos[1]) < 52.0:
-            v_target = dataclasses.replace(
-                v_target,
-                task=(
-                    f"[Day 2 天已亮，必须立刻上地表探村！当前位于地下 y={int(origin_pos[1])}，"
-                    "请先调 mc_skill_mine_dfs(action='climb_out') 或 mc_skill_staircase(vertical='up', steps=12) 回到地表 y>=60，"
-                    "出井后立刻执行高速斥候探村！]\n"
-                    + v_target.task
-                ),
-            )
         candidates.append(((0, 0, -90, "day2_village_search"), v_target))
 
-    # Day 1 night iron-layer shelter: before Day 2 daytime village search has run, stay at Y=16 iron layer
-    # to finish shield/iron armor instead of diving to Y=-54 for diamonds on Night 1!
     has_iron_or_better_sword = any(
         counts.get(w, 0) >= 1 for w in ("iron_sword", "diamond_sword", "netherite_sword")
     )
@@ -1812,19 +1825,8 @@ def select_next_target(
         )
         candidates.append(((0, 0, -85, "day1_night_iron_prep"), pb_n1))
 
-    _SURFACE_ONLY_TARGETS = frozenset({
-        "minecraft:husbandry/plant_seed",
-        "minecraft:husbandry/breed_an_animal",
-        "minecraft:adventure/sleep_in_bed",
-        "minecraft:husbandry/tame_an_animal",
-        "minecraft:adventure/trade",
-    })
-    _DAYTIME_SURFACE_TARGETS = frozenset({
-        "minecraft:husbandry/plant_seed",
-        "minecraft:husbandry/breed_an_animal",
-        "minecraft:husbandry/tame_an_animal",
-        "minecraft:adventure/trade",
-    })
+    daytime_surface = {"minecraft:husbandry/plant_seed", "minecraft:husbandry/breed_an_animal",
+                       "minecraft:husbandry/tame_an_animal", "minecraft:adventure/trade"}
     is_deep_underground = cur_dim == "overworld" and origin_pos is not None and float(origin_pos[1]) < 48.0
     has_melee_safety = (
         counts.get("shield", 0) >= 1
@@ -1838,9 +1840,7 @@ def select_next_target(
     for key, pb in CURRICULUM_PLAYBOOKS.items():
         if key.startswith("bootstrap_"):
             continue
-        if is_deep_underground and (key in _SURFACE_ONLY_TARGETS or (key == "minecraft:husbandry/make_a_sign_glow" and counts.get("glow_ink_sac", 0) < 1)):
-            continue
-        if is_dusk_or_night and key in _DAYTIME_SURFACE_TARGETS:
+        if is_dusk_or_night and key in daytime_surface:
             continue
         if key == "minecraft:adventure/sleep_in_bed":
             if is_day_now:
@@ -1871,7 +1871,7 @@ def select_next_target(
         is_unlocked = adv_id in frontier_by_id or (
             key == "minecraft:story/shiny_gear" and has_iron_or_better
         )
-        if not is_unlocked:
+        if not is_unlocked or not allowed(key):
             continue
         if not _can_attempt_target(adv_id, counts, has_iron_or_better=has_iron_or_better):
             continue
@@ -1910,7 +1910,6 @@ def select_next_target(
                 )
                 mem_boosted = True
         if key == "minecraft:story/shiny_gear" and cur_dim == "overworld" and has_iron_or_better and is_deep_underground:
-            # 人已在地下矿井且手握铁镐：直接顺势下探 Y=-54 凑 4 钻穿钻石靴，先把 75 分永久锁死，避免半途回地表送命爆装
             enriched_pb = dataclasses.replace(enriched_pb, tier=0)
             mem_boosted = True
         if cur_dim == "the_nether":
@@ -1930,7 +1929,7 @@ def select_next_target(
     for row in frontier_rows:
         adv_id = str(row.get("id") or "")
         pts = RULES_ADVANCEMENT_POINTS.get(adv_id, 0)
-        if pts <= 0 or adv_id in completed or adv_id in CURRICULUM_PLAYBOOKS or _is_cooled(adv_id):
+        if pts <= 0 or adv_id in completed or adv_id in CURRICULUM_PLAYBOOKS or _is_cooled(adv_id) or not allowed(adv_id) or (is_dusk_or_night and adv_id in daytime_surface):
             continue
         if adv_id.startswith("minecraft:nether/") and adv_id != "minecraft:nether/brew_potion" and cur_dim != "the_nether":
             continue
@@ -1998,7 +1997,7 @@ def select_next_target(
                 budget_class="micro",
                 task=(
                     f"附近熔炉@{list(l_pos)} 正在后台烧炼物资；请在距离熔炉 <= {int(l_rad)}m 范围内顺手执行轻量整备："
-                    "若原木 < 12 则调 mc_skill_harvest_logs 补少量木头，并调 mc_find_blocks(radius=32) 与 mc_get_entities(radius=32) 扫描周边箱子/动物/水源，切勿下潜或跑远。"
+                    + ("若原木 < 12 则调 mc_skill_harvest_logs 补少量木头，并扫描周边地标，切勿跑远。" if allowed("island_recon_sweep") else "就地检查库存、整备工具、等待熔炼；勿回地表巡岛或找动物。")
                 ),
                 extra_tools=("mc_interact",),
                 advancement_id=None,
@@ -2032,7 +2031,7 @@ def select_next_target(
                 points=0,
                 tier=4,
                 budget_class="medium",
-                task="勘察周围未知区域、收集铁/钻石与食物，寻找村庄/要塞/深水结构并顺手完成沿途容易解锁的进度。",
+                task=("勘察周围未知区域、收集铁/钻石与食物，寻找村庄/要塞/深水结构并顺手完成沿途容易解锁的进度。" if allowed("island_recon_sweep") else "优先就地推进铁镐、盾牌、钻石装备等主线，严禁地表巡岛、畜牧或合成无关农具；缺资源则报告阻断。"),
                 extra_tools=("mc_interact", "mc_posture"),
                 advancement_id=None,
             ),
@@ -2153,7 +2152,7 @@ class CurriculumSupervisor:
             and (combined_counts.get("emerald", 0) >= 1 or iron_equiv >= 4 or combined_counts.get("paper", 0) >= 24)
         ):
             v_hits = wm.query_habitats(["villager"], origin=pos, dim=norm_dim, limit=1)
-            if v_hits and float(v_hits[0].get("dist", 999.0)) <= 32.0:
+            if v_hits and float(v_hits[0].get("dist", 999.0)) <= 32.0 and _surface_confirmed(self.bot, pos, norm_dim):
                 return trade_id
 
         # 2) Lava pool within <= 32m + bucket/iron ready -> 15pt `story/lava_bucket`
@@ -2179,7 +2178,7 @@ class CurriculumSupervisor:
             and self.cooldowns.get(bed_id, 0.0) <= time.monotonic()
         ):
             b_hits = wm.query_pois(["bed"], origin=pos, dim=norm_dim, limit=1)
-            if b_hits and float(b_hits[0].get("dist", 999.0)) <= 32.0:
+            if b_hits and float(b_hits[0].get("dist", 999.0)) <= 32.0 and _surface_confirmed(self.bot, pos, norm_dim):
                 return bed_id
 
         return None
@@ -2250,6 +2249,10 @@ class CurriculumSupervisor:
                 self.toolset._update_status_cache(st)
                 cur_pos = [float(st["pos"][0]), float(st["pos"][1]), float(st["pos"][2])] if isinstance(st.get("pos"), (list, tuple)) and len(st["pos"]) >= 3 else None
                 cur_dim = normalize_dimension(st.get("dimension"))
+                if self.episodes and self.episodes[-1].get("target") == "night_shelter_no_surface_logs" and self.episodes[-1].get("status") == "goal_satisfied" and (not st.get("is_day", True) or 11000 <= (st.get("time_of_day") or 0) % 24000 < 23200) and _shelter_satisfied(self.bot, st):
+                    ep_index -= 1
+                    time.sleep(min(5.0, remaining_s))
+                    continue
 
                 # Re-anchor `VoidGeofence` if dimension changed (e.g. Overworld <-> Nether) or server teleported/respawned the bot > 400m away!
                 prev_dim = getattr(self, "_last_dim", None)
@@ -2320,6 +2323,9 @@ class CurriculumSupervisor:
                         return False
                     if tkey.startswith("minecraft:end/") and cur_dim != "the_end":
                         return False
+                    if tkey.startswith("minecraft:husbandry/") or tkey in _SURFACE_KEYS or tkey == "minecraft:story/smelt_iron":
+                        inv_q = self.bot.inventory()
+                        return _dispatch_allowed(self.bot, tkey, self._query_completed_advs(), inv_q, total_owned_counts(inv_q), lambda: _surface_confirmed(self.bot, cur_pos, cur_dim))
                     return True
 
                 if self._pending_preempt_key is not None and not _dim_compatible(self._pending_preempt_key):
@@ -2817,6 +2823,8 @@ class CurriculumSupervisor:
                         "pre_ensure": pre_ensure_res,
                         "task": eff_task,
                     }
+                elif target.key == "night_shelter_no_surface_logs" and _shelter_satisfied(self.bot):
+                    report = {"status": "goal_satisfied", "gate_reason": "safe_night_shelter", "actor_requests": 0, "model_requests": 0, "task": eff_task}
                 elif satisfied_by_zero_llm:
                     report = {
                         "status": "answered",
@@ -2848,6 +2856,8 @@ class CurriculumSupervisor:
                             inv_g, self.toolset.world_memory, origin=pos_g, dim=dim_g, world_jobs=self.world_jobs
                         )
 
+                        if base_playbook.key == "night_shelter_no_surface_logs" and _shelter_satisfied(self.bot, st_g):
+                            return {"action": "complete", "reason": "safe_night_shelter"}
                         # 1. Objective `COMPLETE` gate (with 150s bounded bonus window for `shiny_gear`!)
                         if base_playbook.key == "minecraft:story/shiny_gear":
                             if "minecraft:story/shiny_gear" in done_g:
@@ -2941,14 +2951,12 @@ class CurriculumSupervisor:
                             )
 
             if target.key == "island_recon_sweep" and report.get("status") not in {"paused", "paused_for_world_job"}:
-                # Cap island_recon_sweep to 1 episode even on limit_reached/timeout so it never starves diamond diving.
                 self.recon_completed = True
                 self.cooldowns["island_recon_sweep"] = max(
                     self.cooldowns.get("island_recon_sweep", 0.0),
                     time.monotonic() + 1200.0,
                 )
             if target.key == "day1_night_iron_prep" and report.get("status") not in {"paused", "paused_for_world_job"}:
-                # Allow up to 2 episodes of Day-1 night iron prep so bots finish shield + iron armor before diving to Y=-54.
                 self._day1_night_iron_eps = int(getattr(self, "_day1_night_iron_eps", 0)) + 1
                 if self._day1_night_iron_eps >= 2:
                     self.cooldowns["day1_night_iron_prep"] = max(
@@ -2957,13 +2965,15 @@ class CurriculumSupervisor:
                     )
                     self._day1_night_iron_eps = 0
             if target.key == "night_shelter_no_surface_logs" and report.get("status") not in {"paused", "paused_for_world_job"}:
-                self._night_shelter_eps = int(getattr(self, "_night_shelter_eps", 0)) + 1
-                if self._night_shelter_eps >= 2:
+                if report.get("gate_reason") == "safe_night_shelter" or _shelter_satisfied(self.bot):
+                    report.update(status="goal_satisfied", gate_reason="safe_night_shelter")
                     self._night_shelter_eps = 0
-                    self.cooldowns["night_shelter_no_surface_logs"] = max(self.cooldowns.get("night_shelter_no_surface_logs", 0.0), time.monotonic() + 300.0)
+                else:
+                    self._night_shelter_eps = int(getattr(self, "_night_shelter_eps", 0)) + 1
+                    if self._night_shelter_eps >= 2:
+                        self._night_shelter_eps = 0
+                        self.cooldowns[target.key] = time.monotonic() + 300.0
             if target.key == "day2_village_search" and report.get("status") not in {"paused", "paused_for_world_job"}:
-                # Allow full Day 2 daytime village search (up to 3 episodes across different sectors);
-                # stops automatically as soon as a village is found in WorldMemory OR dusk/night hits (time_of_day >= 11000).
                 self._day2_village_eps = int(getattr(self, "_day2_village_eps", 0)) + 1
                 if self._day2_village_eps >= 3:
                     self.cooldowns["day2_village_search"] = time.monotonic() + 1200.0
@@ -3002,9 +3012,10 @@ class CurriculumSupervisor:
             gained_advs = sorted(completed_after - completed_before)
             score_after, breakdown = score_completed_advancements(completed_after)
             bag_after_counts = total_owned_counts(inv_after) if isinstance(inv_after, dict) else {}
-            objective_verified = base_playbook.is_objectively_satisfied(completed_after, bag_after_counts)
+            objective_verified = base_playbook.is_objectively_satisfied(completed_after, bag_after_counts) or (
+                target.key == "night_shelter_no_surface_logs" and report.get("gate_reason") == "safe_night_shelter"
+            )
             if not objective_verified and target.key == "day2_village_search":
-                # BUG-084: objective completion predicate for day2_village_search via WorldMemory village/bed evidence
                 wm_after = self.toolset.world_memory
                 has_villager_or_poi = bool(wm_after.habitats.get(("overworld", "villager"))) or any(
                     e.dim == "overworld"
@@ -3047,8 +3058,6 @@ class CurriculumSupervisor:
             if progress_made:
                 self.strikes.pop(target.key, None)
                 self.cooldown_tiers.pop(target.key, None)
-                # Prevent an unfinished `deep` slice (`shiny_gear`/`mine_diamond`) from monopolizing back-to-back slices when
-                # the bot already accumulated diamonds/iron that can immediately cash in +35~65 pts on fast deterministic targets!
                 if (
                     base_playbook.budget_class == "deep"
                     and not objective_verified
@@ -3059,29 +3068,20 @@ class CurriculumSupervisor:
             elif not transient_api_err and not is_pause_yield and target.key != "furnace_leash_prep":
                 cnt = self.strikes.get(target.key, 0) + 1
                 self.strikes[target.key] = cnt
-                _LOCAL_RESOURCE_TARGETS = frozenset({
-                    "minecraft:husbandry/make_a_sign_glow",
-                    "minecraft:story/lava_bucket",
-                    "minecraft:adventure/sleep_in_bed",
-                    "minecraft:husbandry/breed_an_animal",
-                    "minecraft:husbandry/tame_an_animal",
-                    "minecraft:husbandry/plant_seed",
-                    "minecraft:adventure/heart_transplanter",
-                    "minecraft:story/cure_zombie_villager",
-                    "minecraft:nether/ride_strider",
-                })
+                _LOCAL_RESOURCE_TARGETS = {
+                    "minecraft:husbandry/make_a_sign_glow", "minecraft:story/lava_bucket", "minecraft:adventure/sleep_in_bed",
+                    "minecraft:husbandry/breed_an_animal", "minecraft:husbandry/tame_an_animal", "minecraft:husbandry/plant_seed",
+                    "minecraft:adventure/heart_transplanter", "minecraft:story/cure_zombie_villager", "minecraft:nether/ride_strider",
+                }
                 final_ans_text = str(report.get("final_answer") or report.get("answer") or report.get("output") or "")
                 explicit_blocked = any(
                     m in final_ans_text
                     for m in ("阻断报告", "不可达", "不可达成", "无此结构", "数量均为 0", "数量均为0", "判定阻断")
                 )
-                eff_strike_limit = (
-                    1
-                    if explicit_blocked
-                    or target.key == "minecraft:husbandry/make_a_sign_glow"
+                eff_strike_limit = 1 if (
+                    explicit_blocked or target.key == "minecraft:husbandry/make_a_sign_glow"
                     or (target.key in _LOCAL_RESOURCE_TARGETS and report.get("status") == "answered")
-                    else self.strike_limit
-                )
+                ) else self.strike_limit
                 if cnt >= eff_strike_limit:
                     tier = self.cooldown_tiers.get(target.key, 0) + (2 if explicit_blocked else 1)
                     self.cooldown_tiers[target.key] = tier

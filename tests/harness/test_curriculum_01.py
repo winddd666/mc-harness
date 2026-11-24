@@ -230,11 +230,11 @@ def test_curriculum_target_priority_and_two_strike_cooldown(tmp_path: Path) -> N
         summary = sup.run(max_episodes=3)
         targets_seen = [ep["target"] for ep in summary["episodes"]]
 
-    # 前两次 shiny_gear 无进展后第 2 次打标冷却，第 3 次自动切换至下一个最高分主世界目标（make_a_sign_glow 30分）
+    # 前两次 shiny_gear 无进展后冷却，仍须推进钻石主线，不能转向无墨囊的畜牧目标。
     assert targets_seen[0] == "minecraft:story/shiny_gear"
     assert targets_seen[1] == "minecraft:story/shiny_gear"
     assert summary["episodes"][1]["cooled_down"] is True
-    assert targets_seen[2] == "minecraft:husbandry/make_a_sign_glow"
+    assert targets_seen[2] == "minecraft:story/mine_diamond"
     # compact profile 下每局工具数严格精简（<=22，不含全量 28 个工具）
     assert all(cnt <= len(COMPACT_CORE_TOOLS) + 5 for cnt in tool_counts_seen)
 
@@ -712,7 +712,7 @@ def test_curriculum_two_stone_picks_and_late_grind_husbandry_demoted() -> None:
             enable_island_recon=False,
         )
     assert picked is not None
-    assert picked.key == "minecraft:husbandry/make_a_sign_glow"
+    assert picked.key == "minecraft:story/mine_diamond"
     assert picked.key not in {
         "minecraft:husbandry/obtain_sniffer_egg",
         "minecraft:husbandry/allay_deliver_item_to_player",

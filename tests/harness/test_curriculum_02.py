@@ -172,6 +172,11 @@ def test_bug118_125_131_curriculum_dimension_bare_kill_and_night_prep() -> None:
                 {"id": "minecraft:adventure/kill_a_mob", "status": "not_started"},
             ])
             return httpx.Response(200, json={"ok": True, "result": {"ready": True, "advancements": advs}})
+        if path == "/get_block":
+            return httpx.Response(200, json={"ok": True, "result": {"name": "air"}})
+        if path == "/find_blocks":
+            x, y, z = state["pos"]
+            return httpx.Response(200, json={"ok": True, "result": {"blocks": [{"name": "grass_block", "pos": [x, y-1, z]}]}})
         return httpx.Response(200, json={"ok": True, "result": {}})
 
     with BotSession("tok", bot_username="CurP0", transport=httpx.MockTransport(handler)) as bot_c:
@@ -523,6 +528,11 @@ def test_bug030_051_084_102_shiny_gear_duration_underground_village_gate_and_rec
                 {"id": "minecraft:story/iron_tools", "status": "completed"},
                 {"id": "minecraft:story/shiny_gear", "status": "completed"},
             ]}})
+        if path == "/get_block":
+            return httpx.Response(200, json={"ok": True, "result": {"name": "air"}})
+        if path == "/find_blocks":
+            x, y, z = state["pos"]
+            return httpx.Response(200, json={"ok": True, "result": {"blocks": [{"name": "grass_block", "pos": [x, y-1, z]}]}})
         return httpx.Response(200, json={"ok": True, "result": {}})
 
     with BotSession("tok", bot_username="Bug051", transport=httpx.MockTransport(handler)) as bot_u:
