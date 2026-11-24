@@ -265,9 +265,8 @@ class _EdgesBranchesMixin:
                 parent_node_id=parent_node_id,
                 cache=cache,
                 pickaxe=pickaxe,
-                # A dig or pickup can advance onto the block about to become the next stair.
-                check_final_stance=lambda: self._require_excavated_step_stance(
-                    min_hp_ref[0], from_cell=cur, deadline=deadline,
+                check_final_stance=lambda: self._check_stance_before_descent_dig(
+                    cur, down_targets[-1], deadline=deadline, min_hp=min_hp_ref[0],
                 ),
             )
             deferred_added += step_def

@@ -106,13 +106,16 @@ def test_descent_checks_current_footing_after_excavation(monkeypatch, stance, ex
     assert next_step not in engine.known_corridor_positions
 
 
-def test_descent_does_not_dig_floor_after_pickup_moves_onto_it(monkeypatch):
+@pytest.mark.parametrize("recovery", ["dry", "missing_support", "hurt"])
+def test_descent_rejoins_before_digging_an_occupied_floor(monkeypatch, recovery):
     monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
     start, first_step = (0, 45, 0), (1, 44, 0)
     next_face, next_floor = (2, 44, 0), (2, 43, 0)
     displaced_pos = [2.5, 44.0, 0.5]
     world = _MockMineWorld(start_pos=(0.5, 45.0, 0.5), surface_y=64)
     world.blocks[start] = world.blocks[(0, 46, 0)] = "air"
+    if recovery == "dry":
+        world.blocks[next_floor] = "iron_ore"
     shifted = False
     later_actions = []
 
@@ -120,11 +123,17 @@ def test_descent_does_not_dig_floor_after_pickup_moves_onto_it(monkeypatch):
         nonlocal shifted
         endpoint = request.url.path.rsplit("/", 1)[-1]
         if shifted and endpoint in {"dig", "place", "look", "control", "move_to"}:
-            later_actions.append(endpoint)
+            later_actions.append((endpoint, json.loads(request.content)))
         response = world.handler(request)
         if endpoint == "dig" and tuple(json.loads(request.content)["pos"]) == next_face:
             shifted = True
             world.pos[:] = displaced_pos
+            if recovery == "missing_support":
+                world.blocks[(1, 43, 0)] = "air"
+        if shifted and endpoint == "status" and recovery == "hurt":
+            body = response.json()
+            body["result"]["health"] = 19.0
+            return httpx.Response(200, json=body)
         return response
 
     with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
@@ -132,12 +141,20 @@ def test_descent_does_not_dig_floor_after_pickup_moves_onto_it(monkeypatch):
         engine._init_collar(start, target_y=16, geofence=None, viable_dirs=["east"])
         result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20, strategy="fishbone")
 
-    assert shifted and not later_actions
-    assert result["stop_reason"] == "unsafe_stance" and result["pos_after"] == displaced_pos
-    assert world.block_at(next_floor) == "stone"
+    assert shifted
     tip = engine.nodes[engine.active_node_id]
-    assert tip.anchor == first_step
-    assert tip.edge_from_parent.waypoints == [start, first_step]
+    if recovery == "dry":
+        assert [endpoint for endpoint, _ in later_actions] == ["move_to", "dig", "move_to"]
+        assert [later_actions[0][1][axis] for axis in "xyz"] == [1.5, 44.0, 0.5]
+        assert later_actions[1][1]["pos"] == list(next_floor)
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == world._count("raw_iron") == 1
+        assert tip.edge_from_parent.waypoints == [start, next_floor]
+    else:
+        assert not later_actions and world.block_at(next_floor) == "stone"
+        assert result["stop_reason"] == ("hurt" if recovery == "hurt" else "unsafe_stance")
+        assert result["pos_after"] == displaced_pos
+        assert tip.anchor == first_step and tip.edge_from_parent.waypoints == [start, first_step]
 
 
 @pytest.mark.parametrize("support", ["stone", "air", "water"])
