@@ -62,6 +62,7 @@ class _BudgetSession:
     ) -> None:
         self.deadline = deadline
         self.dig_timeout_s = float(dig_timeout_s)
+        self.high_lateral_steps_remaining: int | None = None
         self.pickup_budget_remaining = 6.0
         self.pickup_stop_deadline: float | None = None
         self.pickaxe_handoff_deadline: float | None = None

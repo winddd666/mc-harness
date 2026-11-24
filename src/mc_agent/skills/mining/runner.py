@@ -117,6 +117,8 @@ class _RunnerMixin:
         scoped = _BudgetSession(original_bot, deadline - min(0.5, budget / 10),
                                 dig_timeout_s=_dig_cap, normalize_stance=act != "explore",
                                 batch_recorded_walks=is_climb or act == "return_collar")
+        if act == "explore":
+            scoped.high_lateral_steps_remaining = 8
         self._deadline = scoped.deadline
         self._budget_session = scoped
         self.bot = scoped.session
@@ -1215,7 +1217,6 @@ class _RunnerMixin:
         last_excavated = len(self.excavated_positions)
         last_node_count = len(self.nodes)
         last_active_node = self.active_node_id
-        high_lateral_steps_remaining = 8
         while stop_reason != "quota_reached" and time.monotonic() < deadline:
             # Spin guard: this loop is deadline-bounded only, so an iteration that neither
             # excavates, nor grows the tree, nor switches nodes would burn the whole slice
@@ -1480,12 +1481,12 @@ class _RunnerMixin:
                     stop_reason = reason or "movement_not_confirmed"
                     break
             level_steps = OFFSET_RETRY_STEPS if branch_kind == "offset_retry" else next_branch.steps
-            if bounded_level := is_level and self._far_above_target(stance[1]):
+            high_lateral_steps_remaining = scoped.high_lateral_steps_remaining if scoped is not None else None
+            if is_level and high_lateral_steps_remaining is not None and self._far_above_target(node.anchor[1]):
                 level_steps = min(level_steps, high_lateral_steps_remaining)
                 if not level_steps or (branch_kind == "offset_retry" and level_steps < OFFSET_RETRY_STEPS):
                     stop_reason = "needs_descent"
                     break
-                high_lateral_steps_remaining -= level_steps
             next_branch.status = "active"
             try:
                 if branch_kind in {"stair_down", "stair_up"}:
@@ -1529,8 +1530,6 @@ class _RunnerMixin:
                 idle_streak = 0
                 idle_since = time.monotonic()
                 continue
-            if bounded_level:
-                high_lateral_steps_remaining += level_steps - edge_res.get("steps_worked", level_steps)
             steps_done = int(edge_res["steps_done"])
             er = str(edge_res["stop_reason"])
             breaches_sealed += int(edge_res["breaches_sealed"])
