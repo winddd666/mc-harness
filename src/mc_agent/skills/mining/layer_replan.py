@@ -7,7 +7,7 @@ from typing import Any
 
 from mc_agent.errors import ApiError
 
-from ._base import DIRECTIONS, LAYER_SWITCH_MIN_DELTA, SCAN_BAND, ShaftEdge, ShaftNode, _interpolate_cells
+from ._base import DIRECTIONS, LAYER_SWITCH_MIN_DELTA, SCAN_BAND, ShaftEdge, ShaftNode, _floor_pos, _interpolate_cells
 
 
 class _LayerReplanMixin:
@@ -66,26 +66,46 @@ class _LayerReplanMixin:
     def _replan_shallower_layer(
         self, stance: dict[str, Any], pos: tuple[int, int, int], *,
         target_y: int, geofence: Any, target_blocks: tuple[str, ...] = (), max_tier: int = 0,
-        side_step_deadline: float | None = None,
+        side_step_deadline: float | None = None, refresh_current: bool = False,
     ) -> bool:
-        if pos[1] < target_y - SCAN_BAND or self._short_walk_stance_error(stance, 0.0):
+        below_band = pos[1] < target_y - SCAN_BAND
+        if (below_band and not refresh_current) or self._short_walk_stance_error(stance, 0.0):
             return False
+        node, parent_id, incoming_edge = self._shaft_anchor_at(pos)
         try:
             if not self._level_walk_is_clear(pos, pos):
                 return False
+            if below_band:
+                # An old radar branch can outlive its ore lead. Only continue
+                # from the recorded shaft with a verified lead back toward the requested band.
+                ore = self._best_radar_target_for_anchor(pos, at_spine=True)
+                if (
+                    (node is None and incoming_edge is None)
+                    or (self.locked_cluster or {}).get("mob_nearby")
+                    or ore is None or ore[1] < pos[1]
+                    or abs(ore[1] - target_y) >= LAYER_SWITCH_MIN_DELTA
+                    or self._get_block_name(ore) not in target_blocks
+                ):
+                    return False
+                health = stance.get("health")
+                current = self.bot.status()
+                if (
+                    self._short_walk_stance_error(current, float(health) if isinstance(health, (int, float)) else 0.0)
+                    or current.get("busy") or _floor_pos(current["pos"]) != pos
+                ):
+                    return False
         except ApiError:
             return False
 
-        node, parent_id, incoming_edge = self._shaft_anchor_at(pos)
         previous_y = self.target_y
         try:
             self.target_y = target_y
-            if target_blocks:
+            if target_blocks and not refresh_current:
                 self._scan_ore_radar(pos, target_blocks=target_blocks, max_tier=max_tier, geofence=geofence, force=True)
             candidates = tuple(d for d in DIRECTIONS if not self._cuts_incoming_stair(pos, incoming_edge, d))
             blockers: dict[str, dict[str, Any]] = {}
             directions = self._probe_collar_dirs(pos, geofence=geofence, dry_only=True, directions=candidates, blockers=blockers)
-            if not directions and side_step_deadline is not None:
+            if not directions and side_step_deadline is not None and not below_band:
                 origin = pos
                 health = stance.get("health")
                 pos, directions, _ = self._recover_collar_side_step(
@@ -109,6 +129,10 @@ class _LayerReplanMixin:
             if not directions:
                 return False
             kind, branches = self._collar_branch_plan(pos, directions, geofence=geofence)
+            if below_band:
+                branches = [branch for branch in branches if branch.kind != "stair_down" and branch.direction in directions]
+                if not branches:
+                    return False
         finally:
             self.target_y = previous_y
 

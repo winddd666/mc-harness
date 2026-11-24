@@ -897,8 +897,10 @@ class _RecoveryMixin:
             )
             try:
                 with self.bot.limit_until(deadline):
-                    return self.combat_env.flee(
+                    return self.combat_env.flee_with_knockback_recheck(
                         pos, wait_for_ground=True,
+                        airborne=status if airborne_retreat and recent_melee and low_health and not ranged else None,
+                        deadline=self.bot.active_deadline or deadline,
                         **({"initial_landing_checks": 5} if critical_knockback else {}),
                         **({"other_shooters": other_shooters} if other_shooters else {}),
                         **({"other_melee": other_melee} if other_melee else {}),

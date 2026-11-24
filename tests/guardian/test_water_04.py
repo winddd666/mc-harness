@@ -1,4 +1,62 @@
 from tests.guardian._common import *  # noqa: F401,F403
+
+
+@pytest.mark.parametrize("landing", ["pursued", "no_pursuer", "unsafe_path", "wet", "new_life", "higher_health"])
+def test_drowning_shore_handoff_checks_for_a_live_melee_pursuer(monkeypatch, landing):
+    bank = [-5192.0, 63, -7602.7]
+    pursuer = {"id": 77, "name": "zombie", "pos": [-5194.5, 63, -7602.7], "dist": 2.5, "blocked_by_wall": False}
+    status = {
+        "pos": [-5195.3, 58.7, -7603.7], "health": 7.17, "food": 17, "oxygen": 0,
+        "dimension": "overworld", "last_death": {"t": 1}, "in_water": True, "submerged": True,
+        "on_ground": False, "alive": True, "ready": True,
+    }
+    controls = []
+
+    class ShoreBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                hurt = {"seq": 1, "type": "hurt", "source": "drown", "health": 7.17}
+                return {"events": [] if kwargs["params"]["since"] else [hurt]}
+            if action == "inventory":
+                return {"items": []}
+            if action == "get_entities":
+                return {"entities": [pursuer] if status.get("nearest_hostile") else []}
+            if action == "get_block":
+                return {"name": "stone" if body["pos"][1] <= 62 and landing != "unsafe_path" else "air"}
+            if action == "control" and body.get("forward"):
+                controls.append(body)
+                status.update(pos=[-5190, 63, -7602.7], nearest_hostile={**pursuer, "dist": 4.5})
+            if action in {"move_to", "attack", "use_item"}:
+                pytest.fail(f"unexpected action: {action}")
+            return {"ok": True}
+
+    guard = GenerationGuard(ShoreBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+
+    def reach_shore(_threat, **options):
+        assert options["surface_first"] is True
+        status.update(pos=bank, in_water=landing == "wet", submerged=False, on_ground=True, oxygen=280,
+                      health=6.0 if landing == "higher_health" else 1.17,
+                      nearest_hostile=None if landing == "no_pursuer" else pursuer)
+        if landing == "new_life":
+            status["last_death"] = {"t": 2}
+        return {"ok": True, "in_water": False, "mode": "move_to_shore", "pos_after": bank}
+
+    monkeypatch.setattr(guard.combat_env, "escape_deep_water_to_shore", reach_shore)
+    incident = guard.poll()
+
+    shore, *followups = incident["actions"]
+    assert shore["action"] == "escape_to_shore" and shore["ok"]
+    assert len(controls) == (1 if landing == "pursued" else 0)
+    if landing in {"pursued", "unsafe_path"}:
+        followup, = followups
+        assert followup["action"] == "followup_melee_retreat"
+        assert followup["ok"] is (landing == "pursued")
+        if followup["ok"]:
+            assert followup["result"]["target_distance_after"] == 4.5
+    else:
+        assert followups == []
 from tests.guardian._common import _goal_bot
 
 @pytest.mark.parametrize("next_event", ["burn_only", "burn_with_bucket", "melee"])

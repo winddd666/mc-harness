@@ -25,33 +25,13 @@ from mc_agent.harness.guardian._base import (
     ranged_retreat_positions,
     yaw_to_unit_xz,
     LOW_HP_BUNKER_MAX,
-    RANGED_HURT_SOURCES,
-    MELEE_HURT_SOURCES,
-    BLAST_HURT_SOURCES,
-    LAVA_HURT_SOURCES,
-    FIRE_HURT_SOURCES,
-    NO_DIG_COVER_REASONS,
-    NON_COMBAT_HURT_SOURCES,
-    MINING_WATER_WATCH_TOOLS,
-    GATHERING_TOOLS,
-    NON_PREEMPTABLE_TOOLS,
-    ACTION_LOCK_ENDPOINTS,
-    READ_ONLY_POLL_ENDPOINTS,
-    HOT_FLOOR_WATCH_TOOLS,
     ReflexPreempted,
     _RecoveryBudgetExceeded,
-    _UnstickTransportInterrupted,
-    _WaterRecoveryEnteredLava,
     _UnsafeUnstickExit,
     _UnsafeFleeExit,
     _UnsafeCombatStep,
     _UnsafeCreeperAttack,
-    _UnsafeCreeperMove,
-    _UnsafeDig,
-    _MiningLandingDenied,
-    _UnsafeFoodUse,
     _StationaryWarning,
-    _MiningMeleeSite,
     _GuardSession,
 )
 
@@ -358,7 +338,7 @@ class _RetreatGuardMixin:
         source = trigger["source"]
         melee_warning = source == "pre_hurt_melee"
         previous = self._stationary_warnings.get(source)
-        if previous is not None and previous.failed_cover:
+        if previous is not None and (previous.failed_cover or previous.failed_blast_cover):
             self._stationary_warnings.pop(source)
         if len(actions) != 1 or actions[0]["action"] != "subcortical_combat":
             return False
@@ -367,16 +347,17 @@ class _RetreatGuardMixin:
         if not isinstance(combat_actions, list) or not combat_actions:
             return False
         failed_cover = False
+        failed_blast_cover = False
         shielded_retreat = False
         if len(combat_actions) != 1:
-            if melee_warning:
-                cover = combat_actions[-1]
-                failed_cover = (
-                    len(combat_actions) == 2 and isinstance(cover, dict)
-                    and cover.get("action") == "place_melee_cover" and cover.get("ok") is False
-                    and cover.get("placed") == cover.get("placement_attempts") == 0
-                )
-            else:
+            cover = combat_actions[-1]
+            no_cover_write = (
+                len(combat_actions) == 2 and isinstance(cover, dict) and cover.get("ok") is False
+                and cover.get("placed") == cover.get("placement_attempts") == 0
+            )
+            failed_cover = melee_warning and no_cover_write and cover.get("action") == "place_melee_cover"
+            failed_blast_cover = source == "pre_hurt_creeper" and no_cover_write and cover.get("action") == "place_blast_cover"
+            if not (melee_warning or failed_blast_cover):
                 shield, offhand = combat_actions[0], before.get("offhand")
                 shielded_retreat = (
                     len(combat_actions) == 2 and isinstance(shield, dict)
@@ -387,14 +368,15 @@ class _RetreatGuardMixin:
                     and before.get("held") == after.get("held")
                     and not any(state.get(key) for state in (before, after) for key in ("in_water", "in_lava", "submerged", "on_fire"))
                 )
-            if not (failed_cover or shielded_retreat):
+            if not (failed_cover or shielded_retreat or failed_blast_cover):
                 return False
         retreat = combat_actions[-1] if shielded_retreat else combat_actions[0]
         expected_action = "flee" if melee_warning else "retreat_from_creeper"
         if (
             not isinstance(retreat, dict) or retreat.get("action") != expected_action
             or retreat.get("reason") != "no_safe_retreat"
-            or ((melee_warning or shielded_retreat) and (retreat.get("moved") != 0.0 or retreat.get("ok") is not False))
+            or ((melee_warning or shielded_retreat or failed_blast_cover)
+                and (retreat.get("moved") != 0.0 or retreat.get("ok") is not False))
         ):
             return False
 
@@ -420,13 +402,19 @@ class _RetreatGuardMixin:
         # still flag immediate danger, but is taken before the bot and target have settled.
         if melee_warning:
             distance = closest
-        if shielded_retreat:
+        if shielded_retreat or failed_blast_cover:
             # Keep a margin around the close blast range, including in the retreat's rescan.
             before_name, before_distance, before_id, _ = self._extract_hostile_info(before)
             observed_distances = (warning_distance, distance, before_distance, retreat.get("creeper_distance"))
+            minimum = 4.0 if shielded_retreat else 3.0
             if (
                 name != "creeper" or before_name != name or before_id != entity_id
-                or not all(isinstance(d, (int, float)) and 4.0 < d <= 5.5 for d in observed_distances)
+                or not all(isinstance(d, (int, float)) and minimum < d <= 5.5 for d in observed_distances)
+                or (failed_blast_cover and (
+                    retreat.get("creeper_target_id") != entity_id or retreat.get("nearby_creeper_id_after") != entity_id
+                    or before.get("on_ground") is not True or after.get("health") is None
+                    or any(state.get(key) for state in (before, after) for key in ("in_water", "in_lava", "submerged", "on_fire"))
+                ))
             ):
                 return False
             distance = closest = min(observed_distances)
@@ -442,6 +430,8 @@ class _RetreatGuardMixin:
             previous is not None and previous.entity_id == entity_id and now - previous.observed_at < 45.0
             and previous.life == life and previous.failed_cover == failed_cover
             and previous.shielded_retreat == shielded_retreat
+            and previous.failed_blast_cover == failed_blast_cover
+            and (not failed_blast_cover or previous.health == after.get("health"))
             and math.dist(pos_after[:3], previous.pos) <= 0.25
         ):
             previous_observation = previous.close_melee_observation
@@ -469,9 +459,12 @@ class _RetreatGuardMixin:
                     self._stationary_warnings[source] = replace(
                         previous, observed_at=now, close_melee_observation=close_melee_observation,
                     )
+                elif failed_blast_cover:
+                    self._stationary_warnings[source] = previous
                 return True
         self._stationary_warnings[source] = _StationaryWarning(
             entity_id, tuple(pos_after[:3]), distance, now, life, close_melee_observation, failed_cover, shielded_retreat,
+            failed_blast_cover=failed_blast_cover, health=after.get("health"),
         )
         return False
 
@@ -647,6 +640,9 @@ class _RetreatGuardMixin:
             name, distance, entity_id, threat_pos = self._extract_hostile_info(status)
             ranged = name in RANGED_MOBS
             if not name or distance > (16.0 if ranged else 6.0):
+                pos = status.get("pos")
+                if status.get("ready") is True and pos:
+                    return {"reason": "unsafe_landing", "pos_after": pos, "on_ground": status.get("on_ground")}
                 return None
             health = status.get("health")
             dimension = str(status.get("dimension") or "").lower().removeprefix("minecraft:")
@@ -692,13 +688,12 @@ class _RetreatGuardMixin:
                 result.get("respawned") or (result.get("reason") == "unsafe_landing" and result.get("pos_after"))
             ):
                 return {**result, "requires_replan": True, "pos_before": status.get("pos")}
-            if (
-                allow_cover and isinstance(result, dict) and result.get("reason") == "no_safe_retreat"
-                and result.get("pos_after") and status.get("on_ground") is True
-            ):
-                self._blocked_flee_site = (
-                    tuple(result["pos_after"][:3]), (status.get("dimension"), status.get("last_death")), time.monotonic(),
-                )
+            if isinstance(result, dict) and result.get("reason") == "no_safe_retreat" and result.get("pos_after"):
+                if allow_cover and status.get("on_ground") is True:
+                    self._blocked_flee_site = (
+                        tuple(result["pos_after"][:3]), (status.get("dimension"), status.get("last_death")), time.monotonic(),
+                    )
+                return {"reason": "no_safe_retreat", "pos_after": result["pos_after"], "on_ground": result.get("on_ground")}
             if recovery.get("ok") and isinstance(result, dict):
                 if name == "creeper":
                     return {
@@ -972,8 +967,13 @@ class _RetreatGuardMixin:
                 ):
                     return {**result, "ok": False, "reason": "projectile_lane_unconfirmed"}
             return result
-        except _RecoveryBudgetExceeded:
-            self._stop_after_recovery_timeout()
+        except _RecoveryBudgetExceeded as error:
+            if error.args == ("place",):
+                try:
+                    with self.bot.limit_until(time.monotonic() + 0.55):
+                        self.combat_env._recover_cover_placement_timeout(landing)
+                except _RecoveryBudgetExceeded:
+                    pass
             return {"ok": False, "reason": "time_budget"}
 
     def _try_stalled_melee_cover(

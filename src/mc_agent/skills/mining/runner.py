@@ -129,14 +129,17 @@ class _RunnerMixin:
                                                     action=action, geofence=geofence, strategy=strategy, deadline=scoped.deadline)
             if result.get("stop_reason") == "dimension_unconfirmed":
                 return result
-            if is_climb:
+            if is_climb or act == "return_collar":
                 result["budget_effective_s"] = budget
+            if is_climb:
                 if result.get("stop_reason") in {"surface_reached", "climb_target_reached"} or (result.get("climb") or {}).get("interrupted_by"):
                     result.update(pos_before=scoped.first_pos, pos_after=scoped.last_status.get("raw_pos", scoped.last_status.get("pos")))
             self._confirm_climb_slice_progress(result, scoped)
             if act == "explore":
                 requested = max(1, min(64, int(goal_count)))
                 t_gained = int(result.get("target_gained", 0))
+                if scoped.dug_count or t_gained:
+                    self._last_stalled_approach = None
                 result["goal_met"] = t_gained >= requested
                 result["dug_count"] = scoped.dug_count
                 self._track_locked_cluster_yield(result, attempted="target_gained" in result)
@@ -155,6 +158,8 @@ class _RunnerMixin:
                 result["target_drop_receipts"] = list(self.drop_receipts.values())
             if scoped.ore_breaks:
                 result["ore_breaks"] = scoped.ore_breaks
+            if pending := self._recraft_workbench_receipt(scoped.last_status):
+                result["pending_workbench_cleanup"] = pending
             return result
         except (_MiningLifeChanged, _MiningMovementInterrupted) as exc:
             self._explore_backtrack_stop = None
@@ -184,12 +189,16 @@ class _RunnerMixin:
             moved = len(scoped.positions) >= 2 and scoped.positions[-1] != scoped.positions[0]
             stalled_dig = scoped.timeout_dig_pos is not None and scoped.timeout_dig_read_s >= 1.0
             last_pos = scoped.last_status.get("pos")
-            # Crossing an integer X/Z boundary can be a sub-block nudge into the obstruction.
-            nudged = (
+            repeated_approach = False
+            # A level relocation before the first confirmed dig can just shuttle between candidate collars.
+            unconfirmed_relocation = (
                 act == "explore" and stalled_dig and moved
                 and scoped.positions[0][1] == scoped.positions[-1][1]
-                and scoped.first_pos is not None and last_pos is not None
-                and math.dist(scoped.first_pos, scoped.last_status.get("raw_pos", last_pos)) < 1.0
+                and (
+                    scoped.positions[-1] != scoped.rejoined_tip
+                    or scoped.first_pos is None or last_pos is None
+                    or math.dist(scoped.first_pos, scoped.last_status.get("raw_pos", last_pos)) < 1.0
+                )
             )
             if stalled_dig:
                 stalled_at_feet = bool(last_pos and _floor_pos(last_pos) == scoped.timeout_dig_pos)
@@ -205,7 +214,7 @@ class _RunnerMixin:
                 "pos_before": scoped.first_pos, "pos_after": scoped.last_status.get("raw_pos", last_pos),
                 "tree": self.snapshot() if self._can_use_spatial_state(scoped.last_status) else {},
             }
-            if is_climb:
+            if is_climb or act == "return_collar":
                 result["budget_effective_s"] = budget
             if scoped.timeout_path is not None:
                 result["timeout_path"] = scoped.timeout_path
@@ -214,12 +223,11 @@ class _RunnerMixin:
             if scoped.timeout_dig_pos is not None:
                 result["dig_target"] = list(scoped.timeout_dig_pos)
             if act == "explore":
+                before, after = scoped.first_inventory, scoped.last_inventory
+                inventory_pair = before is not None and after is not None and before is not after
                 gained = {}
-                if scoped.first_inventory is not None and scoped.last_inventory is not None:
-                    gained = _positive_inv_delta(
-                        _inventory_counts_from_raw(scoped.first_inventory),
-                        _inventory_counts_from_raw(scoped.last_inventory),
-                    )
+                if inventory_pair:
+                    gained = _positive_inv_delta(_inventory_counts_from_raw(before), _inventory_counts_from_raw(after))
                 profile = _resolve_target_profile(
                     target, target_y, dimension=normalize_dimension(scoped.last_status.get("dimension")),
                 )
@@ -230,6 +238,7 @@ class _RunnerMixin:
                     goal_met=target_gained >= requested,
                     goal_count=requested,
                     target_gained=target_gained,
+                    target_gained_known=inventory_pair and (scoped.timeout_path != "dig" or scoped.inventory_after_dig_timeout),
                     gained=gained,
                     dug_count=scoped.dug_count,
                     recrafted_picks=recrafted,
@@ -247,8 +256,15 @@ class _RunnerMixin:
                         message="镐耐久不足，回井口补给途中达到时间上限。请继续 action='return_collar'，补好镐后再 explore。",
                     )
                 else:
-                    advanced = moved and not nudged
-                    made_progress = bool(advanced or scoped.dug_count or gained or recrafted)
+                    if scoped.dug_count or target_gained:
+                        self._last_stalled_approach = None
+                    elif stalled_dig and moved:
+                        # Changing ore faces at the same landing does not extend the route.
+                        approach = (scoped.last_status.get("last_death"), scoped.positions[0], scoped.positions[-1])
+                        repeated_approach = approach == self._last_stalled_approach
+                        self._last_stalled_approach = approach
+                    advanced = moved and not (unconfirmed_relocation or repeated_approach)
+                    made_progress = bool(advanced or scoped.dug_count or recrafted or (target_gained if stalled_dig else gained))
                     if (
                         stalled_dig and not made_progress
                         and len(self.nodes) == 1 and self.collar_node_id in self.nodes
@@ -308,29 +324,44 @@ class _RunnerMixin:
                     self._confirm_climb_slice_progress(result, scoped)
             if act == "return_collar" and self.collar_node_id in self.nodes:
                 collar = self.nodes[self.collar_node_id].anchor
-                result["collar_anchor"] = list(collar)
-                result["dug_during_return"] = self.dug_during_return - return_dug_before
+                result.update(collar_anchor=list(collar), collar_reached=False,
+                              dug_during_return=self.dug_during_return - return_dug_before)
                 status = scoped.last_status
+                # An expired slice has only cached evidence. An unacknowledged
+                # request or an unsafe final stance cannot support a resume instruction.
                 if (
-                    moved and not (status.get("in_water") or status.get("in_lava"))
-                    and status.get("alive") is not False and status.get("ready") is not False
-                    and math.dist(scoped.positions[-1], collar) < math.dist(scoped.positions[0], collar)
+                    moved and scoped.timeout_path is None and not status.get("busy")
+                    and self._short_walk_stance_error(status, scoped.first_health) is None
                 ):
-                    result.update(
-                        requires_replan=False, stop_reason="return_collar_progress", next_action="return_collar",
-                        message="本轮已沿矿道向井口回撤。请从当前站位继续 action='return_collar'。",
-                    )
+                    end = _floor_pos(status["pos"])
+                    if end == collar:
+                        result.update(
+                            ok=True, requires_replan=False, stop_reason="returned_to_collar", collar_reached=True,
+                            message="已确认在原井口安全落脚。",
+                        )
+                    elif (
+                        math.dist(end, collar) < math.dist(scoped.positions[0], collar)
+                        and self._is_recorded_shaft_position(end, probe_terrain=False)
+                    ):
+                        result.update(
+                            requires_replan=False, stop_reason="return_collar_progress", next_action="return_collar",
+                            message="本轮已沿矿道向井口回撤。请从当前站位继续 action='return_collar'。",
+                        )
             if result["stop_reason"] == "time_slice":
                 next_steps: dict[str, Any] = {
                     "if_blocked": "处理前方障碍，或换到安全站位后重新规划。",
                 }
                 result["message"] = "本轮因时间限制中止。请先检查站位及障碍，避免原地用相同参数重试。"
-                if nudged:
+                if repeated_approach:
+                    result["message"] = "本轮再次走到同一落脚点后挖掘超时。请检查安全支路，或沿已记录的矿道回撤。"
+                elif unconfirmed_relocation:
                     result["message"] = "本轮挖掘超时，已暂缓同一格。请先检查安全支路，或沿已记录的矿道回撤。"
                 elif budget < 90:
                     next_steps["retry_with"] = {"max_duration_s": max(20, min(90, math.ceil(budget + 15)))}
                     result["message"] += "若路线畅通，可按 retry_with 调大预算并保留其余参数。"
                 result["suggested_next"] = next_steps
+            if pending := self._recraft_workbench_receipt(scoped.last_status):
+                result["pending_workbench_cleanup"] = pending
             if self.drop_receipts:
                 result["target_drop_receipts"] = list(self.drop_receipts.values())
             if scoped.ore_breaks:
@@ -506,13 +537,18 @@ class _RunnerMixin:
             result["error"] = fence_error["error"]
         return result
 
-    def _layer_switch_refusal(self, status: dict[str, Any], *, message: str | None = None) -> dict[str, Any]:
+    def _layer_switch_refusal(
+        self, status: dict[str, Any], *, message: str | None = None, refresh_current: bool = False,
+    ) -> dict[str, Any]:
+        if refresh_current:
+            message = "旧的下探目标已失效，当前位置无法确认新的安全采掘路线。请先沿已记路线回撤，再按原目标层重新探查。"
         return {
             "ok": False,
             "requires_replan": True,
             "action": "explore",
             "strategy": self.strategy,
-            "stop_reason": "layer_switch_upward_refused",
+            "stop_reason": "needs_surface_climb" if refresh_current else "layer_switch_upward_refused",
+            **({"next_action": "return_collar"} if refresh_current else {}),
             "pos_before": status.get("raw_pos", status.get("pos")),
             "pos_after": status.get("raw_pos", status.get("pos")),
             "message": message or "当前站位无法确认新层的安全下行或同层路线。请先沿旧井回撤到有支撑的干燥站位，再切换目标层。",
@@ -522,7 +558,7 @@ class _RunnerMixin:
     def _deep_shaft_rejoin_failure(self) -> dict[str, Any]:
         scoped = self._budget_session
         if self._has_stale_descent(self.target_y, observed_layers={point[1] for point in self.radar_targets}):
-            return self._layer_switch_refusal(scoped.last_status if scoped is not None else {})
+            return self._layer_switch_refusal(scoped.last_status if scoped is not None else {}, refresh_current=True)
         return {
             "ok": False,
             "requires_replan": True,
@@ -689,6 +725,7 @@ class _RunnerMixin:
                 }
             self._clear_active_tree_only()
         requested_y = int(profile["target_y"])
+        same_layer = requested_y == self.target_y
         shallower_layer = (
             act == "explore"
             and self.collar_node_id in self.nodes
@@ -787,58 +824,7 @@ class _RunnerMixin:
         min_hp_ref = [float(st0.get("health") if isinstance(st0.get("health"), (int, float)) else 20.0)]
 
         if act == "return_collar":
-            if self.collar_node_id is None or self.collar_node_id not in self.nodes:
-                return {"ok": False, "requires_replan": True, "strategy": self.strategy, "stop_reason": "no_collar_recorded", "tree": self.snapshot()}
-            dug_before = self.dug_during_return
-            ok_ret, err_ret = self._walk_to_collar(
-                self.collar_node_id,
-                min_hp_ref=min_hp_ref,
-                deadline=deadline,
-            )
-            if err_ret == "walk_time_slice":
-                raise _MiningDeadline
-            st_after = self.bot.status()
-            collar_anchor = self.nodes[self.collar_node_id].anchor
-            if ok_ret:
-                err_ret = self._short_walk_stance_error(st_after, min_hp_ref[0])
-                if err_ret is None and _floor_pos(st_after["pos"]) != collar_anchor:
-                    err_ret = "movement_not_confirmed"
-                ok_ret = err_ret is None
-            result = {
-                "ok": ok_ret,
-                "requires_replan": not ok_ret,
-                "action": "return_collar",
-                "strategy": self.strategy,
-                "stop_reason": "returned_to_collar" if ok_ret else (err_ret or "return_failed"),
-                "collar_reached": ok_ret,
-                "pos_before": st0.get("raw_pos", st0.get("pos")),
-                "pos_after": st_after.get("raw_pos", st_after.get("pos")),
-                "collar_anchor": list(collar_anchor),
-                "dug_during_return": self.dug_during_return - dug_before,
-                "tree": self.snapshot(),
-            }
-            blocked = (err_ret or "").startswith("backtrack_blocked@")
-            if (
-                not ok_ret
-                and (blocked or err_ret in {"movement_not_confirmed", "cannot_reach_collar", "cannot_reach_nearest_node"})
-                and not st_after.get("busy") and self._short_walk_stance_error(st_after, min_hp_ref[0]) is None
-                and self._climb_target_reached(st_after, cur_pos[1])
-            ):
-                end = _floor_pos(st_after["pos"])
-                if not blocked and end == collar_anchor:
-                    result.update(ok=True, requires_replan=False, stop_reason="returned_to_collar", collar_reached=True)
-                elif math.dist(end, collar_anchor) < math.dist(cur_pos, collar_anchor) and (
-                    blocked or self._is_recorded_shaft_position(end)
-                ):
-                    result.update(ok=True, stop_reason="return_collar_progress", rejoin_error=err_ret)
-                    if not blocked:
-                        result["next_action"] = "return_collar"
-                if blocked and end[1] < collar_anchor[1]:
-                    result["message"] = (
-                        "已确认当前站位，记录的下一段回程受阻。若只需出井，可调用 action='climb_out' 查找安全上行路线。"
-                        "若需要回原井口补给，请先按回执中的阻塞坐标核对踏点与绕路。"
-                    )
-            return result
+            return self._return_to_collar(st0, cur_pos, min_hp_ref=min_hp_ref, deadline=deadline)
 
         if act != "explore":
             return {"ok": False, "error": "bad_args", "message": f"未知 action={action!r}，支持 explore / return_collar / reset / status。"}
@@ -887,18 +873,22 @@ class _RunnerMixin:
         )
         if needs_layer_plan:
             replanned = self._replan_shallower_layer(
-                st0, cur_pos, target_y=requested_y, target_blocks=target_blocks if replan_layer else (),
+                st0, cur_pos, target_y=requested_y, target_blocks=target_blocks if replan_layer or same_layer else (),
                 max_tier=max_tier0, geofence=geofence, side_step_deadline=deadline,
+                refresh_current=same_layer,
             )
             latest = self._budget_session.last_status if self._budget_session is not None else st0
             if not replanned:
-                return dict(self._layer_switch_refusal(st0), pos_after=latest.get("raw_pos", latest.get("pos")))
+                return dict(
+                    self._layer_switch_refusal(st0, refresh_current=same_layer),
+                    pos_after=latest.get("raw_pos", latest.get("pos")),
+                )
             cur_pos = _floor_pos(latest["pos"])
 
         # Tree initialization, WorldLedger shaft restoration, or resume from Collar / current node
         if self.collar_node_id is None or self.collar_node_id not in self.nodes:
             # Restore exactly once: this call mutates state, so it must not sit inside a boolean.
-            restored = self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref)
+            restored = self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref, target_blocks=target_blocks)
             climb_floor = self._collar_climb_heights(self.collar_ceiling_y)[1] if self.collar_ceiling_y is not None else cur_pos[1]
             if not restored and self.collar_node_id not in self.nodes and cur_pos[1] < climb_floor:
                 # Automatic ascent heads toward the collar. Retired shafts need an explicit retreat.
@@ -933,7 +923,7 @@ class _RunnerMixin:
                         "tree": self.snapshot(),
                     }
                 cur_pos = _floor_pos(self.bot.status().get("pos") or cur_pos)
-                restored = self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref)
+                restored = self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref, target_blocks=target_blocks)
             if not restored:
                 if self.collar_node_id in self.nodes:
                     return self._deep_shaft_rejoin_failure()
@@ -985,7 +975,7 @@ class _RunnerMixin:
             ):
                 self._archive_current_shaft_to_ledger(mark_exhausted=False)
                 self._clear_active_tree_only()
-                if not self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref):
+                if not self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref, target_blocks=target_blocks):
                     if self.collar_node_id in self.nodes:
                         return self._deep_shaft_rejoin_failure()
                     solid_pos, viable_dirs, anchor_err = self._ensure_solid_collar_anchor(
@@ -1412,12 +1402,17 @@ class _RunnerMixin:
                     edge.waypoints, reverse=True, min_hp_ref=min_hp_ref, resume_edge_kind=edge.edge_kind,
                 )
                 if not ok_bt:
-                    if abs(node.anchor[1] - self.target_y) <= SCAN_BAND and self._utility_blocks_backtrack(err_bt or ""):
+                    if (err_bt or "").startswith("backtrack_blocked"):
                         if self._resume_local_branch(node.node_id, min_hp_ref=min_hp_ref):
                             continue
-                        stop_reason = err_bt or "backtrack_failed"
-                        break
-                    if (err_bt or "").startswith("backtrack_blocked"):
+                        stance = self.bot.status()
+                        issue = self._short_walk_stance_error(stance, min_hp_ref[0])
+                        if issue or stance.get("busy"):
+                            stop_reason = issue or err_bt
+                            break
+                        if abs(node.anchor[1] - self.target_y) <= SCAN_BAND and self._utility_blocks_backtrack(err_bt):
+                            stop_reason = err_bt
+                            break
                         if self._resume_deepest_branch(node, min_hp_ref=min_hp_ref):
                             continue
                     self._archive_current_shaft_to_ledger(mark_exhausted=False)

@@ -1,6 +1,65 @@
 from tests.guardian._common import *  # noqa: F401,F403
 
 
+@pytest.mark.parametrize("observation", [
+    "unreadable", "partial", "dead_health", "other_action", "new_life_at_budget", "same_place", "same_place_at_budget",
+])
+def test_arrow_cover_timeout_only_stops_a_confirmed_current_placement(monkeypatch, observation):
+    clock = [1000.0]
+    monkeypatch.setattr("mc_agent.harness.guardian.time.monotonic", lambda: clock[0])
+    shooter = {"id": 76, "name": "skeleton", "pos": [-5228.7, 35, 7996.5], "dist": 7.8}
+    start = [-5236.5, 35, 7996.5]
+    state = {
+        "pos": start, "dimension": "overworld", "last_death": {"t": 1}, "health": 1.2,
+        "ready": True, "alive": True, "on_ground": True,
+    }
+    writes = []
+    late_block_reads = []
+    exceeded_budget = observation.endswith("_at_budget")
+
+    class CoverBot:
+        def call(self, action, body=None, **_kwargs):
+            if action == "status":
+                if writes and observation == "unreadable":
+                    raise httpx.ReadTimeout("cover landing status unavailable")
+                if writes and observation == "partial":
+                    return {key: state[key] for key in ("pos", "ready", "alive", "on_ground")}
+                return dict(state)
+            if action == "get_block":
+                if writes:
+                    late_block_reads.append(tuple(body["pos"]))
+                return {"name": "stone" if body["pos"][1] == 34 else "air"}
+            if action == "get_entities":
+                return {"entities": [shooter]}
+            writes.append(action)
+            if action == "place":
+                if exceeded_budget:
+                    clock[0] += 2.2
+                if observation == "dead_health":
+                    state["health"] = 0
+                elif observation == "other_action":
+                    state["busy"] = "dig"
+                elif observation == "new_life_at_budget":
+                    state.update(last_death={"t": 2}, pos=[-5212.5, 71.1, 7974.5], health=20)
+                elif observation in {"same_place", "same_place_at_budget"}:
+                    state["busy"] = "place"
+                raise httpx.ReadTimeout("placement response lost")
+            if action == "stop":
+                state["busy"] = None
+                return {"ok": True, "released": True}
+            pytest.fail(f"unexpected action: {action}")
+
+    guard = GenerationGuard(CoverBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    outcome = guard._action("place_arrow_cover", lambda: guard._place_arrow_cover(dict(state), {"cobblestone": 2}, shooter["id"]))
+
+    stops_placement = observation in {"same_place", "same_place_at_budget"}
+    assert writes == (["place", "stop"] if stops_placement else ["place"])
+    assert bool(late_block_reads) is (observation == "same_place")
+    assert outcome["ok"] is False
+    assert outcome["result"]["reason"] == ("time_budget" if exceeded_budget else "placement_unconfirmed")
+    assert outcome["result"].get("placed", 0) == 0
+
+
 @pytest.mark.parametrize("after_place", [
     "respawned", "ready_respawn", "unready", "busy", "water", "airborne", "unknown", "partial_status",
     "stop_failed", "stop_unreleased", "unknown_ack", "recovered", "recovered_after_shift",
@@ -100,6 +159,59 @@ def test_poll_hands_off_interrupted_direct_shaft_seal(monkeypatch, after_place):
     assert ("death_or_connection_changed" in incident["reasons"]) is life_unavailable
     assert bool(result.get("respawned")) is respawned
     assert incident["status"]["pos"] == (None if after_place == "unknown" else status["pos"])
+
+
+@pytest.mark.parametrize("change", ["none", "before_first", "after_first", "after_second", "drift"])
+def test_direct_shaft_seal_checks_the_life_before_each_placement_and_confirmation(monkeypatch, change):
+    start = [20834.5, 69, 33976.5]
+    status = {
+        "pos": start, "dimension": "overworld", "last_death": {"t": 1}, "health": 3.2,
+        "ready": True, "alive": True, "on_ground": True,
+    }
+    shooter = {"name": "skeleton", "id": 73, "dist": 4.5, "pos": [20834.5, 69, 33972.0]}
+    seal_cells = [(20834, 69, 33975), (20834, 70, 33975)]
+    writes = []
+
+    def respawn():
+        status.update(pos=[20834.5, 69, 33984.5], last_death={"t": 2}, health=20)
+
+    class TunnelBot:
+        def call(self, endpoint, body=None, **_kwargs):
+            if endpoint == "status":
+                return dict(status)
+            if endpoint == "inventory":
+                return {"items": [{"name": "cobblestone", "count": 8}]}
+            if endpoint == "get_entities":
+                return {"entities": [shooter]}
+            if endpoint == "get_block":
+                cell = tuple(body["pos"])
+                if cell == seal_cells[0] and change == "before_first":
+                    respawn()
+                return {"name": "cobblestone" if cell in writes else "air"}
+            if endpoint == "place":
+                writes.append(tuple(body["pos"]))
+                if (len(writes), change) in {(1, "after_first"), (2, "after_second")}:
+                    respawn()
+                elif len(writes) == 1 and change == "drift":
+                    status["pos"] = [20834.5, 69, 33977.1]
+                return {"ok": True}
+            pytest.fail(f"unexpected write: {endpoint}")
+
+    guard = GenerationGuard(TunnelBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    monkeypatch.setattr(guard.combat_env, "arena_snapshot", lambda _pos: {"enclosure": "carved_shaft"})
+    monkeypatch.setattr(guard.combat_env, "probe_retreat", lambda *_args, **_kwargs: None)
+
+    result = guard._defend_or_flee(dict(status), shooter, {"cobblestone": 8}, ranged=True)
+
+    expected_placements = {"none": 2, "before_first": 0, "after_first": 1, "after_second": 2, "drift": 1}
+    assert writes == seal_cells[:expected_placements[change]]
+    if change == "none":
+        assert result["ok"] and result["mode"] == "sealed"
+    elif change == "drift":
+        assert not result["ok"] and not result.get("respawned")
+    else:
+        assert result["mode"] == "life_unavailable" and result["respawned"]
+        assert result["reason"] == "fortification_interrupted" and result["pos_after"] == status["pos"]
 
 
 @pytest.mark.parametrize("wall", ["placed", "existing"])

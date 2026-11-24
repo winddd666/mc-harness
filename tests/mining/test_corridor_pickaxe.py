@@ -9,6 +9,45 @@ from mc_agent.skills.library import MacroSkills
 from tests.mining._common import _MiningClock, _MockMineWorld
 
 
+@pytest.mark.parametrize("path", ["vein", "stair", "stair_without_diamond"])
+def test_ancient_debris_uses_the_required_pickaxe(monkeypatch, path):
+    y = 15 if path == "vein" else 17
+    stone = {"name": "stone_pickaxe", "count": 1, "slot": 9}
+    diamond = {"name": "diamond_pickaxe", "count": 1, "slot": 10}
+    inventory = [stone, {"name": "cobblestone", "count": 8, "slot": 11}]
+    if path != "stair_without_diamond":
+        inventory.append(diamond)
+    ore = (1, y if path == "vein" else y - 1, 0)
+    world = _MockMineWorld(
+        start_pos=(0.5, float(y), 0.5), surface_y=80, dimension="the_nether", inventory_items=inventory,
+    )
+    world.blocks[(0, y, 0)] = world.blocks[(0, y + 1, 0)] = "air"
+    world.blocks[ore] = "ancient_debris"
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("offline", transport=httpx.MockTransport(world.handler)) as bot:
+        skills = MacroSkills(bot)
+        engine = skills.mining_dfs
+        assert engine.run(action="status")["ok"]
+        engine.target_y = 15
+        collar = engine._init_collar((0, y, 0), target_y=15, geofence=None, viable_dirs=["east"])
+        if path == "stair_without_diamond":
+            result = engine._dig_stair_down_edge(
+                direction="east", max_steps=1, target_y=15, target_blocks=("nether_quartz_ore",),
+                parent_node_id=collar.node_id, geofence=None, deadline=math.inf, min_hp_ref=[20.0],
+            )
+            assert result["stop_reason"] == "insufficient_pickaxe_tier"
+            assert world.block_at(ore) == "ancient_debris"
+            assert engine.deferred_ores[ore].required_tier == 4
+        else:
+            result = skills.mine_dfs(target="ancient_debris", target_y=15, goal_count=1, max_duration_s=8)
+            assert [tool for _, block, tool in world.dig_log if block == "ancient_debris"] == ["diamond_pickaxe"]
+            assert result["stop_reason"] == "quota_reached"
+            assert result["target_gained"] == world._count("ancient_debris") == 1
+        if path != "vein":
+            assert any(block == "stone" and tool == "stone_pickaxe" for _, block, tool in world.dig_log)
+
+
 @pytest.mark.parametrize("stone_uses", [0, 1, 23])
 def test_diamond_descent_selects_pickaxe_again_for_rock_after_ore(stone_uses):
     iron = {"name": "iron_pickaxe", "count": 1, "slot": 9, "durability": [15, 250]}

@@ -3,12 +3,7 @@
 from __future__ import annotations
 
 from mc_agent.harness.guardian._base import (
-    ContextVar,
-    copy,
     deepcopy,
-    dataclass,
-    replace,
-    json,
     math,
     threading,
     time,
@@ -59,6 +54,7 @@ from mc_agent.harness.guardian._base import (
     FIRE_HURT_SOURCES,
     NO_DIG_COVER_REASONS,
     NON_COMBAT_HURT_SOURCES,
+    _urgent_trident_shore,
     MINING_WATER_WATCH_TOOLS,
     GATHERING_TOOLS,
     NON_PREEMPTABLE_TOOLS,
@@ -553,8 +549,8 @@ class _PollLoopMixin:
                         nh_pos = self._find_hostile_position(nh_id, nh_name, timeout_s=0.6)
                     shore_act = self._action(
                         "escape_to_shore",
-                        lambda: self.combat_env.escape_deep_water_to_shore(
-                            nh_pos,
+                        lambda: self._escape_to_shore(
+                            status, nh_pos,
                             keep_shield=has_shield or bool(status.get("blocking")),
                             shield_target_id=nh_id,
                             **({"surface_first": True} if drowning or (continuing_water_escape and submerged) else {}),
@@ -576,8 +572,8 @@ class _PollLoopMixin:
                     ):
                         shore_f = self._action(
                             "escape_to_shore",
-                            lambda: self.combat_env.escape_deep_water_to_shore(
-                                nh_pos, keep_shield=has_shield, shield_target_id=nh_id,
+                            lambda: self._escape_to_shore(
+                                status, nh_pos, keep_shield=has_shield, shield_target_id=nh_id,
                             ),
                         )
                         actions.append(shore_f)
@@ -653,7 +649,7 @@ class _PollLoopMixin:
                     swimming and recent_water_escape_failed
                     and self._short_water_escape_after_hit(status, hurt_src_w)
                 )
-                urgent_trident_shore = swimming and hurt_src_w == "trident" and 0.0 < hp_cur < 10.0
+                urgent_trident_shore = _urgent_trident_shore(status, hurt_src_w)
                 should_shield_water = (
                     has_shield
                     and not status.get("blocking")
@@ -719,8 +715,8 @@ class _PollLoopMixin:
                             att_pos_w = self._find_hostile_position(target_id, target_name, timeout_s=0.6)
                     shore_act = self._action(
                         "escape_to_shore",
-                        lambda: self.combat_env.escape_deep_water_to_shore(
-                            att_pos_w, keep_shield=has_shield,
+                        lambda: self._escape_to_shore(
+                            status, att_pos_w, keep_shield=has_shield,
                             shield_target_id=att_w_dict.get("id") if att_w_dict else nh_id,
                             **({"surface_first": True} if drowning else {}),
                             **({"avoid_close_threat": True} if melee_shore and att_pos_w else {}),
@@ -731,6 +727,8 @@ class _PollLoopMixin:
                     actions.append(shore_act)
                     shore_res = shore_act.get("result") if isinstance(shore_act, dict) and isinstance(shore_act.get("result"), dict) else {}
                     shore_succeeded = bool(shore_act.get("ok") and shore_res.get("in_water") is not True)
+                    if isinstance(shore_act.get("error"), dict):
+                        esc_err_code = shore_act["error"].get("code")
 
                 if shore_succeeded:
                     self._water_hurt_streak = 0
@@ -740,16 +738,19 @@ class _PollLoopMixin:
                     and "shore_lip_jump" in (shore_res.get("actions") or [])
                 )
                 shore_pos = shore_res.get("shore_target" if jump_pending else "pos_after")
+                melee_shore_handoff = (melee_shore or close_drowned_hit) and hurt_src_w in MELEE_HURT_SOURCES
+                drowning_shore_handoff = drowning and shore_succeeded and 0 < hp_cur <= LOW_HP_BUNKER_MAX
                 if (
-                    (melee_shore or close_drowned_hit) and hurt_src_w in MELEE_HURT_SOURCES
+                    (melee_shore_handoff or drowning_shore_handoff)
                     and not (has_shield or has_melee_weapon)
                     and isinstance(inv, dict) and isinstance(inv.get("items"), list)
                     and (jump_pending or (shore_succeeded and shore_res.get("in_water") is False))
                     and isinstance(shore_pos, (list, tuple))
                 ):
-                    attacker_id = (att_w_dict or {}).get("id")
+                    attacker_id = (att_w_dict or {}).get("id") if melee_shore_handoff else None
                     followup = self._disengage_landed_pursuer(
-                        status, shore_pos, attacker_id if isinstance(attacker_id, int) else None, wait_for_shore=True,
+                        status, shore_pos, attacker_id if isinstance(attacker_id, int) else None,
+                        wait_for_shore=True, max_health=8.0 if melee_shore_handoff else 4.0,
                     )
                     if followup is not None:
                         actions.append(followup)
@@ -965,7 +966,7 @@ class _PollLoopMixin:
 
                     def checked_cover() -> dict[str, Any]:
                         result = self._run_recovery_macro(
-                            status, self.combat_env.dig_cover_pocket, budget_s=self.COMBAT_COVER_BUDGET_S,
+                            status, self.combat_env.dig_cover_pocket, budget_s=self.COMBAT_COVER_POCKET_BUDGET_S,
                         )
                         if result.get("ok") or result.get("respawned"):
                             return result
@@ -1384,6 +1385,7 @@ class _PollLoopMixin:
                         and hurt_src in MELEE_HURT_SOURCES and cf_result.get("mode") == "flee"
                         and cf_result.get("reason") == "retreat_position_changed"
                         and cf_result.get("moved_dist") == 0.0 and cf_result.get("pos_after")
+                        and not cf_result.get("replanned_after_knockback")
                         and nh_id is not None and threat.get("id") in (None, nh_id)
                     ):
                         resumed = self._disengage_landed_pursuer(status, cf_result["pos_after"], nh_id, max_health=4.0)

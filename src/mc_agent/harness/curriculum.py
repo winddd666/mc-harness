@@ -465,11 +465,11 @@ CURRICULUM_PLAYBOOKS: dict[str, CurriculumTarget] = {
             "1.5) 下矿前若身处地表(Y>=55)且背包原木/木板折合不足 12 根原木，先顺手砍足 12 根原木（并备好 2 把 stone_pickaxe）再下井，确保从 Y=16 一气下探 Y=-54 穿钻石靴全程不断木、绝不半路爬回地表送命；"
             "2) 禁止手动调 mc_skill_staircase(down) 下挖！直接调用 mc_skill_mine_dfs(action='explore', target='iron', target_y=16, goal_count=8, max_duration_s=90) 自动安全下井并雷达采铁，凑齐 6~8 块 raw_iron 与至少 8 块 coal/charcoal（严禁夜晚无甲 climb_out 爬回地表）；"
             "3) 一旦在地下凑齐 >=3 块 raw_iron（理想 6~8 块），立即就地调 mc_skill_smelt('raw_iron', count=...) 熔炼铁锭（严禁浪费时间烧 raw_copper；包内有生肉可顺手烤熟）；"
-            "4) 优先调 mc_skill_craft_gear('iron_pickaxe') 先锁 story/iron_tools，铁锭充裕时立刻合出 shield（副手盾）与 1 件铁甲（如 iron_boots/iron_chestplate）完成安全成型即收工。"
+            "4) 优先调 mc_skill_craft_gear('iron_pickaxe') 先锁 story/iron_tools，铁锭充裕时立刻合出 shield（副手盾）、iron_sword（近战铁剑，缺铁时至少随身保留 1 把 stone_sword）与 1 件铁甲（如 iron_boots/iron_chestplate）完成安全成型即收工。"
         ),
         post_ensure_task=(
             "石镐已备妥：先看实时HUD的16m暴露列表，若已有暴露 iron_ore/deepslate_iron_ore 直接调 mc_skill_mine_blocks(['iron_ore', 'deepslate_iron_ore'], count=6) 采入；"
-            "若地表无暴露铁矿且身处地表(Y>=55)且包内备用原木/木板不足 12 根原木，先顺手砍足 12 根原木（保证一气下探铁层+深层钻石不断木不断镐；禁止手动调 mc_skill_staircase 下挖，也严禁夜晚无甲 climb_out 回地表），直接调 mc_skill_mine_dfs(action='explore', target='iron', target_y=16, goal_count=8, max_duration_s=90) 自动下井在铁/煤层发育；凑齐 >=3 块 raw_iron（理想 6~8 块）立即就地 mc_skill_smelt('raw_iron', count=...)（严禁烧 raw_copper）-> mc_skill_craft_gear('iron_pickaxe')（余铁立刻出 shield 与 1 件铁甲），成型后立即收工。"
+            "若地表无暴露铁矿且身处地表(Y>=55)且包内备用原木/木板不足 12 根原木，先顺手砍足 12 根原木（保证一气下探铁层+深层钻石不断木不断镐；禁止手动调 mc_skill_staircase 下挖，也严禁夜晚无甲 climb_out 回地表），直接调 mc_skill_mine_dfs(action='explore', target='iron', target_y=16, goal_count=8, max_duration_s=90) 自动下井在铁/煤层发育；凑齐 >=3 块 raw_iron（理想 6~8 块）立即就地 mc_skill_smelt('raw_iron', count=...)（严禁烧 raw_copper）-> mc_skill_craft_gear('iron_pickaxe')（余铁立刻出 shield、iron_sword 与 1 件铁甲），成型后立即收工。"
         ),
         extra_tools=("mc_skill_container",),
         advancement_id="minecraft:story/iron_tools",
@@ -1551,33 +1551,34 @@ def select_next_target(
                     bag_counts.get(k, 0) > 0
                     for k in ("stone_pickaxe", "iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe")
                 )
-                # BUG-149: naked surface respawn (carried bag_counts only, ignoring cached chests)
-                # cannot pathfind down >=18 blocks into a deep underground shaft or lower cave layer
-                # even when death altitude is >= 48 (e.g. death Y=64 vs respawn Y=95).
+                # BUG-149 + W35-W48 audit (0/82 iron/diamond recovered, 11 double deaths):
+                # Require daytime + high-value gear history + no naked descent into caves/pits.
+                high_value_run = bool(
+                    completed.intersection(
+                        {
+                            "minecraft:story/iron_tools",
+                            "minecraft:story/mine_diamond",
+                            "minecraft:story/shiny_gear",
+                            "minecraft:story/obtain_armor",
+                        }
+                    )
+                )
                 cross_layer_unreachable = (
                     (is_underground_drop or is_lower_layer_drop)
-                    and vert_gap >= 18.0
+                    and vert_gap >= 8.0
                     and not has_carried_stone_or_better
                 )
-                safe_time_ok = (not is_dusk_or_night) or (is_underground_drop and horiz_dist <= 40.0)
+                safe_time_ok = not is_dusk_or_night
+                max_rec_dist = 120.0 if has_carried_stone_or_better else 64.0
                 if (
-                    0.0 <= death_age <= 260.0
+                    high_value_run
+                    and 0.0 <= death_age <= 260.0
                     and dy_pos >= -60.0
-                    and horiz_dist <= 120.0
+                    and horiz_dist <= max_rec_dist
                     and safe_time_ok
                     and not cross_layer_unreachable
                 ):
                     dp_i = [int(math.floor(float(ld_pos[0]))), int(math.floor(dy_pos)), int(math.floor(float(ld_pos[2])))]
-                    high_value_run = bool(
-                        completed.intersection(
-                            {
-                                "minecraft:story/iron_tools",
-                                "minecraft:story/mine_diamond",
-                                "minecraft:story/shiny_gear",
-                                "minecraft:story/obtain_armor",
-                            }
-                        )
-                    )
                     use_short_budget = is_underground_drop or is_lower_layer_drop or high_value_run or horiz_dist > 64.0
                     use_3d_move = is_underground_drop or vert_gap >= 8.0
                     ug_note = (
@@ -1764,19 +1765,26 @@ def select_next_target(
 
     # Day 1 night iron-layer shelter: before Day 2 daytime village search has run, stay at Y=16 iron layer
     # to finish shield/iron armor instead of diving to Y=-54 for diamonds on Night 1!
+    has_iron_or_better_sword = any(
+        counts.get(w, 0) >= 1 for w in ("iron_sword", "diamond_sword", "netherite_sword")
+    )
     if (
         not leash_active
         and cur_dim == "overworld"
         and is_dusk_or_night
         and has_iron_or_better
         and day2_village_pending
-        and (counts.get("shield", 0) < 1 or "minecraft:story/obtain_armor" not in completed)
+        and (
+            counts.get("shield", 0) < 1
+            or not has_iron_or_better_sword
+            or "minecraft:story/obtain_armor" not in completed
+        )
         and not _is_cooled("day1_night_iron_prep")
     ):
         pb_n1 = dataclasses.replace(
             CURRICULUM_PLAYBOOKS["bootstrap_iron_age"],
             key="day1_night_iron_prep",
-            title="Day 1 铁层过夜防装成型：合成盾牌与铁甲，天亮前勿盲目回地表",
+            title="Day 1 铁层过夜防装成型：合成盾牌、铁剑与铁甲，天亮前勿盲目回地表",
             tier=0,
             pre_ensure=(),
             advancement_id="minecraft:story/obtain_armor" if "minecraft:story/obtain_armor" not in completed else None,
@@ -1784,7 +1792,7 @@ def select_next_target(
                 "[Day 1 铁层安稳过夜：天黑且尚未经历 Day 2 白天探村，第 1 晚严禁调 mc_skill_staircase(up) 或 climb_out 爬回夜晚地表砍树送死，也不急于下 Y=-54！]\n"
                 "1) 直接在当前地下调 mc_skill_mine_dfs(action='explore', target='iron', target_y=16, goal_count=6, max_duration_s=90) 凑足铁矿与沿途煤炭；\n"
                 "2) 调 mc_skill_smelt(input_item='raw_iron', count=...) 熔炼铁锭（不要强传 fuel_item='coal'，无煤时让熔炼自动使用包内木板/原木作燃料）；\n"
-                "3) 优先合出 shield（副手盾）与 1 件铁甲（iron_chestplate/iron_boots）及备用铁镐，成型后即收工等待天亮。"
+                "3) 优先合出 shield（副手盾）、iron_sword（近战铁剑，铁不够时至少先出 stone_sword）与 1 件铁甲（iron_chestplate/iron_boots）及备用铁镐，成型后即收工等待天亮。"
             ),
         )
         candidates.append(((0, 0, -85, "day1_night_iron_prep"), pb_n1))
@@ -2472,9 +2480,11 @@ class CurriculumSupervisor:
                 if base_playbook.key == "bootstrap_stone_age":
                     owned_bs = total_owned_counts(inv_before)
                     if owned_bs.get("diamond", 0) >= 3:
-                        eff_pre_ensure = {"diamond_pickaxe": 1, "stone_pickaxe": 1}
+                        eff_pre_ensure = {"diamond_pickaxe": 1, "stone_pickaxe": 1, "stone_sword": 1}
+                    elif owned_bs.get("iron_ingot", 0) >= 5:
+                        eff_pre_ensure = {"iron_pickaxe": 1, "iron_sword": 1, "stone_pickaxe": 1}
                     elif owned_bs.get("iron_ingot", 0) >= 3:
-                        eff_pre_ensure = {"iron_pickaxe": 1, "stone_pickaxe": 1}
+                        eff_pre_ensure = {"iron_pickaxe": 1, "stone_pickaxe": 1, "stone_sword": 1}
                     elif self.enable_pre_ensure and cur_pos is not None and float(cur_pos[1]) >= 58.0:
                         try:
                             near_bs_trees = self.bot.call(
@@ -2486,9 +2496,11 @@ class CurriculumSupervisor:
                                 },
                             )
                             if (near_bs_trees or {}).get("blocks"):
-                                eff_pre_ensure = {"any_log": 5, "stone_pickaxe": 1}
+                                eff_pre_ensure = {"any_log": 5, "stone_pickaxe": 1, "stone_sword": 1}
                         except Exception:
                             pass
+                    if not any(owned_bs.get(w, 0) > 0 for w in ("stone_sword", "iron_sword", "diamond_sword", "netherite_sword")):
+                        eff_pre_ensure.setdefault("stone_sword", 1)
                 elif base_playbook.key == "bootstrap_iron_age":
                     # Promote `bootstrap_iron_age` pre_ensure to `iron_pickaxe` if >=3 iron in bag/72m chest or exposed within 28m!
                     bag_i, chest_i, _ = _combined_available_counts(
@@ -2509,7 +2521,9 @@ class CurriculumSupervisor:
                             avail_iron += len((exp_fe or {}).get("blocks") or [])
                         except Exception:
                             pass
-                    if avail_iron >= 3:
+                    if avail_iron >= 5:
+                        eff_pre_ensure = {"stone_pickaxe": 1, "iron_pickaxe": 1, "iron_sword": 1}
+                    elif avail_iron >= 3:
                         eff_pre_ensure = {"stone_pickaxe": 1, "iron_pickaxe": 1}
 
                 # Surface-to-underground wood & portable crafting_table reserve:
@@ -2551,6 +2565,32 @@ class CurriculumSupervisor:
                                 eff_pre_ensure["stone_pickaxe"] = max(int(eff_pre_ensure.get("stone_pickaxe", 0)), 2)
                         except Exception:
                             pass
+
+                # Ensure melee sword baseline for underground/combat survival (prioritize iron_sword, at least stone_sword)
+                if self.enable_pre_ensure and base_playbook.key in {
+                    "bootstrap_iron_age",
+                    "day1_night_iron_prep",
+                    "minecraft:story/shiny_gear",
+                }:
+                    owned_w = total_owned_counts(inv_before)
+                    has_any_sword = any(
+                        owned_w.get(w, 0) > 0
+                        for w in ("stone_sword", "iron_sword", "diamond_sword", "netherite_sword")
+                    )
+                    has_iron_sword_or_better = any(
+                        owned_w.get(w, 0) > 0
+                        for w in ("iron_sword", "diamond_sword", "netherite_sword")
+                    )
+                    has_iron_pick_now = any(
+                        owned_w.get(p, 0) > 0 for p in ("iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe")
+                    )
+                    if not has_iron_sword_or_better and owned_w.get("iron_ingot", 0) >= (2 if has_iron_pick_now else 5):
+                        eff_pre_ensure["iron_sword"] = max(int(eff_pre_ensure.get("iron_sword", 0)), 1)
+                    elif not has_any_sword and (
+                        owned_w.get("cobblestone", 0) + owned_w.get("cobbled_deepslate", 0) >= 2
+                        or (cur_pos is not None and float(cur_pos[1]) >= 52.0)
+                    ):
+                        eff_pre_ensure["stone_sword"] = max(int(eff_pre_ensure.get("stone_sword", 0)), 1)
 
                 _pre_fast_done = False
                 if self.enable_pre_ensure and eff_pre_ensure:

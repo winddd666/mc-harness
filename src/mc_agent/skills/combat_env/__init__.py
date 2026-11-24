@@ -45,6 +45,7 @@ from mc_agent.skills.combat_env._base import (
     _is_lava_block,
     _water_requires_surface,
     _combat_status_unavailable,
+    _respawned_since,
     _hitbox_columns,
     footing_blocks,
     _is_control_signal,
@@ -113,6 +114,26 @@ class CombatEnv(
             return operation()
         return self._run_fortification(status, operation)
 
+    @staticmethod
+    def _require_fortification_life(status: dict[str, Any], life: tuple[Any, Any]) -> None:
+        if not status.get("pos") or _combat_status_unavailable(status) or (
+            status.get("dimension"), status.get("last_death"),
+        ) != life:
+            raise _CombatFortificationInterrupted(status, life_unavailable=True)
+
+    def _recover_cover_placement_timeout(self, before: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        observed = self._safe_status(timeout_s=0.25)
+        if (
+            not observed.get("pos") or not before.get("dimension")
+            or observed.get("ready") is not True or observed.get("alive") is not True
+            or observed.get("busy") not in (None, "place")
+            or any(observed.get(key) != before.get(key) for key in ("dimension", "last_death"))
+            or _combat_status_unavailable(observed) or _respawned_since(before, observed)
+        ):
+            return observed, False
+        self._best_effort_stop(stop_control=False, timeout_s=0.2)
+        return observed, True
+
     def _lava_combat_outcome(self, actions: Sequence[dict[str, Any]]) -> CombatOutcome:
         escape = self.escape_lava()
         return {
@@ -134,6 +155,31 @@ class CombatEnv(
             and not any(status.get(key) for key in ("busy", "in_water", "in_lava", "on_fire"))
             and all(status.get(key) == before.get(key) for key in ("last_death", "dimension"))
         )
+
+
+    def flee_with_knockback_recheck(
+        self, threat_pos: Sequence[float] | None, *, airborne: dict[str, Any] | None,
+        deadline: float, **options: Any,
+    ) -> dict[str, Any]:
+        """Replan once when knockback moves the first retreat's dry landing."""
+        retreat = self.flee(threat_pos, **options)
+        point = retreat.get("pos_after")
+        if (
+            airborne is None or not airborne.get("pos") or not point
+            or retreat.get("moved_dist") != 0.0 or retreat.get("reason") != "retreat_position_changed"
+            or retreat.get("respawned") or math.dist(airborne["pos"][:3], point[:3]) > 2.0
+            or deadline - time.monotonic() < 1.2
+        ):
+            return retreat
+        landing = self._safe_status(timeout_s=0.25)
+        if not self._on_same_footing({**airborne, "pos": point}, landing):
+            return retreat
+
+        retried = self.flee(
+            threat_pos, **options, allow_shaft_seal=False, allow_second_leg=False,
+            terrain_deadline=min(deadline - 0.65, time.monotonic() + 0.6),
+        )
+        return {**retried, "replanned_after_knockback": True}
 
 
     def powder_snow_contacts(self, status: dict[str, Any], *, deadline: float) -> set[tuple[int, int, int]]:
