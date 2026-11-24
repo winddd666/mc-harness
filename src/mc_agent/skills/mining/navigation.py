@@ -333,18 +333,24 @@ class _NavigationMixin:
         for_ore: bool = False,
         inv_snapshot: dict[str, Any] | None = None,
         park_pickaxe: bool = True,
+        prefer_fast: bool = False,
     ) -> tuple[dict[str, Any] | None, str | None, int, int]:
         """Equip the required pickaxe while preserving an equipped shield."""
         inv = inv_snapshot if isinstance(inv_snapshot, dict) else self.bot.inventory()
         picks, max_tier, total_rem = _pickaxe_inventory_summary(inv)
         held_name = str((inv.get("held") or {}).get("name") or "").removeprefix("minecraft:") or None
+        use_fast_rock = (
+            prefer_fast
+            and not for_ore
+            and sum(1 for p in picks if int(p["tier"]) >= 3 and int(p["remaining"]) > 30) >= 2
+        )
 
         shield_names = {"shield", "minecraft:shield"}
         has_shield = (inv.get("offhand") or {}).get("name") in shield_names or any(
             isinstance(row, dict) and row.get("slot") == 45 and row.get("name") in shield_names
             for row in (inv.get("items") or [])
         )
-        if required_tier <= 2 and not has_shield and park_pickaxe:
+        if required_tier <= 2 and not has_shield and park_pickaxe and not use_fast_rock:
             low_main = [p for p in picks if not p.get("in_offhand") and int(p["tier"]) <= 2]
             high_main = [p for p in picks if not p.get("in_offhand") and int(p["tier"]) >= 3]
             high_off = [p for p in picks if p.get("in_offhand") and int(p["tier"]) >= 3]
@@ -361,7 +367,7 @@ class _NavigationMixin:
                 except ApiError:
                     pass
 
-        chosen = _choose_pickaxe_for_tier(picks, required_tier, prefer_stone=not for_ore)
+        chosen = _choose_pickaxe_for_tier(picks, required_tier, prefer_stone=not (for_ore or use_fast_rock))
         if chosen is not None and chosen.get("in_offhand") and not has_shield:
             swap_item = self._find_offhand_swap_item(inv, max_exclude_tier=int(chosen["tier"]))
             if swap_item:
@@ -370,7 +376,7 @@ class _NavigationMixin:
                     inv = self.bot.inventory()
                     picks, max_tier, total_rem = _pickaxe_inventory_summary(inv)
                     held_name = str((inv.get("held") or {}).get("name") or "").removeprefix("minecraft:") or None
-                    chosen = _choose_pickaxe_for_tier(picks, required_tier, prefer_stone=not for_ore)
+                    chosen = _choose_pickaxe_for_tier(picks, required_tier, prefer_stone=not (for_ore or use_fast_rock))
                 except ApiError:
                     pass
 

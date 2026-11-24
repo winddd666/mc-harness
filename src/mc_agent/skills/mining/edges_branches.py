@@ -156,13 +156,13 @@ class _EdgesBranchesMixin:
             if _compute_empty_slots(inv_raw) < 3:
                 inv_raw, _ = self.skills._ensure_free_slots(min_free=6, inv_snapshot=inv_raw)
                 inv_raw, counts_now = _inventory_snapshot_and_counts(self.bot)
-            chosen_rock, _, _, total_rem = self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_raw)
+            chosen_rock, _, _, total_rem = self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_raw, prefer_fast=(by < 0))
             redline = self._pickaxe_redline_threshold(by, counts_now)
             if self._should_recraft_burner_pickaxe(chosen_rock, total_rem, in_deepslate=(by < 0)) and self._try_recraft_burner_pickaxe(
                 counts_now, at_durability_redline=total_rem <= redline,
             ):
                 inv_raw, counts_now = _inventory_snapshot_and_counts(self.bot)
-                chosen_rock, _, _, total_rem = self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_raw)
+                chosen_rock, _, _, total_rem = self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_raw, prefer_fast=(by < 0))
             if chosen_rock is None or total_rem <= redline:
                 stop_reason = "pickaxe_low"
                 break
@@ -175,18 +175,19 @@ class _EdgesBranchesMixin:
 
             cur_head = (bx, by + 1, bz)
             pickaxe = _CorridorPickaxe(int(chosen_rock["remaining"]))
-            head_ok, head_err, head_ores, head_def = self._dig_step_cells(
-                [cur_head],
-                collect_rock=collect_rock,
-                parent_node_id=parent_node_id,
-                cache=cache,
-                pickaxe=pickaxe,
-            )
-            deferred_added += head_def
-            mined_ores.extend(head_ores)
-            if not head_ok:
-                stop_reason = head_err or "dig_failed"
-                break
+            if steps_done == 0 or cache.get(cur_head) not in PASSABLE_BLOCKS:
+                head_ok, head_err, head_ores, head_def = self._dig_step_cells(
+                    [cur_head],
+                    collect_rock=collect_rock,
+                    parent_node_id=parent_node_id,
+                    cache=cache,
+                    pickaxe=pickaxe,
+                )
+                deferred_added += head_def
+                mined_ores.extend(head_ores)
+                if not head_ok:
+                    stop_reason = head_err or "dig_failed"
+                    break
 
             support_pt = (nx, by - 2, nz)
             try:
@@ -394,13 +395,13 @@ class _EdgesBranchesMixin:
             if _compute_empty_slots(inv_raw) < 3:
                 inv_raw, _ = self.skills._ensure_free_slots(min_free=6, inv_snapshot=inv_raw)
                 inv_raw, counts_now = _inventory_snapshot_and_counts(self.bot)
-            chosen_rock, _, _, total_rem = self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_raw)
+            chosen_rock, _, _, total_rem = self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_raw, prefer_fast=(by < 0))
             redline = self._pickaxe_redline_threshold(by, counts_now)
             if self._should_recraft_burner_pickaxe(chosen_rock, total_rem, in_deepslate=(by < 0)) and self._try_recraft_burner_pickaxe(
                 counts_now, at_durability_redline=total_rem <= redline,
             ):
                 inv_raw, counts_now = _inventory_snapshot_and_counts(self.bot)
-                chosen_rock, _, _, total_rem = self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_raw)
+                chosen_rock, _, _, total_rem = self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_raw, prefer_fast=(by < 0))
             if chosen_rock is None or total_rem <= redline:
                 stop_reason = "pickaxe_low"
                 break
@@ -561,13 +562,13 @@ class _EdgesBranchesMixin:
             if _compute_empty_slots(inv_raw) < 3:
                 inv_raw, _ = self.skills._ensure_free_slots(min_free=6, inv_snapshot=inv_raw)
                 inv_raw, counts_now = _inventory_snapshot_and_counts(self.bot)
-            chosen_rock, _, _, total_rem = self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_raw)
+            chosen_rock, _, _, total_rem = self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_raw, prefer_fast=(by < 0))
             redline = self._pickaxe_redline_threshold(by, counts_now)
             if self._should_recraft_burner_pickaxe(chosen_rock, total_rem, in_deepslate=(by < 0)) and self._try_recraft_burner_pickaxe(
                 counts_now, at_durability_redline=total_rem <= redline,
             ):
                 inv_raw, counts_now = _inventory_snapshot_and_counts(self.bot)
-                chosen_rock, _, _, total_rem = self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_raw)
+                chosen_rock, _, _, total_rem = self._equip_for_block_tier(1, for_ore=False, inv_snapshot=inv_raw, prefer_fast=(by < 0))
             if chosen_rock is None or total_rem <= redline:
                 stop_reason = "pickaxe_low"
                 break
@@ -860,13 +861,22 @@ class _EdgesBranchesMixin:
 
     def _spine_branches(self, forward_dir: str, anchor: tuple[int, int, int], geofence: Any) -> list[BranchSpec]:
         left_d, right_d = LEFT_RIGHT_DIRS[forward_dir]
-        raw_specs: list[tuple[str, str, int]] = [
-            ("branch_leaf", left_d, 8),
-            ("branch_leaf", right_d, 8),
-            ("spine_forward", forward_dir, 4),
-        ]
-
         rt = self._best_radar_target_for_anchor(anchor, at_spine=True)
+        if rt is None and self.target_y <= -32 and abs(anchor[1] - self.target_y) <= SCAN_BAND:
+            # At the diamond layer with no locked radar blip, push a 12-block straight spine first
+            # (72 exposed faces, zero backtracking) before cutting 8-block side leaves.
+            raw_specs: list[tuple[str, str, int]] = [
+                ("spine_forward", forward_dir, 12),
+                ("branch_leaf", left_d, 8),
+                ("branch_leaf", right_d, 8),
+            ]
+        else:
+            raw_specs = [
+                ("branch_leaf", left_d, 8),
+                ("branch_leaf", right_d, 8),
+                ("spine_forward", forward_dir, 4),
+            ]
+
         if not self.radar_enabled or (rt is None and anchor[1] - self.target_y > RADAR_SPINE_DESCEND_MIN_DELTA):
             plan: list[BranchSpec] = []
             # Descend to the requested layer when there is no more specific radar target.

@@ -899,7 +899,7 @@ class _RunnerMixin:
             # Restore exactly once: this call mutates state, so it must not sit inside a boolean.
             restored = self._try_restore_saved_shaft(cur_pos, min_hp_ref=min_hp_ref, target_blocks=target_blocks)
             climb_floor = self._collar_climb_heights(self.collar_ceiling_y)[1] if self.collar_ceiling_y is not None else cur_pos[1]
-            if not restored and self.collar_node_id not in self.nodes and cur_pos[1] < climb_floor:
+            if not restored and self.collar_node_id not in self.nodes and cur_pos[1] < climb_floor and not (not self.fluid_abandoned_deep and self.idle_calls < IDLE_CALLS_BEFORE_RELOCATE and self.target_y <= -32 and abs(cur_pos[1] - self.target_y) <= 12):
                 # Automatic ascent heads toward the collar. Retired shafts need an explicit retreat.
                 if (self.fluid_abandoned_deep or self.target_y < climb_floor or cur_pos[1] >= self.target_y - SCAN_BAND
                         or time.monotonic() + 6.0 >= deadline):

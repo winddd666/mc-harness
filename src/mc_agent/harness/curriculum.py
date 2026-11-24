@@ -2499,6 +2499,10 @@ class CurriculumSupervisor:
 
                 # 1) 0-LLM `pre_ensure` (wrapped with Subcortical Reflex preemption & objective completion check!)
                 eff_pre_ensure = dict(base_playbook.pre_ensure)
+                if base_playbook.key in {"minecraft:story/shiny_gear", "minecraft:story/mine_diamond"}:
+                    owned_dm = total_owned_counts(inv_before)
+                    if owned_dm.get("iron_pickaxe", 0) * 3 + owned_dm.get("iron_ingot", 0) >= 6:
+                        eff_pre_ensure["iron_pickaxe"] = 2
                 if base_playbook.key == "bootstrap_stone_age":
                     owned_bs = total_owned_counts(inv_before)
                     if owned_bs.get("diamond", 0) >= 3:
