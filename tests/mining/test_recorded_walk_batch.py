@@ -16,7 +16,7 @@ from tests.mining._common import _MockMineWorld
     ("rise", "case"),
     [
         (0, "clear"), (1, "clear"), (-1, "clear"),
-        (1, "partial"), (1, "partial_midstep"), (1, "hurt"),
+        (1, "partial"), (1, "partial_midstep"), (1, "server_timeout"), (1, "server_timeout_busy"), (1, "hurt"),
         (1, "wrong_height"), (1, "transport_timeout"), (0, "gravel"), (0, "long"),
     ],
 )
@@ -43,6 +43,10 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
             writes_after_injury.append(endpoint)
         if endpoint == "stop":
             stops += 1
+        if endpoint == "status" and movement and case == "server_timeout_busy":
+            body = world.handler(request).json()
+            body["result"]["busy"] = True
+            return httpx.Response(200, json=body)
         if endpoint == "move_to":
             args = json.loads(request.content)
             target = tuple(math.floor(args[axis]) for axis in "xyz")
@@ -53,6 +57,12 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
                     x, y, z = route[2 if case == "partial" else 3]
                     world.pos[:] = [x + 0.5, float(y), z + 0.5]
                     return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+                if case in {"server_timeout", "server_timeout_busy"}:
+                    x, y, z = route[3]
+                    world.pos[:] = [x + 0.5, float(y), z + 0.5]
+                    return httpx.Response(200, json={"ok": False, "error": {
+                        "code": "timeout", "message": "pathfinding timed out after 4800ms", "pos": world.pos, "ms": 4801,
+                    }})
                 if case == "wrong_height":
                     x, y, z = collar_pos
                     world.pos[:] = [x + 0.5, float(y - 1), z + 0.5]
@@ -88,7 +98,7 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
         assert result["stop_reason"] == "hurt" and result["pos_after"] == [1.6, 37.2, 0.5]
         assert movement == [collar_pos] and not writes_after_injury
         return
-    if case == "wrong_height":
+    if case in {"wrong_height", "server_timeout_busy"}:
         assert result["stop_reason"] == "movement_not_confirmed" and not result["collar_reached"]
         assert movement == [collar_pos]
         return
@@ -103,7 +113,7 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
         assert movement == [route[8], collar_pos]
     elif case == "partial":
         assert movement == [collar_pos, *route[3:]]
-    elif case == "partial_midstep":
+    elif case in {"partial_midstep", "server_timeout"}:
         assert movement == [collar_pos, *route[4:]]
     else:
         assert movement[0] != collar_pos
