@@ -575,6 +575,7 @@ class _CollarRadarMixin:
 
     def _skip_stalled_first_dig(self, *, deadline: float, min_hp: float) -> bool:
         scoped = self._budget_session
+        before = scoped.last_status if scoped is not None else {}
         if (
             scoped is None or scoped.dug_count or scoped.timeout_path != "dig"
             or scoped.timeout_dig_pos is None or scoped.timeout_dig_read_s < 1.0
@@ -582,7 +583,6 @@ class _CollarRadarMixin:
             or not scoped.release_timed_out_action()
         ):
             return False
-        before = scoped.last_status
         try:
             stance = self.bot.status()
         except ApiError:

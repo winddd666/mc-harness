@@ -183,10 +183,10 @@ def test_first_dfs_probe_timeout_can_recover_in_the_same_slice(monkeypatch, dime
     assert clock.now <= 1032
 
 
-@pytest.mark.parametrize("released", [False, True])
-def test_mid_slice_dig_timeout_requires_confirmed_action_release(monkeypatch, released) -> None:
+@pytest.mark.parametrize("outcome", ["unreleased", "released", "respawned", "dimension_changed"])
+def test_mid_slice_dig_timeout_requires_confirmed_action_release(monkeypatch, outcome) -> None:
     from mc_agent.errors import ApiError
-    from mc_agent.skills.mining_dfs import _BudgetSession, _MiningDeadline
+    from mc_agent.skills.mining_dfs import _BudgetSession, _MiningDeadline, _MiningLifeChanged
 
     clock = _MiningClock()
     monkeypatch.setattr("mc_agent.skills.mining_dfs.time.monotonic", clock.monotonic)
@@ -195,16 +195,30 @@ def test_mid_slice_dig_timeout_requires_confirmed_action_release(monkeypatch, re
     def handler(request):
         endpoint = request.url.path.rsplit("/", 1)[-1]
         requests.append(endpoint)
+        if endpoint == "status":
+            status = {"alive": True, "ready": True, "dimension": "overworld", "pos": [0.5, -54, 0.5]}
+            if requests.count("dig") == 2:
+                if outcome == "respawned":
+                    status["last_death"] = {"t": 101.0}
+                if outcome == "dimension_changed":
+                    status["dimension"] = "the_nether"
+            return httpx.Response(200, json={"ok": True, "result": status})
         if endpoint == "stop":
-            return httpx.Response(200, json={"ok": True, "result": {"released": released}})
-        if len(requests) == 1:
+            return httpx.Response(200, json={"ok": True, "result": {"released": outcome == "released"}})
+        if requests.count("dig") == 1:
             return httpx.Response(200, json={"ok": True, "result": {"dug": "deepslate"}})
         raise httpx.ReadTimeout("mid-slice dig did not reply", request=request)
 
     with BotSession("tok", bot_username="DigRelease", transport=httpx.MockTransport(handler)) as bot:
         budget = _BudgetSession(bot, deadline=clock.now + 40)
+        budget.session.status()
         budget.call("dig", {"pos": [0, -54, 0]})
-        if released:
+        if outcome in {"respawned", "dimension_changed"}:
+            with pytest.raises(_MiningLifeChanged):
+                budget.call("dig", {"pos": [1, -54, 0]})
+            assert requests == ["status", "dig", "dig", "status"]
+            return
+        if outcome == "released":
             with pytest.raises(ApiError, match="dig_timeout") as error:
                 budget.call("dig", {"pos": [1, -54, 0]})
             assert error.value.http_status == 408
@@ -215,7 +229,7 @@ def test_mid_slice_dig_timeout_requires_confirmed_action_release(monkeypatch, re
             assert budget.timeout_path == "dig"
             assert budget.timeout_dig_pos == (1, -54, 0)
 
-    assert requests == ["dig", "dig", "stop"]
+    assert requests == ["status", "dig", "dig", "status", "stop"]
     assert budget.dug_count == 1
 
 

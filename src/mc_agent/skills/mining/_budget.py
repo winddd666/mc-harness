@@ -130,6 +130,17 @@ class _BudgetSession:
         return True
 
     def release_timed_out_action(self) -> bool:
+        if not self.last_status:
+            return False
+        previous_timeout = self.timeout_path
+        try:
+            status = self.call("status", method="GET", timeout_s=0.5)
+        except (_MiningDeadline, ApiError, httpx.HTTPError):
+            return False
+        finally:
+            self.timeout_path = previous_timeout
+        if status.get("alive") is not True or status.get("ready") is not True:
+            return False
         try:
             stopped = self._call("stop", {}, timeout_s=1.0, allow_reauth=False)
         except (ApiError, httpx.HTTPError):
