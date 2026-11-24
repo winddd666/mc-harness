@@ -1398,21 +1398,21 @@ class SubcorticalInstinctController:
                                 pos, shooters, max_distance=12.0,
                             )
                         ]
-                    nether_life = (st["dimension"], st.get("last_death")) if _clean_block_name(st.get("dimension")) == "the_nether" else None
-                    unsettled_under_attack = (nether_life is not None and exposed_melee) or (
-                        st.get("on_ground") is False and (exposed_melee or trigger.get("source") == "tool_interrupted_hurt")
+                    same_life_retreat = exposed_melee or _clean_block_name(st.get("dimension")) == "the_nether"
+                    check_landing_under_attack = exposed_melee or (
+                        st.get("on_ground") is False and trigger.get("source") == "tool_interrupted_hurt"
                     )
                     fl = env.flee(
                         mob_pos, distance=14.0, urgent=True, **blast_options,
-                        wait_for_ground=mob_name in RANGED_MOBS or hp <= 10.0 or not has_weapon or unsettled_under_attack,
-                        **({"expected_life": nether_life} if nether_life is not None else {}),
+                        wait_for_ground=mob_name in RANGED_MOBS or hp <= 10.0 or not has_weapon or check_landing_under_attack,
+                        **({"expected_life": (st.get("dimension"), st.get("last_death"))} if same_life_retreat else {}),
                         **({"use_nearest_hostile": False} if not trigger_is_eligible else {}),
                         **({"other_shooters": other_shooters} if other_shooters else {}),
                         **({"primary_melee": True} if exposed_melee and other_shooters else {}),
                         **({"other_melee": other_melee} if other_melee else {}),
                     )
                     flee_ok = bool(fl.get("ok"))
-                    if nether_life is not None and fl.get("respawned"):
+                    if same_life_retreat and fl.get("respawned"):
                         mode = "life_unavailable"
                     sealed = flee_ok and fl.get("mode") == "sealed" and not fl.get("respawned")
                     if sealed:

@@ -698,6 +698,8 @@ def test_unshielded_melee_retreat_avoids_an_exposed_archer_on_the_escape_line(ar
             return dict(status)
 
         def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return self.status()
             if action == "inventory":
                 return {"items": [{"name": "iron_sword", "count": 1}]}
             if action == "get_entities":

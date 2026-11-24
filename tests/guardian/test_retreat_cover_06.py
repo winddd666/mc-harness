@@ -33,9 +33,10 @@ def test_surface_bunker_yields_to_retreat_when_lethal_melee_is_exposed(monkeypat
             attempts.append("bunker")
             return {"ok": True}
 
-    def checked_flee(threat_pos, *, distance, urgent, wait_for_ground):
+    def checked_flee(threat_pos, *, distance, urgent, wait_for_ground, expected_life):
         assert threat_pos == threat["pos"] and distance == 14.0
         assert urgent and wait_for_ground
+        assert expected_life == ("overworld", None)
         attempts.append("retreat")
         status.update(pos=[-4.0, 76, 0.5], nearest_hostile=None)
         return {"ok": True, "mode": "flee", "moved_dist": 4.5}
@@ -84,8 +85,9 @@ def test_exposed_cave_melee_retreats_before_digging_a_cover_pocket(monkeypatch, 
         attempts.append(mode)
         return {"ok": True, "mode": "cover_pocket"}
 
-    def retreat(threat_pos, *, distance, urgent, wait_for_ground):
+    def retreat(threat_pos, *, distance, urgent, wait_for_ground, expected_life):
         assert threat_pos == threat["pos"] and urgent and wait_for_ground
+        assert expected_life == ("overworld", None)
         attempts.append("flee")
         return {"ok": False, "mode": "flee", "reason": "no_safe_retreat", "moved_dist": 0.0}
 
