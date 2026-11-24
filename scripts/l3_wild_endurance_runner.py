@@ -1536,11 +1536,8 @@ def _fixture_position(stage: str, x: float, y: float, z: float) -> tuple[float, 
 
 
 def compute_stage_baseline(stage: str) -> dict[str, Any]:
-    """Score the advancements a slice loadout pre-grants (P2-32 baseline vs earned points).
-
-    `final_score` counts every completed advancement, including the ~95 points that `midgame`
-    pre-grants in `stage_loadout_cmds`. Reporting this baseline separately makes cross-scene scores
-    comparable: earned = final_score - baseline_points.
+    """Return the scene loadout's pre-granted score, which counts toward final_score.
+    Earned points are the final score minus this baseline.
     """
     ids: list[str] = []
     for cmd in stage_loadout_cmds("__baseline__", stage, 0.0, 64.0, 0.0):
@@ -3228,8 +3225,7 @@ def install_scene_focus(
                         remaining -= 1
                     drill_needs_reset = reset_drill is not None
                     if portal_playbook is not None:
-                        # Keep the standard key for material-progress accounting while the
-                        # supervisor uses the scene playbook for this focused episode.
+                        # Keep the standard key for material accounting with the scene playbook.
                         cur.CURRICULUM_PLAYBOOKS[ENTER_NETHER] = target
                     return target, frontier
             if reset_drill is not None:
@@ -3299,12 +3295,10 @@ class TraderKeeper(threading.Thread):
 
 
 def _network_error_summary(
-    runs_dir: pathlib.Path,
-    episodes: list[dict[str, Any]],
+    runs_dir: pathlib.Path, episodes: list[dict[str, Any]],
     *,
     error: Exception,
-    elapsed_s: float,
-    duration_s: float,
+    elapsed_s: float, duration_s: float,
 ) -> dict[str, Any]:
     """Preserve the last course checkpoint when a transport error aborts the supervisor."""
     checkpoint: dict[str, Any] = {}
@@ -3677,9 +3671,8 @@ def _run_live(args: argparse.Namespace) -> int:
                 bare_reserve = None
                 entry_ok = entry_used_reserve = True
                 print(f"[Scene] {bot_name} using verified bare reserve as initial anchor", flush=True)
-        if not entry_ok and args.stage in (
-            NETHER_STAGES | COMBAT_DRILL_STAGES | {"bare", DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE, *PROBE_STAGES}
-        ):
+        verified_stages = NETHER_STAGES | COMBAT_DRILL_STAGES | {"bare", DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE, *PROBE_STAGES}
+        if not entry_ok and args.stage in verified_stages:
             msg = f"Scene {args.stage} landing could not be verified"
             _write_not_ready_summary(
                 out_file,
@@ -3717,15 +3710,13 @@ def _run_live(args: argparse.Namespace) -> int:
             flush=True,
         )
 
-        qwen = QwenModel(
-            QwenSpec(
-                dotenv_path=str(ENV_FILE),
-                fallback_dotenv_path=str(MAIN_ROOT / ".env"),
-                provider=args.provider,
-                model_override=args.model,
-                rpm_budget_override=args.rpm_budget,
-            )
-        )
+        qwen = QwenModel(QwenSpec(
+            dotenv_path=str(ENV_FILE),
+            fallback_dotenv_path=str(MAIN_ROOT / ".env"),
+            provider=args.provider,
+            model_override=args.model,
+            rpm_budget_override=args.rpm_budget,
+        ))
         def _near_known_container(dim_cur: str, pos_cur: Any, radius: float = 8.0) -> bool:
             """True when the bot stands next to a remembered chest/container (so item loss is a stash, not a death)."""
             try:
@@ -3748,11 +3739,9 @@ def _run_live(args: argparse.Namespace) -> int:
         portal_calls: set[str] = set()
         portal_crossing: dict[str, Any] | None = None
         portal_fence_anchors: dict[str, tuple[float, float]] = {}
-        portal_guard = (
-            OverworldProgressGuard(bot, bot_name, scene)
-            if args.day1 or args.stage in {DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE}
-            else None
-        )
+        portal_guard = None
+        if args.day1 or args.stage in {DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE}:
+            portal_guard = OverworldProgressGuard(bot, bot_name, scene)
 
         def _recover_overworld(dimension: str | None = None) -> bool:
             if portal_guard is None or not portal_guard.keep_home(dimension):
@@ -3774,11 +3763,22 @@ def _run_live(args: argparse.Namespace) -> int:
             _install_dfs_course_guard(toolset, OBTAIN_ANCIENT_DEBRIS, "ancient_debris", 15, max_tunnel_steps=3)
         _install_enchant_guidance()
 
+        drill_reset_timed_out = False
+
         def _reset_combat_drill() -> None:
-            restock_scene(
-                bot_name, scene, reason="combat_drill_episode_reset", clear_inventory=True,
-                revoke_advancement=SCENE_FOCUS[scene.stage]["advancement_id"],
-            )
+            nonlocal drill_reset_timed_out
+            try:
+                restock_scene(
+                    bot_name, scene, reason="combat_drill_episode_reset", clear_inventory=True,
+                    revoke_advancement=SCENE_FOCUS[scene.stage]["advancement_id"],
+                )
+            except subprocess.TimeoutExpired as exc:
+                if drill_reset_timed_out:
+                    raise
+                drill_reset_timed_out = True
+                print(f"[Scene] {bot_name} drill reset timed out after {exc.timeout}s, will retry between episodes", flush=True)
+                raise TimeoutError("Combat drill RCON reset timed out") from exc
+            drill_reset_timed_out = False
             if not verify_scene_entry(bot, bot_name, scene, attempts=1):
                 raise RuntimeError("Combat drill entry could not be verified after reset")
 
@@ -3889,7 +3889,7 @@ def _run_live(args: argparse.Namespace) -> int:
             run_started = time.monotonic()
             try:
                 summary = sup.run(max_episodes=args.max_episodes or None)
-            except TransportError as exc:
+            except (TransportError, subprocess.TimeoutExpired) as exc:
                 summary = _network_error_summary(
                     runs_dir, sup.episodes, error=exc,
                     elapsed_s=time.monotonic() - run_started, duration_s=args.duration_s,
