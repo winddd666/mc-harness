@@ -438,32 +438,6 @@ class _RunnerMixin:
                 result["radar_summary"]["locked_cluster"] = None
                 result["radar_summary"]["cluster_size"] = 0
 
-    @staticmethod
-    def _report_target_inventory(
-        result: dict[str, Any],
-        inventory: dict[str, Any] | None,
-        expected_items: tuple[str, ...],
-        requested: int,
-        *,
-        target: str,
-    ) -> None:
-        if inventory is None:
-            return
-        counts = _inventory_counts_from_raw(inventory)
-        target_items = {item: counts[item] for item in expected_items if counts.get(item, 0) > 0}
-        total = sum(target_items.values())
-        result["target_inventory_items"] = target_items
-        result["target_inventory_count"] = total
-        result["target_inventory_meets_goal"] = total >= requested
-        if target == "iron":
-            ingots, raw_iron = counts.get("iron_ingot", 0), counts.get("raw_iron", 0)
-            result["iron_pickaxe_materials"] = {
-                "iron_ingot": ingots,
-                "raw_iron": raw_iron,
-                "additional_iron_needed": max(0, 3 - ingots - raw_iron),
-            }
-
-
     def _water_reentry_refusal(self, action: str, stance: dict[str, Any]) -> dict[str, Any]:
         pos = stance.get("raw_pos", stance.get("pos"))
         return {

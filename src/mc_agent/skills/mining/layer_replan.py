@@ -11,7 +11,7 @@ from mc_agent.errors import ApiError
 
 from ._base import (
     DIG_TIMEOUT_COOLDOWN_S, DIRECTIONS, LAYER_SWITCH_MIN_DELTA, OFFSET_RETRY_STEPS, RADAR_SPINE_DESCEND_MIN_DELTA,
-    SCAN_BAND, BranchSpec, ShaftEdge, ShaftNode, _floor_pos, _interpolate_cells,
+    SCAN_BAND, BranchSpec, ShaftEdge, ShaftNode, _floor_pos, _interpolate_cells, _inventory_counts_from_raw,
 )
 from ._budget import _BudgetSession
 
@@ -25,6 +25,47 @@ _ANCIENT_DEBRIS_DRY_EXITS = frozenset({
 
 
 class _LayerReplanMixin:
+    @staticmethod
+    def _report_target_inventory(
+        result: dict[str, Any],
+        inventory: dict[str, Any] | None,
+        expected_items: tuple[str, ...],
+        requested: int,
+        *,
+        target: str,
+    ) -> None:
+        if inventory is None:
+            return
+        counts = _inventory_counts_from_raw(inventory)
+        target_items = {item: counts[item] for item in expected_items if counts.get(item, 0) > 0}
+        total = sum(target_items.values())
+        result["target_inventory_items"] = target_items
+        result["target_inventory_count"] = total
+        result["target_inventory_meets_goal"] = total >= requested
+        if target == "iron":
+            ingots, raw_iron = counts.get("iron_ingot", 0), counts.get("raw_iron", 0)
+            result["iron_pickaxe_materials"] = {
+                "iron_ingot": ingots,
+                "raw_iron": raw_iron,
+                "additional_iron_needed": max(0, 3 - ingots - raw_iron),
+            }
+            if raw_iron == 0 and ingots < 3:
+                ore = {item: counts[item] for item in ("iron_ore", "deepslate_iron_ore") if counts.get(item, 0)}
+                missing = max(0, 3 - ingots - sum(ore.values()))
+                message = "raw_iron=0 且铁锭不足3：不要空烧 raw_iron 或在铁锭不足时反复合成铁镐。"
+                if ore:
+                    message += "背包有可熔炼的铁矿方块，熔炼时使用实际物品名。"
+                hint = {"missing_iron": missing, "message": message}
+                if missing:
+                    hint["message"] += (
+                        "先处理当前回执的安全/工具/路线阻塞，再用 mc_skill_mine_dfs(action='explore', "
+                        "target='iron', target_y=16) 补矿。"
+                    )
+                    hint["retry_with"] = {"action": "explore", "target": "iron", "target_y": 16, "goal_count": missing}
+                if ore:
+                    hint["smeltable_items"] = ore
+                result["iron_supply_hint"] = hint
+
     def _level_branch_steps(
         self, scoped: _BudgetSession | None, anchor: tuple[int, int, int], branch: BranchSpec, direction: str,
     ) -> int:

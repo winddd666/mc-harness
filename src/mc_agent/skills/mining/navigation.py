@@ -1259,7 +1259,12 @@ class _NavigationMixin:
         else:
             settled, grounded = self._settled_position(st["pos"])
             if not grounded:
-                return False, "not_grounded"
+                recovered = self._recover_corridor_edge(
+                    self.bot.status(), min_hp=min_hp_ref[0], deadline=deadline,
+                )
+                if recovered is None:
+                    return False, "not_grounded"
+                settled = self.bot.status()["pos"]
             scoped = self._budget_session
             if scoped is not None and (issue := self._short_walk_stance_error(scoped.last_status, min_hp_ref[0])):
                 return False, issue
