@@ -118,6 +118,22 @@ _CRAFT_DEATH_CODES = ("death", "dead")
 _CRAFT_INTERRUPTION_CODES = (*_CRAFT_DEATH_CODES, "hurt", "interrupted", "not_connected", "action_quarantined")
 
 
+def _smelt_recipe_guidance(item: str, count: int, inventory: dict[str, int]) -> dict[str, Any] | None:
+    inputs = [raw for raw, output in SMELT_OUTPUTS.items() if output == item]
+    if not inputs:
+        return None
+    source = max(inputs, key=lambda raw: inventory.get(raw, 0))
+    return {
+        "ok": False, "error": "no_recipe", "requires_replan": True,
+        "item": item, "smelt_inputs": inputs,
+        "next_actions": [{"name": "mc_skill_smelt", "arguments": {"input_item": source, "count": count}}],
+        "message": (
+            f"可以用熔炉将 {source} 烧制为 {item}："
+            f"准备原料和燃料后调 mc_skill_smelt(input_item='{source}', count={count})。"
+        ),
+    }
+
+
 class _CraftingMixin:
     def craft_gear(
         self,
@@ -435,6 +451,9 @@ class _CraftingMixin:
     ) -> dict[str, Any]:
         item = _canonical_plank_recipe(resolve_item_alias(item))
         count = max(1, min(64, count))
+        if item.startswith("cooked_") or item == "baked_potato":
+            if guidance := _smelt_recipe_guidance(item, count, {}):
+                return guidance
         inv_raw, initial = _inventory_snapshot_and_counts(self.bot)
         if item == "golden_boots" and count == 1 and initial.get(item, 0) > 0:
             return {"ok": True, "already_owned": True, "item": item, "owned_count": initial[item], "gained": 0}
@@ -586,6 +605,8 @@ class _CraftingMixin:
         try:
             craft_res = self._craft_with_overworld_workbench_recovery(item, count, table_res)
         except ApiError as err:
+            if err.code == "no_recipe" and (guidance := _smelt_recipe_guidance(item, count, prepared)):
+                return guidance
             if err.code == "missing_ingredients" and "server placed no result" in err.message:
                 return self._classify_craft_no_result(item, count, prepared, err.message)
             if err.code == "inventory_full":
@@ -623,6 +644,8 @@ class _CraftingMixin:
                                 return new_table
                         craft_res = self._safe_craft(item, count)
                 except ApiError as retry_err:
+                    if retry_err.code == "no_recipe" and (guidance := _smelt_recipe_guidance(item, count, prepared)):
+                        return guidance
                     if retry_err.code == "missing_ingredients" and "server placed no result" in retry_err.message:
                         return self._classify_craft_no_result(item, count, prepared, retry_err.message)
                     nether_workbench = table_res and table_res.get("dimension") == "the_nether"
