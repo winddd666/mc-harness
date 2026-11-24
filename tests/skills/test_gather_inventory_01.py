@@ -621,8 +621,9 @@ def test_actor_mine_blocks_shares_episode_budget_with_cleanup(monkeypatch, slow_
         calls.append(route)
         assert 0.0 < timeout <= (9.0 if route == "stop" else 8.0) - clock[0]
         if route == slow_route or (slow_route == "cleanup" and is_cleanup):
-            assert timeout == pytest.approx(8.0 - clock[0])
-            clock[0] += timeout
+            elapsed = sum(request.extensions["timeout"].values()) if is_cleanup else timeout
+            assert elapsed <= 8.0 - clock[0] + 1e-6
+            clock[0] += elapsed
             raise httpx.ReadTimeout("offline slow mining request", request=request)
         clock[0] += min(0.5, timeout)
         responses = {

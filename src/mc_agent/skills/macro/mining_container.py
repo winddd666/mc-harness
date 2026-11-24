@@ -126,9 +126,7 @@ class _MiningContainerMixin:
             **self._avoidance_summary(),
         }
 
-    def _mine_blocks(
-        self, block_types: list[str], count: int, radius: int, *, skip_unmineable: bool, defer_cleanup: bool = False,
-    ) -> dict[str, Any]:
+    def _mine_blocks(self, block_types: list[str], count: int, radius: int, *, skip_unmineable: bool) -> dict[str, Any]:
         if not block_types:
             return {"ok": False, "error": "bad_args", "message": "block_types 不能为空。"}
         # Natural terrain has `stone`/`deepslate` rather than `cobblestone`; auto-expand so cobblestone requests work!
@@ -160,22 +158,6 @@ class _MiningContainerMixin:
             self.bot.progress.update(skipped)
 
         st = self.bot.status()
-        raw_yaw = st.get("yaw")
-        away_yaw = (float(raw_yaw) + math.pi) if isinstance(raw_yaw, (int, float)) else None
-        inv_raw, auto_dropped = self._ensure_free_slots(
-            min_free=8,
-            inv_snapshot=inv_raw,
-            turn_away_yaw=away_yaw,
-        )
-        if auto_dropped:
-            counts = _inventory_counts_from_raw(inv_raw)
-            best_pick, best_tier = _best_pickaxe_in_inv(counts)
-        auto_dropped_names = frozenset(
-            str(d["item"]).removeprefix("minecraft:")
-            for d in auto_dropped
-            if isinstance(d, dict) and d.get("item")
-        )
-
         if bool(st.get("in_water")):
             esc = self.escape_water()
             if esc.get("in_water"):
@@ -186,8 +168,26 @@ class _MiningContainerMixin:
                     "water_escape": esc,
                     **skipped,
                 }
-            counts = _inventory_counts(self.bot)
+            inv_raw, counts = _inventory_snapshot_and_counts(self.bot)
             best_pick, _ = _best_pickaxe_in_inv(counts)
+            st = self.bot.status()
+
+        if _compute_empty_slots(inv_raw) == 0 and not any(
+            _can_fit_item_in_inventory(inv_raw, item, count, check_craft_inputs=False)
+            for item in _expected_drops_for_blocks(block_types)
+        ):
+            # Ground drops at the work site can be picked up by the very next dig.
+            if self._workbench_stance(st) is not None and st.get("ready") is not False:
+                stored, detail = self._stash_mining_clutter(inv_raw, 1, status=st, report_inventory=True)
+                skipped["inventory_preparation"] = {**detail, "stored": stored}
+                if stored:
+                    inv_raw, counts = _inventory_snapshot_and_counts(self.bot)
+            if _compute_empty_slots(inv_raw) == 0:
+                return {
+                    "ok": False, "error": "inventory_full", "requires_replan": True,
+                    "message": "采矿前需要至少一个空格或能容纳请求数量的已有堆叠。请先在安全位置腾出空位。",
+                    **skipped,
+                }
 
         if best_pick:
             try:
@@ -204,7 +204,6 @@ class _MiningContainerMixin:
             above_tol=2.5,
             inv_before=counts,
             avoid_water=True,
-            auto_dropped_names=auto_dropped_names or None,
         )
         if res.get("error") == "protected_region" or res.get("stop_reason") in {"time_budget", "unreachable_targets", "pickup_interrupted"}:
             return {**res, **skipped}
@@ -234,7 +233,6 @@ class _MiningContainerMixin:
                     above_tol=2.5,
                     inv_before=counts,
                     avoid_water=True,
-                    auto_dropped_names=auto_dropped_names or None,
                 )
                 if int(alt_res.get("dug_count") or 0) > 0 or alt_res.get("error") != "no_targets_available":
                     res = {**alt_res, "auto_paired_types": alt_types}
@@ -266,7 +264,6 @@ class _MiningContainerMixin:
                     above_tol=2.5,
                     inv_before=counts,
                     avoid_water=True,
-                    auto_dropped_names=auto_dropped_names or None,
                 )
                 if int(res2.get("dug_count") or 0) > 0 or res2.get("error") in {"in_water", "underwater_targets_skipped"}:
                     return {
@@ -333,11 +330,8 @@ class _MiningContainerMixin:
                     radius=radius,
                     best_pick=best_pick,
                     inv_before=counts,
-                    auto_dropped_names=auto_dropped_names or None,
                 )
                 if mem_recall is not None:
-                    if auto_dropped:
-                        mem_recall["auto_dropped"] = auto_dropped
                     return {**mem_recall, **skipped}
 
         if (
@@ -349,23 +343,11 @@ class _MiningContainerMixin:
             if enriched is not None:
                 res = enriched
 
-        out_mine: dict[str, Any] = {
+        return {
             **res,
             **skipped,
             "pickaxe_used": best_pick,
         }
-        if auto_dropped:
-            out_mine["auto_dropped"] = auto_dropped
-        # BUG-029: a long mining slice can leave hundreds of low-value blocks
-        # even when several slots are still empty; enforce retention caps here.
-        if not defer_cleanup and res.get("error") != "in_water":
-            try:
-                _, cleaned = self._ensure_free_slots(min_free=3)
-            except Exception:
-                cleaned = []
-            if cleaned:
-                out_mine["inventory_cleaned"] = cleaned
-        return out_mine
 
 
     def _recall_and_mine_memory_poi(
@@ -376,7 +358,6 @@ class _MiningContainerMixin:
         radius: int,
         best_pick: str | None,
         inv_before: dict[str, int],
-        auto_dropped_names: frozenset[str] | None,
     ) -> dict[str, Any] | None:
         """Recall nearest known non-ore POI from WorldMemory, relay-navigate, lazily prune/cool bad points, and mine."""
         wm = self.world_memory
@@ -445,7 +426,6 @@ class _MiningContainerMixin:
                 above_tol=3.0,
                 inv_before=inv_before,
                 avoid_water=True,
-                auto_dropped_names=auto_dropped_names,
             )
             if int(dig_res.get("dug_count") or 0) > 0 and dig_res.get("ok"):
                 wm.remove_poi(cpos, dim=dim_now)
