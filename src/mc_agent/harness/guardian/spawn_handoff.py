@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
+import time
 from typing import Any
 
-from mc_agent.harness.guardian._base import MELEE_HURT_SOURCES, RANGED_HURT_SOURCES
+from mc_agent.harness.guardian._base import MELEE_HURT_SOURCES, RANGED_HURT_SOURCES, PRE_HURT_MELEE_MOBS, RANGED_MOBS
 
 _LIFE_TRANSITIONS = {"death", "death_loop", "disconnected", "spawn"}
 _COMBAT_HURT_SOURCES = MELEE_HURT_SOURCES | RANGED_HURT_SOURCES
@@ -52,3 +54,29 @@ class _SpawnHandoffMixin:
         buffered = [hit for hit in pending if int(hit["seq"]) not in current]
         self.events.emit("guardian.spawn_hurt_resumed", event_seqs=[hit["seq"] for hit in pending])
         return [*buffered, *hurts], True
+
+    def _spawn_exposed(self, status: dict[str, Any]) -> bool:
+        name, dist, _, _ = self._extract_hostile_info(status)
+        hp = status.get("health")
+        return bool(status.get("on_ground") is True and isinstance(hp, (int, float)) and hp > 0
+                    and ((name in PRE_HURT_MELEE_MOBS and dist <= 3.5)
+                         or (name in RANGED_MOBS | {"creeper"} and dist <= 5.0)))
+
+    def _pending_spawn_ready(self, status: dict[str, Any], now: float) -> bool:
+        pending = self._pending_spawn_hurts
+        return bool(pending and pending[0] == (status.get("dimension"), status.get("last_death"))
+                    and now < pending[1] and status.get("ready") and self._spawn_exposed(status))
+
+    def _repeated_incident_hint(self, status: dict[str, Any], reasons: list[str]) -> str:
+        pos = status.get("pos")
+        if not isinstance(pos, (list, tuple)) or len(pos) < 3 or not any(
+            reason.startswith("pre_hurt") or reason == "fresh_hurt" for reason in reasons
+        ):
+            return ""
+        now = time.monotonic()
+        life = (status.get("dimension"), status.get("last_death"))
+        previous = getattr(self, "_last_replan_site", None)
+        self._last_replan_site = (life, now, tuple(pos[:3]))
+        if previous and previous[0] == life and now - previous[1] < 20 and math.dist(pos[:3], previous[2]) <= 8:
+            return " 同一区域反复触发防御；脱险后用 mc_move_to 换向离开此区域，勿原地重试。"
+        return ""

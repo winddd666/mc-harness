@@ -113,12 +113,7 @@ class _PollLoopMixin:
             # The server can deliver the last death and the new life's first hits together.
             spawn_seq = int(deaths[-1]["seq"])
             post_spawn_hurts = [e for e in hurts if int(e["seq"]) > spawn_seq]
-            spawn_name, spawn_dist, _, _ = self._extract_hostile_info(status)
-            spawn_health = status.get("health")
-            exposed_spawn = (
-                status.get("on_ground") is True and spawn_name in PRE_HURT_MELEE_MOBS and spawn_dist <= 3.5
-                and isinstance(spawn_health, (int, float)) and 0 < spawn_health <= 12.0
-            )
+            exposed_spawn = self._spawn_exposed(status)
             if (post_spawn_hurts or exposed_spawn) and status.get("ready") and status.get("alive") is not False:
                 try:
                     current = self.bot.call("status", method="GET", timeout_s=0.6)
@@ -154,6 +149,7 @@ class _PollLoopMixin:
 
         health = status.get("health")
         ready = bool(status.get("ready", status.get("alive", True)))
+        spawn_ready = self._pending_spawn_ready(status, now)
         resumed_spawn_hurt = False
         if not life_transition_pending:
             hurts, resumed_spawn_hurt = self._resume_spawn_hurts(status, hurts, now)
@@ -207,18 +203,19 @@ class _PollLoopMixin:
         recent_water_escape_failed = (
             self._last_water_escape_failed and now - self._last_water_escape_at < self.WATER_ESCAPE_RETRY_WINDOW_S
         )
-        water_retry_gap = 8.0 if self._last_water_escape_failed else 1.5
+        nearby_water_threat = self._has_close_water_threat(status)
+        water_retry_gap = 3.0 if nearby_water_threat else (8.0 if self._last_water_escape_failed else 1.5)
         no_water_reentry = (
             in_water
             and no_water_active
             and (now - self._last_water_escape_at >= water_retry_gap)
         )
-        nearby_water_threat = self._has_close_water_threat(status)
         needs_float = (
             in_water
             and (
                 drowning
-                or (nearby_water_threat and now - self._last_water_escape_at >= water_retry_gap)
+                or ((nearby_water_threat or (recent_water_escape_failed and (status.get("on_ground") is False or status.get("submerged"))))
+                    and now - self._last_water_escape_at >= water_retry_gap)
                 or (
                     not status.get("jumping")
                     and (bool(status.get("submerged")) or low_oxygen)
@@ -397,7 +394,7 @@ class _PollLoopMixin:
             or drowning
             or sustained_shield_damage
             or urgent_melee_hurt
-            or resumed_spawn_hurt
+            or resumed_spawn_hurt or (spawn_ready and pre_trigger is not None)
             or (effective_combat_hurt and in_water)
             or (effective_combat_hurt and other_hurts and hp_cur <= 4.0)
             or no_water_reentry

@@ -125,7 +125,6 @@ COMPACT_CORE_TOOLS: tuple[str, ...] = (
     "mc_skill_staircase",
     "mc_skill_tunnel",
     "mc_skill_mine_dfs",
-    "mc_skill_flee",
     "mc_skill_unstick",
 )
 
@@ -209,7 +208,6 @@ _COMPACT_TOOL_DESC: dict[str, str] = {
     "mc_skill_unstick": "卡死/水体脱困",
     "mc_kb_lookup": "查配方/矿/成就",
     "mc_skill_bunker": "竖井避怪",
-    "mc_skill_flee": "无遮挡遇险时封堵矿道或冲刺逃离",
     "mc_skill_combat": "主动战术接战(auto/rush/melee/creeper/pillar/crit/wtap/gap)，受围栏与30s预算保护",
     "mc_skill_staircase": "爬出天坑/垫高(up/pillar)；下井探矿用mine_dfs",
     "mc_skill_tunnel": "定向凿墙平推(隔墙目标/绕水/下界穿墙；盲探矿用mine_dfs)",

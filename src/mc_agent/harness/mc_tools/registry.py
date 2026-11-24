@@ -625,13 +625,6 @@ class _RegistryMixin:
                     concurrency="exclusive",
                 ),
                 Tool(
-                    name="mc_skill_flee",
-                    description="紧急逃跑宏技能：免疫受击打断(stop_on=['death'])，自动背离最近敌对生物冲刺跳跃并寻路拉开安全距离（遇苦力怕、群怪、无剑斧或残血时优先调用）。",
-                    parameters={"distance": Parameter("逃离距离(8-22)，默认14", kind="integer", required=False)},
-                    handler=self.mc_skill_flee,
-                    concurrency="exclusive",
-                ),
-                Tool(
                     name="mc_skill_combat",
                     description="主动战术战斗宏技能（combat_v1）：自动选武器、控攻速与动态刹车接战。mode='auto' 按敌怪与装备自动路由（苦力怕风筝、远程/持盾走剑盾突进 rush、无盾近战 melee）；也可显式指定 rush/melee/creeper/skeleton_shield/skeleton_bow/pillar/crit/wtap/gap_foot/gap_head。受围栏、30s 硬预算与小脑低血抢占保护。",
                     parameters={

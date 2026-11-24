@@ -11,7 +11,7 @@ import httpx
 
 from mc_agent.errors import ApiError
 from mc_agent.harness.guardian._base import _GuardSession, _RecoveryBudgetExceeded
-from mc_agent.skills.combat_env import CombatEnv, _TerrainProbeExpired, _is_full_cover_block, shot_release_confirmed
+from mc_agent.skills.combat_env import CombatEnv, _TerrainProbeExpired, _is_full_cover_block, shot_release_confirmed, aim_yaw_pitch, yaw_to_unit_xz
 
 _BLOCKED_SHOT = "shoot_target_occluded"
 _CHANGED_SHOT_LIFE = "shoot_life_changed"
@@ -59,21 +59,96 @@ class _ShootGuardMixin:
             return call(path, body, **kwargs)
 
         sight = self._observe_shoot_lane(call, entity_id)
+        observed_life = sight.pop("_observed_life", None)
         if sight.get("blocker"):
-            raise ApiError(
+            error = ApiError(
                 _BLOCKED_SHOT, "目标的射线被实心方块挡住，请换到有支撑且能看见目标的射位。",
                 context={"entity_id": entity_id, **sight},
             )
-        try:
-            return call(path, body, **kwargs)
-        except ApiError as error:
-            if error.code == "out_of_range":
+        else:
+            try:
+                return call(path, body, **kwargs)
+            except ApiError as exc:
+                if exc.code != "out_of_range":
+                    raise
+                error = exc
                 for key, value in sight.items():
                     error.context.setdefault(key, value)
                 error.context.setdefault(
                     "recovery_hint", "服务端未找到可用弹道。先复查目标，再调整射位距离或高度。",
                 )
-            raise
+        # Only retry explicit pre-release failures. Never fire again on ambiguous
+        # transport errors or shoot_unconfirmed (the first arrow may exist).
+        if self._reposition_for_shot(call, entity_id, sight, blocked=error.code == _BLOCKED_SHOT, observed_life=observed_life):
+            return call(path, body, **kwargs)
+        raise error
+
+    def _reposition_for_shot(
+        self, call: Callable[..., dict[str, Any]], entity_id: int, sight: dict[str, Any], *, blocked: bool, observed_life: Any = None,
+    ) -> bool:
+        """Choose one verified dry, supported shooting position, then recheck the live target."""
+        if not sight or not isinstance(sight.get("shot_target_distance"), (int, float)):
+            return False
+        deadline = time.monotonic() + 4.0
+        session = _GuardSession(self.raw_bot, self.bot.checkpoint, deadline=deadline, call_override=call)
+        env = CombatEnv(session, geofence=self.geofence)
+
+        def target_position() -> list[float] | None:
+            entities = session.call("get_entities", {"radius": 64}, timeout_s=0.35).get("entities") or []
+            return next((e["pos"] for e in entities if isinstance(e, dict) and e.get("id") == entity_id
+                         and e.get("alive") is not False and _finite_point(e.get("pos"))), None)
+
+        def grounded(status: dict[str, Any]) -> bool:
+            return bool(status.get("ready") is True and status.get("alive") is not False
+                        and status.get("on_ground") is True and _finite_point(status.get("pos"))
+                        and not any(status.get(k) for k in ("busy", "in_water", "in_lava", "submerged")))
+
+        try:
+            before = session.status()
+            target = target_position()
+            if not grounded(before) or target is None or (observed_life is not None and observed_life != (before.get("dimension"), before.get("last_death"))):
+                return False
+            pos = before["pos"]
+            # Do not chase a target off a cliff or into melee range.
+            if abs(pos[1] - target[1]) > 5 or not env.has_safe_footing(pos, deadline=deadline):
+                return False
+            yaw, _ = aim_yaw_pitch(pos, target)
+            horizontal = math.hypot(target[0] - pos[0], target[2] - pos[2])
+            approaches = [(yaw + angle, min(8.0, horizontal - 5.0))
+                          for angle in (0.0, math.pi / 4, -math.pi / 4)] if horizontal > 7.0 else []
+            sides = [(yaw + angle, length) for length in (3.0, 5.0)
+                     for angle in (math.pi / 2, -math.pi / 2)]
+            for heading, length in (sides + approaches if blocked else approaches + sides):
+                if deadline - time.monotonic() < 1.5:
+                    return False
+                route = env.probe_retreat(pos, heading, length, deadline=min(deadline - 1.4, time.monotonic() + 0.65))
+                if route is None:
+                    continue
+                ux, uz = yaw_to_unit_xz(heading)
+                goal = [pos[0] + ux * length, route[0], pos[2] + uz * length]
+                if math.dist(goal, target) < 4.5:
+                    continue
+                if not env.has_los(goal, target, deadline=deadline - 1.3).get("clear"):
+                    continue
+                current = session.status()
+                if not grounded(current) or not self._same_life(before, current) or math.dist(pos, current["pos"]) > 0.35:
+                    return False
+                session.call("move_to", {
+                    "x": goal[0], "y": goal[1], "z": goal[2], "range": 0.5,
+                    "timeout": 2200, "stop_on": ["hurt", "death"],
+                }, timeout_s=2.7)
+                after = session.status()
+                if not grounded(after) or not self._same_life(before, after) or math.dist(pos, after["pos"]) < 0.75:
+                    return False
+                env.invalidate_block_cache()
+                live = target_position()
+                if live is None or math.dist(after["pos"], live) < 4.0:
+                    return False
+                return bool(env.has_safe_footing(after["pos"], deadline=deadline)
+                            and env.has_los(after["pos"], live, deadline=deadline).get("clear"))
+        except (ApiError, httpx.HTTPError, _RecoveryBudgetExceeded, _TerrainProbeExpired):
+            return False
+        return False
 
     def _observe_shoot_lane(self, call: Callable[..., dict[str, Any]], entity_id: int) -> dict[str, Any]:
         deadline = time.monotonic() + 0.9
@@ -143,6 +218,7 @@ class _ShootGuardMixin:
         elif lower.get("clear") and upper.get("clear"):
             sight = "clear"
         return {
+            "_observed_life": (after.get("dimension"), after.get("last_death")),
             "shot_target_distance": round(math.dist(start[:3], end[:3]), 2),
             "shot_line_of_sight": sight,
             **({"blocker": {"name": low_block["name"], "pos": low_block["pos"]}} if blocked else {}),
