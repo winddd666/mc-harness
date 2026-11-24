@@ -43,6 +43,10 @@ class _MiningMovementInterrupted(Exception):
             self.position = list(pos)
 
 
+class _MiningStepDamage(Exception):
+    """An excavated step observed health loss while checking for a landing."""
+
+
 class _BudgetSession:
     """Private session copy: nested skills share a budget without changing the live bot.
 
