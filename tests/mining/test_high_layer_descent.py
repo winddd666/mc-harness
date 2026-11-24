@@ -104,10 +104,12 @@ def test_repeated_descent_before_first_dig_timeout_requires_replanning(monkeypat
         assert "retry_with" not in result["suggested_next"]
 
 
-@pytest.mark.parametrize("observation", ["pickup", "no_pickup", "no_baseline", "no_headroom", "read_failed", "life_changed"])
+@pytest.mark.parametrize("observation", [
+    "pickup", "no_pickup", "no_baseline", "no_headroom", "read_failed", "life_changed", "dimension_changed",
+])
 def test_first_dig_timeout_settles_target_pickup_from_this_slice(monkeypatch, observation):
     world = _MockMineWorld(
-        start_pos=(0.5, 13.0, 0.5), surface_y=64,
+        start_pos=(0.5, 13.0, 0.5), surface_y=64, dimension="overworld",
         inventory_items=[{"name": "raw_iron", "count": 1, "slot": 9}],
     )
     clock = _MiningClock()
@@ -128,9 +130,12 @@ def test_first_dig_timeout_settles_target_pickup_from_this_slice(monkeypatch, ob
             clock.sleep(request.extensions["timeout"]["read"])
             raise httpx.ReadTimeout("inventory did not return", request=request)
         response = world.handler(request)
-        if endpoint == "status" and observation == "life_changed" and "dig" in endpoints:
+        if endpoint == "status" and observation in {"life_changed", "dimension_changed"} and "dig" in endpoints:
             payload = response.json()
-            payload["result"]["last_death"] = {"t": 123.0}
+            if observation == "life_changed":
+                payload["result"]["last_death"] = {"t": 123.0}
+            else:
+                payload["result"]["dimension"] = "the_nether"
             return httpx.Response(200, json=payload)
         return response
 
@@ -150,10 +155,12 @@ def test_first_dig_timeout_settles_target_pickup_from_this_slice(monkeypatch, ob
         result = engine.run(target="iron", goal_count=1, max_duration_s=20)
 
     assert clock.now <= deadline
-    assert endpoints.count("dig") == endpoints.count("stop") == 1
-    if observation == "life_changed":
+    assert endpoints.count("dig") == 1
+    if observation in {"life_changed", "dimension_changed"}:
         assert result["stop_reason"] == "life_changed" and not result.get("target_gained")
+        assert "stop" not in endpoints
         return
+    assert endpoints.count("stop") == 1
     assert result["timeout_path"] == "dig" and result["dig_target"] == [1, 13, 0]
     assert result["dug_count"] == 0
     assert result["target_gained_known"] is (observation in {"pickup", "no_pickup"})

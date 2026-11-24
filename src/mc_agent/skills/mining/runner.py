@@ -124,6 +124,7 @@ class _RunnerMixin:
         self.bot = scoped.session
         self.skills = copy.copy(original_skills)
         self.skills.bot = self.bot
+        life_changed = False
         try:
             result = self._run_with_pickaxe_handoff(scoped, target=target, goal_count=goal_count, target_y=target_y,
                                                     action=action, geofence=geofence, strategy=strategy, deadline=scoped.deadline)
@@ -165,6 +166,7 @@ class _RunnerMixin:
         except (_MiningLifeChanged, _MiningMovementInterrupted) as exc:
             self._explore_backtrack_stop = None
             movement = exc if isinstance(exc, _MiningMovementInterrupted) else None
+            life_changed = movement is None or movement.stop_reason == "life_changed"
             if act == "explore" and self._preserve_interrupted_branch(
                 scoped, deadline_failure=None,
                 retain_confirmed_prefix=bool(movement and movement.stop_reason in {"unsafe_stance", "not_ready"}),
@@ -382,10 +384,12 @@ class _RunnerMixin:
             self._budget_session = previous_budget_session
             self._active_geofence = previous_active_geofence
             # Stop a request that may still be running server-side, within the reserved
-            # portion of the caller's budget. Never reconnect or reauthenticate here.
+            # portion of the caller's budget, provided the observed life and world still match.
             stop_deadline = min(deadline, scoped.pickup_stop_deadline or deadline)
             remaining = stop_deadline - time.monotonic()
-            if remaining > 0.2 and (scoped.timeout_path is not None or time.monotonic() >= scoped.deadline - 0.2):
+            if not life_changed and remaining > 0.2 and (
+                scoped.timeout_path is not None or time.monotonic() >= scoped.deadline - 0.2
+            ):
                 try:
                     scoped.deadline = stop_deadline
                     scoped.call("stop", {}, timeout_s=0.25)
