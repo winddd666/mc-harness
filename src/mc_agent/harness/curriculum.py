@@ -1096,11 +1096,19 @@ def _can_attempt_target(adv_id: str, counts: dict[str, int], *, has_iron_or_bett
             (counts.get("hay_block", 0) >= 1 or counts.get("wheat", 0) >= 9) and counts.get("redstone", 0) >= 4
         )
     if adv_id == "minecraft:story/enter_the_nether":
-        return has_diamond_pick or has_bucket or counts.get("obsidian", 0) >= 10
+        return has_diamond_pick or counts.get("diamond", 0) >= 3 or has_bucket or counts.get("obsidian", 0) >= 10
     if adv_id == "minecraft:story/iron_tools":
         return iron_equiv >= 3 or has_iron_or_better
     if adv_id == "minecraft:husbandry/make_a_sign_glow":
         return counts.get("glow_ink_sac", 0) >= 1 or has_iron_or_better
+    if adv_id in {"minecraft:adventure/throw_trident", "minecraft:adventure/totem_of_undying"}:
+        return counts.get("trident" if adv_id.endswith("trident") else "totem_of_undying", 0) >= 1
+    if adv_id == "minecraft:adventure/voluntary_exile":
+        return counts.get("ominous_bottle", 0) >= 1
+    if adv_id in {"minecraft:husbandry/allay_deliver_item_to_player", "minecraft:husbandry/allay_deliver_cake_to_note_block"}:
+        return counts.get("note_block", 0) >= 1 and counts.get("cake", 0) >= 1
+    if adv_id == "minecraft:husbandry/obtain_sniffer_egg":
+        return counts.get("sniffer_egg", 0) >= 1
     if adv_id == "minecraft:nether/ride_strider":
         return counts.get("saddle", 0) >= 1
     if adv_id in {"minecraft:nether/obtain_ancient_debris", "minecraft:nether/obtain_crying_obsidian"}:
@@ -1600,7 +1608,7 @@ def select_next_target(
                                 f"{ug_note}抵达附近后调 mc_skill_collect_drops 或 mc_get_entities(radius=16, types=['item']) "
                                 "走近地面掉落物捡回铁镐/钻石/护甲/盾牌等装备！若途中遇危险敌怪、路径不通或抵达后已无掉落物，立即止损收工，严禁恋战送双杀！]"
                             ),
-                            extra_tools=(),
+                            extra_tools=("mc_skill_collect_drops", "mc_inventory"),
                             advancement_id=None,
                         ),
                         frontier_data,
@@ -1611,7 +1619,7 @@ def select_next_target(
                 or any(k.endswith("_planks") and v >= 2 for k, v in counts.items())
                 or any(k.endswith("_log") and v >= 1 for k, v in counts.items())
             )
-            if is_dusk_or_night and not has_wood_for_pick:
+            if is_dusk_or_night and not has_wood_for_pick and not _is_cooled("night_shelter_no_surface_logs"):
                 in_underground = origin_pos is not None and float(origin_pos[1]) < 55.0
                 return (
                     CurriculumTarget(
@@ -1723,11 +1731,18 @@ def select_next_target(
         and not _is_cooled("day2_village_search")
     )
 
+    nether_ready_after_shiny = (
+        "minecraft:story/shiny_gear" in completed
+        and "minecraft:story/enter_the_nether" not in completed
+        and not _is_cooled("minecraft:story/enter_the_nether")
+        and (counts.get("diamond_pickaxe", 0) >= 1 or counts.get("netherite_pickaxe", 0) >= 1 or counts.get("diamond", 0) >= 3)
+    )
     if (
         not leash_active
         and enable_island_recon
         and has_iron_or_better
         and ("minecraft:story/shiny_gear" in completed or _is_cooled("minecraft:story/shiny_gear"))
+        and not nether_ready_after_shiny
         and not is_dusk_or_night
         and world_memory is not None
         and cur_dim == "overworld"
@@ -1823,7 +1838,7 @@ def select_next_target(
     for key, pb in CURRICULUM_PLAYBOOKS.items():
         if key.startswith("bootstrap_"):
             continue
-        if is_deep_underground and key in _SURFACE_ONLY_TARGETS:
+        if is_deep_underground and (key in _SURFACE_ONLY_TARGETS or (key == "minecraft:husbandry/make_a_sign_glow" and counts.get("glow_ink_sac", 0) < 1)):
             continue
         if is_dusk_or_night and key in _DAYTIME_SURFACE_TARGETS:
             continue
@@ -1884,8 +1899,15 @@ def select_next_target(
             if counts.get("obsidian", 0) >= 10 and counts.get("flint_and_steel", 0) >= 1:
                 enriched_pb = dataclasses.replace(enriched_pb, tier=0)
                 mem_boosted = True
-            elif counts.get("diamond_pickaxe", 0) >= 1 or counts.get("netherite_pickaxe", 0) >= 1:
-                enriched_pb = dataclasses.replace(enriched_pb, tier=1)
+            elif (
+                counts.get("diamond_pickaxe", 0) >= 1
+                or counts.get("netherite_pickaxe", 0) >= 1
+                or ("minecraft:story/shiny_gear" in completed and counts.get("diamond", 0) >= 3)
+            ):
+                enriched_pb = dataclasses.replace(
+                    enriched_pb,
+                    tier=0 if "minecraft:story/shiny_gear" in completed else 1,
+                )
                 mem_boosted = True
         if key == "minecraft:story/shiny_gear" and cur_dim == "overworld" and has_iron_or_better and is_deep_underground:
             # 人已在地下矿井且手握铁镐：直接顺势下探 Y=-54 凑 4 钻穿钻石靴，先把 75 分永久锁死，避免半途回地表送命爆装
@@ -2584,9 +2606,13 @@ class CurriculumSupervisor:
                     has_iron_pick_now = any(
                         owned_w.get(p, 0) > 0 for p in ("iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe")
                     )
-                    if not has_iron_sword_or_better and owned_w.get("iron_ingot", 0) >= (2 if has_iron_pick_now else 5):
+                    has_stick_or_wood = (
+                        owned_w.get("stick", 0) >= 1
+                        or any(k.endswith(("_log", "_stem", "_planks")) and v > 0 for k, v in owned_w.items())
+                    )
+                    if not has_iron_sword_or_better and owned_w.get("iron_ingot", 0) >= (2 if has_iron_pick_now else 5) and has_stick_or_wood:
                         eff_pre_ensure["iron_sword"] = max(int(eff_pre_ensure.get("iron_sword", 0)), 1)
-                    elif not has_any_sword and (
+                    elif not has_any_sword and has_stick_or_wood and (
                         owned_w.get("cobblestone", 0) + owned_w.get("cobbled_deepslate", 0) >= 2
                         or (cur_pos is not None and float(cur_pos[1]) >= 52.0)
                     ):
@@ -2926,6 +2952,11 @@ class CurriculumSupervisor:
                         time.monotonic() + 900.0,
                     )
                     self._day1_night_iron_eps = 0
+            if target.key == "night_shelter_no_surface_logs" and report.get("status") not in {"paused", "paused_for_world_job"}:
+                self._night_shelter_eps = int(getattr(self, "_night_shelter_eps", 0)) + 1
+                if self._night_shelter_eps >= 2:
+                    self._night_shelter_eps = 0
+                    self.cooldowns["night_shelter_no_surface_logs"] = max(self.cooldowns.get("night_shelter_no_surface_logs", 0.0), time.monotonic() + 300.0)
             if target.key == "day2_village_search" and report.get("status") not in {"paused", "paused_for_world_job"}:
                 # Allow full Day 2 daytime village search (up to 3 episodes across different sectors);
                 # stops automatically as soon as a village is found in WorldMemory OR dusk/night hits (time_of_day >= 11000).

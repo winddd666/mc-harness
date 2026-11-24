@@ -59,7 +59,7 @@ class QwenSpec:
     model_override: str | None = None
     rpm_budget_override: int | None = None
     enable_thinking: bool = False
-    max_tokens: int = 1024
+    max_tokens: int = 2048
     temperature: float = 0.0
     timeout_s: float = 135.0
     post_cancel_cooldown_s: float = 4.0

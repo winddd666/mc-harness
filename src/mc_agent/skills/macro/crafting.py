@@ -156,7 +156,10 @@ class _CraftingMixin:
         inventory = result.get("inventory")
         if (
             result.get("error") == "missing_ingredients"
-            and requested_item in _REUSABLE_CRAFT_ITEMS
+            and (
+                requested_item in _REUSABLE_CRAFT_ITEMS
+                or (bool(equip_slot) and requested_item in DEFAULT_EQUIP_SLOTS)
+            )
             and isinstance(inventory, dict)
         ):
             owned = int(inventory.get(requested_item, 0))
