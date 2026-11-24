@@ -1173,14 +1173,12 @@ class _NavigationMixin:
             dx_w = wp[0] - cur[0]
             dy_w = wp[1] - cur[1]
             dz_w = wp[2] - cur[2]
-            if dy_w == 0:
+            next_wp = ordered[index + 1] if index + 1 < len(ordered) else None
+            if dy_w == 0 or (recorded_segment and next_wp is not None):
                 detour_deadline = min(deadline if deadline is not None else math.inf, time.monotonic() + 8.0)
-                detoured, detour_error = self._walk_level_detour(wp, min_hp=min_hp_ref[0], deadline=detour_deadline)
-                if not detoured and detour_error is None and index + 1 < len(ordered):
-                    # The blocked cell can itself be a stored waypoint; try rejoining just past it.
-                    detoured, detour_error = self._walk_level_detour(
-                        ordered[index + 1], min_hp=min_hp_ref[0], deadline=detour_deadline, bypass=wp,
-                    )
+                detoured, detour_error = self._walk_waypoint_detour(
+                    wp, next_wp, level=dy_w == 0, min_hp=min_hp_ref[0], deadline=detour_deadline,
+                )
                 if detoured:
                     continue
                 if detour_error:
