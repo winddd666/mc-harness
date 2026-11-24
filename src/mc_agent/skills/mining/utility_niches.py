@@ -37,7 +37,7 @@ class _UtilityNicheMixin:
         ):
             return None
         origin = _floor_pos(status["pos"])
-        if origin[1] >= 55 or origin not in self.known_corridor_positions:
+        if origin not in self.known_corridor_positions:
             return None
         if any(
             stand[1] == origin[1] and abs(stand[0] - origin[0]) + abs(stand[2] - origin[2]) <= 2
