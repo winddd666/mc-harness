@@ -134,3 +134,72 @@ def test_return_collar_batches_safe_recorded_sections(monkeypatch, rise, case):
     else:
         assert movement[0] != collar_pos
         assert [cell for cell, _, _ in world.dig_log] == [route[2]]
+
+
+@pytest.mark.parametrize("landing", ["recorded", "airborne", "off_route", "busy", "hurt"])
+def test_climb_out_resumes_after_landing_confirmed_by_outer_walk(monkeypatch, landing):
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    route = [(step, 36 + step, 0) for step in range(34)]
+    start, end = route[0], route[-1]
+    world = _MockMineWorld(start_pos=(0.5, 36.0, 0.5), surface_y=80, dimension="overworld")
+    for x, y, z in route:
+        for dy in (0, 1, 2):
+            world.blocks[x, y + dy, z] = "air"
+    world.blocks[(3, 39, 2)] = world.blocks[(3, 40, 2)] = "air"
+    moves = []
+    landing_reads = 0
+
+    def handler(request):
+        nonlocal landing_reads
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "move_to":
+            body = json.loads(request.content)
+            moves.append(tuple(math.floor(body[axis]) for axis in "xyz"))
+            if len(moves) == 1:
+                x, y, z = route[3]
+                world.pos[:] = [x + 0.5, float(y), z + 0.5]
+                return httpx.Response(200, json={"ok": False, "error": {
+                    "code": "timeout", "message": "pathfinding timed out after 4800ms", "pos": world.pos,
+                }})
+        if endpoint != "status" or len(moves) != 1:
+            return world.handler(request)
+        landing_reads += 1
+        if landing_reads > 4 and landing == "off_route":
+            world.pos[2] = 2.5
+        body = world.handler(request).json()
+        status = body["result"]
+        status["on_ground"] = landing_reads > 4 and landing != "airborne"
+        if not status["on_ground"]:
+            status["pos"][1] += 0.2
+        elif landing == "busy":
+            status["busy"] = True
+        elif landing == "hurt":
+            status["health"] = 18
+        return httpx.Response(200, json=body)
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(kind="collar", anchor=end, parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = collar.node_id
+        engine.collar_ceiling_y = end[1]
+        engine._create_node(
+            kind="switchback", anchor=start, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "west", [end, *route[-2::-2]]), branches=[],
+        )
+        for cell in route:
+            engine._record_corridor(cell)
+        result = engine.run(action="climb_out", max_duration_s=60)
+
+    assert landing_reads >= 5
+    assert moves[0] == route[8]
+    assert not world.dig_log and not world.place_log
+    if landing == "recorded":
+        assert result["stop_reason"] == "climb_target_reached"
+        assert result["pos_after"] == [end[0] + 0.5, float(end[1]), 0.5]
+        assert moves[-1] == end and all(a[1] < b[1] for a, b in zip(moves, moves[1:]))
+    else:
+        assert moves == [route[8]]
+        assert result["climb"]["reached"] is False
+        if landing == "hurt":
+            assert result["climb"]["interrupted_by"] == "hurt"

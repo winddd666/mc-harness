@@ -12,19 +12,9 @@ from mc_agent.skills.mining._base import (
     time,
     Any,
     ApiError,
-    BLOCK_MIN_PICKAXE_TIER,
-    EXPECTED_BLOCK_DROPS,
-    PICKAXE_TIERS,
-    SHAFT_SEAL_BLOCKS,
-    _best_pickaxe_in_inv,
     _compute_empty_slots,
-    _expected_drops_for_blocks,
     _inventory_counts,
-    _inventory_counts_from_raw,
     _inventory_snapshot_and_counts,
-    _normalize_drop_name,
-    _positive_inv_delta,
-    _total_planks,
     DIRECTIONS,
     OPPOSITE_DIR,
     LEFT_RIGHT_DIRS,
@@ -433,16 +423,22 @@ class _ClimbDropsMixin:
                 if walked:
                     break
                 partial_status = self.bot.status()
-                y_part = _floor_pos(partial_status.get("pos") or [0, start_y, 0])[1]
+                partial_cell = _floor_pos(partial_status["pos"]) if partial_status.get("pos") else None
+                y_part = partial_cell[1] if partial_cell is not None else start_y
                 reached = self._climb_target_reached(partial_status, minimum_y)
                 health = partial_status.get("health")
                 hurt = walk_error == "hurt" or (isinstance(health, (int, float)) and health < hp_ref[0])
                 eligible_to_retry = (
-                    walk_error not in {"walk_time_slice", "hurt", "not_ready", "not_grounded"}
+                    walk_error not in {"walk_time_slice", "hurt", "not_ready"}
                     and deadline - time.monotonic() >= 10.0
                     and partial_status.get("on_ground", True)
                     and partial_status.get("alive") is not False and partial_status.get("ready") is not False
                     and not (partial_status.get("in_water") or partial_status.get("in_lava"))
+                    and (walk_error != "not_grounded" or (
+                        partial_cell is not None and y_part > previous_y and not partial_status.get("busy")
+                        and self._short_walk_stance_error(partial_status, hp_ref[0]) is None
+                        and self._is_recorded_shaft_position(partial_cell)
+                    ))
                 )
                 if reached or hurt or (y_part > start_y and not eligible_to_retry):
                     if reached and not hurt:
