@@ -968,17 +968,7 @@ class _PollLoopMixin:
                         result = self._run_recovery_macro(
                             status, self.combat_env.dig_cover_pocket, budget_s=self.COMBAT_COVER_POCKET_BUDGET_S,
                         )
-                        if result.get("ok") or result.get("respawned"):
-                            return result
-                        try:
-                            after = self.bot.call("status", method="GET", timeout_s=0.6, allow_reauth=False)
-                        except (ApiError, httpx.HTTPError):
-                            return result
-                        if after.get("alive") is False or (
-                            after.get("last_death") is not None and after["last_death"] != status.get("last_death")
-                        ):
-                            return {**result, "ok": False, "respawned": True, "requires_replan": True}
-                        return result
+                        return self.combat_env.confirm_cover_pocket(status, result)
 
                     def try_cover(block: tuple[int, int, int] | None) -> dict[str, Any]:
                         result = self._action("dig_cover", checked_cover)

@@ -9,6 +9,8 @@ from mc_agent.harness.guardian import GenerationGuard
 
 @pytest.mark.parametrize("scene", [
     "fast", "slow", "no_wall", "over_budget", "outer_status_late", "outer_status_timeout", "outer_status_late_respawn",
+    "inner_status_reconfirmed", "outer_status_reconfirmed", "outer_status_broken_seal", "outer_status_exit",
+    "outer_status_respawn_during_recheck",
 ])
 def test_bug203_poll_budgets_a_real_cover_pocket_through_confirmed_seal(monkeypatch, scene):
     clock = [1000.0]
@@ -24,6 +26,7 @@ def test_bug203_poll_budgets_a_real_cover_pocket_through_confirmed_seal(monkeypa
     blocks = {cell: "stone" for cell in wall_cells} if scene != "no_wall" else {}
     dug, placed, stopped = [], [], []
     status_reads_after_seal = 0
+    recovery_reads = []
 
     class CoverBot:
         def call(self, action, body=None, **kwargs):
@@ -37,12 +40,21 @@ def test_bug203_poll_budgets_a_real_cover_pocket_through_confirmed_seal(monkeypa
                 elapsed = 0.36
             if action == "status" and len(placed) == 2:
                 status_reads_after_seal += 1
+                if status_reads_after_seal == 1 and scene == "inner_status_reconfirmed":
+                    elapsed = 2.0
                 if status_reads_after_seal == 2 and scene.startswith("outer_status"):
                     if scene == "outer_status_timeout":
                         raise httpx.ReadTimeout("final status reply went missing")
                     if scene == "outer_status_late_respawn":
                         status.update(pos=[17440.5, 80, 17580.5], last_death={"t": 2})
                     elapsed = 2.0
+                if status_reads_after_seal == 3:
+                    if scene in {"outer_status_late", "outer_status_timeout"}:
+                        raise httpx.ReadTimeout("recovery status reply went missing")
+                    if scene == "outer_status_broken_seal":
+                        del blocks[placed[1]]
+                    if scene == "outer_status_exit":
+                        status["pos"] = origin
             timeout = kwargs["timeout_s"]
             clock[0] += min(elapsed, timeout)
             if elapsed > timeout:
@@ -58,7 +70,12 @@ def test_bug203_poll_budgets_a_real_cover_pocket_through_confirmed_seal(monkeypa
             if action == "get_entities":
                 return {"entities": [shooter]}
             if action == "get_block":
-                return {"name": blocks.get(tuple(body["pos"]), "air")}
+                cell = tuple(body["pos"])
+                if status_reads_after_seal >= (2 if scene == "inner_status_reconfirmed" else 3) and cell in placed:
+                    recovery_reads.append(cell)
+                    if scene == "outer_status_respawn_during_recheck":
+                        status.update(pos=[17440.5, 80, 17580.5], last_death={"t": 2})
+                return {"name": blocks.get(cell, "air")}
             if action == "dig":
                 cell = tuple(body["pos"])
                 dug.append(cell)
@@ -79,7 +96,8 @@ def test_bug203_poll_budgets_a_real_cover_pocket_through_confirmed_seal(monkeypa
     incident = guard.poll()
     cover = next(action for action in incident["actions"] if action["action"] == "dig_cover")
     completed = next(e for e in events if e["type"] == "guardian.action.completed" and e["action"] == "dig_cover")
-    assert cover["ok"] is (scene in {"fast", "slow"})
+    reconfirmed = scene.endswith("_reconfirmed")
+    assert cover["ok"] is (scene in {"fast", "slow"} or reconfirmed)
     assert dug == ([] if scene == "no_wall" else wall_cells[:2])
     entry = [(17453, 75, 17595), (17453, 76, 17595)]
     assert placed == ([] if scene in {"no_wall", "over_budget"} else entry)
@@ -89,6 +107,13 @@ def test_bug203_poll_budgets_a_real_cover_pocket_through_confirmed_seal(monkeypa
         assert (completed["duration"] > 3.5) is (scene == "slow")
         assert completed["duration"] < 6.0
         assert not stopped
+    elif reconfirmed:
+        assert recovery_reads == entry
+        result = cover["result"]
+        assert result["sealed"] == [True, True] and result["footing_confirmed"] is True
+        assert result["pos_after"] == pocket and result["footing_confirmed_after_timeout"] is True
+        assert result["partial"] is False and not stopped
+        assert all(action["action"] != "combat_or_flee" for action in incident["actions"])
     elif scene == "over_budget":
         assert cover["result"]["reason"] == "time_budget" and cover["result"]["partial"] is True
         assert 6.0 <= completed["duration"] < 6.7
@@ -100,10 +125,15 @@ def test_bug203_poll_budgets_a_real_cover_pocket_through_confirmed_seal(monkeypa
         assert result["partial"] and result["requires_replan"] and result["phase"] == "verify_footing"
         assert result["footing_confirmed"] is False and result["pos_after"] is None
         assert result["reason"] == ("pocket_status_unconfirmed" if scene == "outer_status_timeout" else "time_budget")
-        assert bool(result.get("respawned")) is (scene == "outer_status_late_respawn")
-        if scene == "outer_status_late_respawn":
+        respawned = scene in {"outer_status_late_respawn", "outer_status_respawn_during_recheck"}
+        assert bool(result.get("respawned")) is respawned
+        if respawned:
             assert "death_or_connection_changed" in incident["reasons"]
             assert all(action["action"] != "combat_or_flee" for action in incident["actions"])
+        if scene in {"outer_status_broken_seal", "outer_status_respawn_during_recheck"}:
+            assert recovery_reads == entry
+        else:
+            assert not recovery_reads
         assert not stopped
     else:
         assert cover["result"]["reason"] == "no_solid_wall"

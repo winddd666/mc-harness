@@ -156,6 +156,68 @@ class CombatEnv(
             and all(status.get(key) == before.get(key) for key in ("last_death", "dimension"))
         )
 
+    def confirm_cover_pocket(self, before: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+        """Verify a sealed wall pocket again if only the final footing read timed out."""
+        if result.get("ok") or result.get("respawned"):
+            return result
+        deadline = time.monotonic() + 1.0
+        after = self._safe_status(timeout_s=0.6)
+        if _respawned_since(before, after):
+            return {**result, "ok": False, "respawned": True, "requires_replan": True}
+        if (
+            result.get("mode") != "cover_pocket" or result.get("sealed") != [True, True]
+            or result.get("footing_confirmed") is not False
+            or (result.get("phase") != "verify_footing" and result.get("reason") != "pocket_status_unconfirmed")
+        ):
+            return result
+        pocket, entry = result.get("pocket"), result.get("entry")
+        filler = _clean_block_name(result.get("filler"))
+        if not (_is_full_cover_block(filler) or filler.endswith("_stem")) or not all(
+            isinstance(pair, (list, tuple)) and len(pair) == 2
+            and all(isinstance(cell, (list, tuple)) and len(cell) == 3 and all(type(v) is int for v in cell) for cell in pair)
+            for pair in (pocket, entry)
+        ):
+            return result
+        foot_x, foot_y, foot_z = pocket[0]
+        entry_x, entry_y, entry_z = entry[0]
+        if (
+            tuple(pocket[1]) != (foot_x, foot_y + 1, foot_z) or tuple(entry[1]) != (entry_x, entry_y + 1, entry_z)
+            or entry_y != foot_y or abs(entry_x - foot_x) + abs(entry_z - foot_z) != 1
+        ):
+            return result
+
+        def in_pocket(status: dict[str, Any]) -> bool:
+            pos, health = status.get("pos"), status.get("health")
+            return bool(
+                before.get("dimension") and isinstance(pos, (list, tuple)) and len(pos) >= 3
+                and all(type(v) in (int, float) and math.isfinite(v) for v in pos[:3])
+                and isinstance(health, (float, int)) and health > 0 and not status.get("submerged")
+                and self._on_same_footing({**before, "pos": pos}, status)
+                and (math.floor(pos[0]), math.floor(pos[1] + 0.05), math.floor(pos[2])) == (foot_x, foot_y, foot_z)
+            )
+
+        if not in_pocket(after):
+            return result
+        self.invalidate_block_cache()
+        try:
+            if not all(self._get_block_name(*cell, strict=True, deadline=deadline - 0.25) == filler for cell in entry):
+                return result
+        except _TerrainProbeExpired:
+            return result
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return result
+        confirmed = self._safe_status(timeout_s=min(0.25, remaining))
+        if _respawned_since(before, confirmed):
+            return {**result, "ok": False, "respawned": True, "requires_replan": True}
+        if time.monotonic() >= deadline or not in_pocket(confirmed) or not self._on_same_footing(after, confirmed):
+            return result
+        receipt = {key: value for key, value in result.items() if key not in {"reason", "phase", "error"}}
+        return {
+            **receipt, "ok": True, "requires_replan": False, "partial": False, "pos_after": confirmed["pos"],
+            "footing_confirmed": True, "footing_confirmed_after_timeout": True,
+        }
+
 
     def flee_with_knockback_recheck(
         self, threat_pos: Sequence[float] | None, *, airborne: dict[str, Any] | None,
