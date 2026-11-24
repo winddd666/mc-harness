@@ -249,6 +249,89 @@ class CombatEnv(
         return {"ok": False, "reason": "no_safe_snow_exit"}
 
 
+    def _attack_once_in_place(
+        self, target_id: int, weapon: str | None, *, action: str = "cornered_melee_strike",
+        stop_on_hurt: bool = False, timeout_ms: int = 300,
+    ) -> dict[str, Any]:
+        try:
+            result = self.bot.call(
+                "attack",
+                {
+                    "entity_id": target_id, "max_hits": 1, "timeout": timeout_ms, "interval_ms": 100,
+                    "stop_on": ["hurt", "death"] if stop_on_hurt else ["death"], "chase": False, "feedback": True,
+                },
+                timeout_s=max(0.9, timeout_ms / 1000 + 0.35),
+                allow_reauth=False,
+            )
+        except ApiError as err:
+            return {"action": action, "ok": False, "code": err.code}
+        return {
+            "action": action, "entity_id": target_id, "weapon": weapon,
+            "ok": bool(result.get("killed") or attack_feedback_hits(result)), "killed": bool(result.get("killed")),
+            **({"hit_log": result["hit_log"]} if isinstance(result.get("hit_log"), list) else {}),
+        }
+
+    def _follow_up_after_melee_kill(
+        self, before: dict[str, Any], after: dict[str, Any], actions: list[dict[str, Any]], *, deadline: float,
+    ) -> dict[str, Any]:
+        """Use the remaining combat budget for one melee hit against a confirmed survivor."""
+        if not actions or actions[-1].get("action") != "melee_attack" or actions[-1].get("killed") is not True:
+            return after
+        nearest, held, health = after.get("nearest_hostile"), after.get("held"), after.get("health")
+        if (
+            time.monotonic() + 2.0 >= deadline
+            or not isinstance(nearest, dict) or not isinstance(held, dict)
+            or not isinstance(health, (int, float)) or health < 14.0
+            or after.get("blocking") or after.get("submerged")
+            or not self._on_same_footing({**before, "pos": after.get("pos")}, after)
+        ):
+            return after
+        target_id, distance = nearest.get("id"), nearest.get("dist")
+        name, weapon = _clean_block_name(nearest.get("name")), _clean_block_name(held.get("name"))
+        reach = 1.8
+        if (
+            type(target_id) is not int or target_id == actions[-1].get("entity_id")
+            or name not in LONE_COUNTERKILL_MOBS or weapon not in MELEE_WEAPON_ORDER
+            or not isinstance(distance, (int, float)) or not 0 <= distance <= reach
+        ):
+            return after
+        try:
+            scan = self.bot.call("get_entities", {"radius": 8, "types": ["hostile"]}, timeout_s=0.35, allow_reauth=False)
+        except (ApiError, httpx.HTTPError):
+            return after
+        if not isinstance(scan, dict) or scan.get("partial") or scan.get("truncated") or scan.get("complete") is False:
+            return after
+        entities = scan.get("entities")
+        if not isinstance(entities, list) or any(not isinstance(entity, dict) for entity in entities):
+            return after
+        live = [entity for entity in entities if entity.get("alive") is not False]
+        if len(live) != 1 or live[0].get("id") != target_id or live[0].get("blocked_by_wall") is not False:
+            return after
+        point = live[0].get("pos")
+        if (
+            _clean_block_name(live[0].get("name")) != name or not isinstance(point, (list, tuple)) or len(point) < 3
+            or not all(type(coord) in (int, float) and math.isfinite(coord) for coord in point[:3])
+        ):
+            return after
+        current = self._safe_status({**after, "ready": False}, timeout_s=0.25)
+        nearest = current.get("nearest_hostile")
+        distance = nearest.get("dist") if isinstance(nearest, dict) else None
+        # Allow the held weapon to recover from the swing that just killed the first mob.
+        strike_timeout_ms = 850 if weapon.endswith("_sword") else 1350
+        if (
+            time.monotonic() + strike_timeout_ms / 1000 + 0.75 >= deadline or not self._on_same_footing(after, current)
+            or current.get("health") != health or current.get("held") != held
+            or current.get("blocking") or current.get("submerged")
+            or not isinstance(nearest, dict) or nearest.get("id") != target_id or nearest.get("blocked_by_wall") is True
+            or not isinstance(distance, (int, float)) or not 0 <= distance <= reach
+            or math.dist(current["pos"][:3], point[:3]) > reach
+        ):
+            return current
+        actions.append(self._attack_once_in_place(
+            target_id, weapon, action="followup_melee_attack", stop_on_hurt=True, timeout_ms=strike_timeout_ms,
+        ))
+        return self._safe_status({**current, "ready": False}, timeout_s=0.25)
+
     def _cornered_zombie_weapon(self, status: dict[str, Any], target_id: int) -> str | None:
         held = status.get("held")
         distance = status["nearest_hostile"].get("dist")

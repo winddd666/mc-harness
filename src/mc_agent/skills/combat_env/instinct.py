@@ -477,34 +477,9 @@ class SubcorticalInstinctController:
         ):
             return None
         if 0 <= self._entity_dist(status.get("pos"), nearest) <= reach:
-            return self._attack_once_in_place(env, target_id, self._equip_best_weapon_and_shield(env, counts, False, held_name))
+            return env._attack_once_in_place(target_id, self._equip_best_weapon_and_shield(env, counts, False, held_name))
         weapon = env._cornered_zombie_weapon(status, target_id) if visible_piglin is None else None
-        return self._attack_once_in_place(env, target_id, weapon) if weapon is not None else None
-
-    @staticmethod
-    def _attack_once_in_place(env: CombatEnv, target_id: int, weapon: str | None) -> dict[str, Any]:
-        try:
-            result = env.bot.call(
-                "attack",
-                {
-                    "entity_id": target_id,
-                    "max_hits": 1,
-                    "timeout": 300,
-                    "interval_ms": 100,
-                    "stop_on": ["death"],
-                    "chase": False,
-                    "feedback": True,
-                },
-                timeout_s=0.9,
-                allow_reauth=False,
-            )
-        except ApiError as err:
-            return {"action": "cornered_melee_strike", "ok": False, "code": err.code}
-        return {
-            "action": "cornered_melee_strike", "entity_id": target_id, "weapon": weapon,
-            "ok": bool(result.get("killed") or attack_feedback_hits(result)), "killed": bool(result.get("killed")),
-            **({"hit_log": result["hit_log"]} if isinstance(result.get("hit_log"), list) else {}),
-        }
+        return env._attack_once_in_place(target_id, weapon) if weapon is not None else None
 
     def _verify_warden_clearance(
         self, env: CombatEnv, before: dict[str, Any], after: dict[str, Any],
@@ -1643,7 +1618,11 @@ class SubcorticalInstinctController:
 
         # 4) Check for a surviving attacker before handing back control or eating.
         st_post = env._safe_status({"ready": False} if mode == "life_unavailable" else st)
-        if mode == "shield_rush_ranged" and st_post.get("in_lava") and not self._combat_life_lost(st, st_post):
+        if mode == "counter_killed" and not has_shield:
+            st_post = env._follow_up_after_melee_kill(st, st_post, actions, deadline=deadline)
+            if self._combat_life_lost(st, st_post):
+                mode = "life_unavailable"
+        if mode in {"counter_killed", "shield_rush_ranged"} and st_post.get("in_lava") and not self._combat_life_lost(st, st_post):
             return env._lava_combat_outcome(actions)
         if mode in {"water_surface", "water_surface_abort"} and self._combat_life_lost(st, st_post):
             mode = "life_unavailable"

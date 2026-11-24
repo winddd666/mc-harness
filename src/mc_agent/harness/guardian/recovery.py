@@ -1130,7 +1130,7 @@ class _RecoveryMixin:
                         or not has_weapon_in_hand(current)
                     ):
                         return {"ok": False, "reason": "opening_unconfirmed"}
-                    return controller._attack_once_in_place(self.combat_env, target_id, weapon)
+                    return self.combat_env._attack_once_in_place(target_id, weapon)
             except _RecoveryBudgetExceeded:
                 self._stop_after_recovery_timeout()
                 return {"ok": False, "reason": "time_budget"}
