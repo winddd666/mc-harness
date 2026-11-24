@@ -2845,9 +2845,19 @@ class CurriculumSupervisor:
                                 preempted_by_key=pkey,
                             )
 
-            if target.key == "island_recon_sweep" and report.get("status") in {"answered", "goal_satisfied"}:
-                # BUG-102: only mark recon completed on clean completion, not on mid-sweep limit_reached/timeout
+            if target.key == "island_recon_sweep" and report.get("status") not in {"paused", "paused_for_world_job"}:
+                # Cap island_recon_sweep to 1 episode even on limit_reached/timeout so it never starves diamond diving.
                 self.recon_completed = True
+                self.cooldowns["island_recon_sweep"] = max(
+                    self.cooldowns.get("island_recon_sweep", 0.0),
+                    time.monotonic() + 1200.0,
+                )
+            if target.key == "day1_night_iron_prep" and report.get("status") not in {"paused", "paused_for_world_job"}:
+                # Cap Day-1 night iron prep to 1 episode after iron_pickaxe so underground bots advance to Y=-54 diamonds.
+                self.cooldowns["day1_night_iron_prep"] = max(
+                    self.cooldowns.get("day1_night_iron_prep", 0.0),
+                    time.monotonic() + 900.0,
+                )
             if target.key == "day2_village_search" and report.get("status") not in {"paused", "paused_for_world_job"}:
                 # Allow full Day 2 daytime village search (up to 3 episodes across different sectors);
                 # stops automatically as soon as a village is found in WorldMemory OR dusk/night hits (time_of_day >= 11000).
