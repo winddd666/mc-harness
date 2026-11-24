@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,6 +26,8 @@ from ._base import (
 _AIR = {"air", "cave_air", "void_air"}
 _CARDINAL = ((1, 0), (0, 1), (-1, 0), (0, -1))
 _DRY_WALK = PASSABLE_WALK_BLOCKS - {"water", "flowing_water", "lava", "flowing_lava"}
+_SAFE_WORKBENCH_WALK = _DRY_WALK.difference(HAZARD_BLOCK_TYPES)
+_MAX_WORKBENCH_ROUTE_STEPS = 8
 _POCKET_TERRAIN = {
     *STAIR_FILLER_BLOCKS, "grass_block", "coarse_dirt", "podzol", "sandstone", "red_sandstone", "calcite",
 }
@@ -50,6 +53,96 @@ class _WorkbenchPlacement:
 
 
 class _WorkbenchMixin:
+    def _mining_in_dimension(self, status: dict[str, Any]) -> Any | None:
+        engine = self._mining_dfs
+        return engine if engine is not None and engine.matches_dimension(status) else None
+
+    @staticmethod
+    def _recorded_workbench_clearance(engine: Any, cell: tuple[int, int, int]) -> bool:
+        x, y, z = cell
+        return (
+            cell in engine.known_corridor_positions or cell in engine.ledger.known_corridor_positions
+            or engine._is_recorded_shaft_position(cell)
+            or engine._is_recorded_shaft_position((x, y - 1, z))
+        )
+
+    def _requires_safe_workbench_site(self, status: dict[str, Any]) -> bool:
+        pos = status.get("pos")
+        if not pos:
+            return False
+        if pos[1] < 55:
+            return True
+        engine = self._mining_in_dimension(status)
+        return engine is not None and self._recorded_workbench_clearance(engine, tuple(map(math.floor, pos[:3])))
+
+    def _confirmed_mining_in_dimension(self, before: dict[str, Any]) -> Any | None:
+        engine = self._mining_in_dimension(before)
+        if engine is None:
+            return None
+        try:
+            after = self.bot.call("status", method="GET", timeout_s=1.0)
+        except (ApiError, httpx.HTTPError, _SkillDeadline):
+            return None
+        return engine if self._mining_in_dimension(after) is engine else None
+
+    def _record_utility_in_ledger(self, block_name: str, pos: Any, status: dict[str, Any]) -> None:
+        if isinstance(pos, (list, tuple)) and len(pos) >= 3 and (engine := self._confirmed_mining_in_dimension(status)):
+            engine.ledger.record_utility(block_name, [int(v) for v in pos[:3]])
+
+    def _navigate_to_distant_table(
+        self, table_pos: list[int], *, cur_hp: float = 20.0,
+        expected_dimension: str | None = None, verify_and_record: bool = False,
+    ) -> bool:
+        tx, ty, tz = table_pos
+        center = (tx + 0.5, ty + 0.5, tz + 0.5)
+        try:
+            status = self.bot.status()
+        except ApiError:
+            status = {}
+        dimension = expected_dimension or status.get("dimension")
+
+        def in_dimension(observation: dict[str, Any]) -> bool:
+            raw = observation.get("dimension")
+            return not dimension or bool(raw and normalize_dimension(raw) == normalize_dimension(dimension))
+
+        def near(observation: dict[str, Any], radius: float) -> bool:
+            pos = observation.get("pos")
+            return bool(pos and math.dist(pos[:3], center) <= radius)
+
+        if not in_dimension(status):
+            return False
+        engine = self._mining_in_dimension(status)
+        if engine is not None:
+            if verify_and_record and _cached_block_name(self.bot, tx, ty, tz) == "crafting_table":
+                if self._confirmed_mining_in_dimension(status) is not engine:
+                    return False
+                engine.ledger.record_utility("crafting_table", table_pos)
+            nearest = min(engine.nodes.values(), key=lambda node: math.dist(node.anchor, table_pos), default=None)
+            if nearest is not None and math.dist(nearest.anchor, table_pos) <= 16.0 and not near(status, 3.8):
+                try:
+                    _, reason = engine._navigate_to_node(nearest.node_id, min_hp_ref=[cur_hp])
+                    if reason == "shaft_dimension_changed":
+                        return False
+                    status = self.bot.status()
+                except ApiError:
+                    status = {}
+                if not in_dimension(status):
+                    return False
+        if near(status, 3.8):
+            return True
+        try:
+            self.bot.call("move_to", {"x": center[0], "y": ty, "z": center[2], "range": 2.2})
+        except ApiError:
+            try:
+                self.bot.call("move_to", {"x": center[0], "z": center[2], "range": 2.2})
+            except ApiError:
+                pass
+        try:
+            after = self.bot.status()
+        except ApiError:
+            return False
+        return in_dimension(after) and near(after, 4.8)
+
     def _corridor_side_recess(self, origin: list[float]) -> tuple[list[int] | None, bool]:
         """Locate an enclosed recess beside a through corridor, or identify a closed narrow lane."""
         x, y, z = (math.floor(v) for v in origin[:3])
@@ -93,7 +186,7 @@ class _WorkbenchMixin:
     def _underground_utility_site(self, status: dict[str, Any]) -> tuple[list[int] | None, bool]:
         pos = status.get("pos")
         if (
-            not pos or pos[1] >= 55 or status.get("on_ground") is not True
+            not self._requires_safe_workbench_site(status) or status.get("on_ground") is not True
             or status.get("in_water") or status.get("in_lava")
         ):
             return None, False
@@ -130,12 +223,21 @@ class _WorkbenchMixin:
                 owner._local_workbench_placements = pending
         return pending
 
-    def _furnace_blocks_passage(self, cell: tuple[int, int, int], cache: dict[tuple[int, int, int], str]) -> bool:
+    def _unsettled_workbench(self, stance: tuple[Any, ...] | None, carried: int) -> dict[str, Any] | None:
+        placements = self._workbench_placements()
+        previous = placements.get(stance)
+        if previous is None:
+            return None
+        if previous.after is not None and previous.after < previous.before <= carried:
+            del placements[stance]
+            return None
+        return previous.retry_required()
+
+    def _furnace_blocks_passage(
+        self, cell: tuple[int, int, int], cache: dict[tuple[int, int, int], str],
+    ) -> bool:
         # Match the candidate's layout. The bot can be standing at a bend or a dead end.
         x, y, z = cell
-        if self._mining_dfs is not None and cell in self._mining_dfs.ledger.known_corridor_positions:
-            return True
-
         def walkable(dx: int, dz: int, *, confirmed: bool) -> bool:
             allowed = _DRY_WALK if confirmed else _DRY_WALK | {"unknown"}
             if any(_cached_block_name(self.bot, x + dx, y + h, z + dz, cache) not in allowed for h in (0, 1)):
@@ -188,10 +290,13 @@ class _WorkbenchMixin:
         protected = {tuple(job["pos"]) for job in jobs if job["remaining"] > 0} | self.protected_positions
         cache: dict[tuple[int, int, int], str] = {}
         terrain = CombatEnv(self.bot)
+        engine = self._mining_in_dimension(status)
         carve = None
         for target in targets:
             tx, ty, tz = target
             if (tx, tz) in occupied or tuple(target) in protected:
+                continue
+            if engine is not None and self._recorded_workbench_clearance(engine, (tx, ty, tz)):
                 continue
             if self.geofence and self.geofence.check_point(tx + 0.5, tz + 0.5, action="mc_place"):
                 continue
@@ -199,6 +304,8 @@ class _WorkbenchMixin:
             if floor == "unknown" or floor in HAZARD_BLOCK_TYPES or not _is_solid_ground(floor):
                 continue
             block = _cached_block_name(self.bot, *target, cache)
+            if y >= 55 and block not in _AIR:
+                continue
             if ty > y and (
                 block not in _AIR or _cached_block_name(self.bot, tx, ty + 1, tz, cache) not in _POCKET_TERRAIN | {"bedrock"}
             ):
@@ -215,8 +322,115 @@ class _WorkbenchMixin:
                 carve = target, block
         return carve
 
-    def _place_safe_underground_furnace(self, status: dict[str, Any]) -> list[int] | None:
-        site = self._local_workbench_site(status, furnace=True)
+    def _dry_workbench_step(
+        self, cell: tuple[int, int, int], cache: dict[tuple[int, int, int], str],
+    ) -> bool:
+        x, y, z = cell
+        if self.geofence and self.geofence.check_point(x + 0.5, z + 0.5, action="mc_move_to"):
+            return False
+        floor = _cached_block_name(self.bot, x, y - 1, z, cache)
+        return (
+            floor != "unknown" and floor not in HAZARD_BLOCK_TYPES and _is_solid_ground(floor)
+            and all(_cached_block_name(self.bot, x, y + h, z, cache) in _SAFE_WORKBENCH_WALK for h in (0, 1))
+        )
+
+    def _recorded_workbench_route(
+        self, status: dict[str, Any], origin: tuple[int, int, int], engine: Any, *, furnace: bool,
+    ) -> tuple[tuple[int, int, int], ...]:
+        # Recesses prepared by DFS are on a confirmed level lane.
+        stands = {stand for stand, _ in engine.ledger.utility_niches}
+        collar = engine.nodes.get(engine.collar_node_id)
+        if collar is not None:
+            stands.add(collar.anchor)
+        if not any(stand != origin and stand[1] == origin[1]
+                   and math.dist(origin, stand) <= _MAX_WORKBENCH_ROUTE_STEPS for stand in stands):
+            return ()
+        cells = engine.known_corridor_positions | engine.ledger.known_corridor_positions
+        if origin not in cells:
+            return ()
+        pending = deque([(origin, ())])
+        seen = {origin}
+        cache: dict[tuple[int, int, int], str] = {}
+        while pending:
+            cell, route = pending.popleft()
+            x, y, z = cell
+            if route and cell in stands:
+                site = self._local_workbench_site({**status, "pos": [x + 0.5, y, z + 0.5]}, furnace=furnace)
+                if site is not None and site[1] in _AIR:
+                    return route
+            if len(route) == _MAX_WORKBENCH_ROUTE_STEPS:
+                continue
+            for dx, dz in _CARDINAL:
+                step = (x + dx, y, z + dz)
+                if step in seen or step not in cells:
+                    continue
+                seen.add(step)
+                if self._dry_workbench_step(step, cache):
+                    pending.append((step, (*route, step)))
+        return ()
+
+    def _workbench_site_with_backtrack(
+        self, status: dict[str, Any], *, furnace: bool = False,
+    ) -> tuple[dict[str, Any], tuple[list[int], str] | None]:
+        site = self._local_workbench_site(status, furnace=furnace)
+        stance = self._workbench_stance(status)
+        engine = self._mining_in_dimension(status)
+        if site is not None or stance is None or engine is None:
+            return status, site
+        origin = stance[2:]
+        route = self._recorded_workbench_route(status, origin, engine, furnace=furnace)
+        for step in route:
+            if not self._dry_workbench_step(step, {}):
+                return status, None
+            current = self.bot.status()
+            if (current.get("busy") or self._mining_in_dimension(current) is not engine
+                    or self._workbench_stance(current) != (*stance[:2], *origin)):
+                return current, None
+            x, y, z = step
+            moved = self.bot.call(
+                "move_to",
+                {"x": x + 0.5, "y": y, "z": z + 0.5, "range": 0.35, "timeout": 1500, "stop_on": ["hurt", "death"]},
+                timeout_s=2.0,
+            )
+            status = self.bot.status()
+            before_hp, after_hp = current.get("health"), status.get("health")
+            hurt = isinstance(before_hp, (int, float)) and isinstance(after_hp, (int, float)) and after_hp < before_hp
+            if (moved.get("interrupted_by") or self._mining_in_dimension(status) is not engine
+                    or hurt or self._workbench_stance(status) != (*stance[:2], *step)):
+                return status, None
+            origin = step
+        if route:
+            site = self._local_workbench_site(status, furnace=furnace)
+            if site is not None and site[1] in _AIR:
+                return status, site
+        return status, None
+
+    def _nearby_remembered_workstation(self, status: dict[str, Any], block: str) -> list[int] | None:
+        origin = status.get("pos")
+        if self.world_memory is None or not status.get("dimension") or not origin:
+            return None
+        dim = normalize_dimension(status["dimension"])
+        reach = 3.2 if block == "crafting_table" else 3.5
+        for candidate in self.world_memory.query_pois([block], origin=origin, dim=dim, limit=3):
+            pos = candidate["pos"]
+            center = (pos[0] + 0.5, pos[1] + 0.5, pos[2] + 0.5)
+            if math.dist(origin[:3], center) > reach:
+                continue
+            if (_cached_block_name(self.bot, *pos) == block
+                    and CombatEnv(self.bot).has_los(origin, center, dst_height=0.0)["clear"]):
+                current = self.bot.status()
+                if (current.get("dimension") and normalize_dimension(current["dimension"]) == dim
+                        and current.get("alive") is not False and current.get("last_death") == status.get("last_death")
+                        and current.get("pos") == origin):
+                    return pos
+                return None
+        return None
+
+    def _place_safe_underground_furnace(
+        self, status: dict[str, Any], *, site: tuple[list[int], str] | None = None,
+    ) -> list[int] | None:
+        if site is None:
+            site = self._local_workbench_site(status, furnace=True)
         if site is None:
             return None
         pos, before = site
@@ -257,7 +471,7 @@ class _WorkbenchMixin:
             raise
 
     def _place_local_workbench(
-        self, stance: tuple[Any, ...], site: tuple[list[int], str], temporary_tables: list[list[int]],
+        self, stance: tuple[Any, ...], site: tuple[list[int], str], temporary_tables: list[list[int]] | None,
     ) -> dict[str, Any]:
         pos, block = site
         observed = _cached_block_name(self.bot, *pos)
@@ -282,13 +496,14 @@ class _WorkbenchMixin:
             return attempt.retry_required()
         attempt.observed_block = _cached_block_name(self.bot, *pos)
         attempt.after = _inventory_counts(self.bot).get("crafting_table", 0)
-        if self._workbench_stance(self.bot.status()) != stance:
+        status = self.bot.status()
+        if self._workbench_stance(status) != stance:
             return attempt.retry_required()
         if (
             attempt.reported_pos in (None, pos) and attempt.observed_block == "crafting_table"
             and attempt.before - attempt.after == 1
         ):
-            self._remember_crafting_table_placement(pos, temporary_tables)
+            self._remember_crafting_table_placement(pos, temporary_tables, status)
             return {"ok": True, "reused": False, "pos": pos, "verified_temporary": True}
         if attempt.reported_pos in (None, pos) and attempt.observed_block in _AIR and attempt.after == attempt.before:
             del records[stance]

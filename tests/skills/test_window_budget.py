@@ -134,8 +134,8 @@ def test_window_keeps_confirmed_furnace_take_receipts_and_bookkeeping(monkeypatc
 
     if write_result == "complete":
         assert take["ok"] and take["result"]["done"] == done
-        assert requests == ["view", "act", "status"]
+        assert requests == ["view", "status", "act", "status"]
     else:
         assert not take["ok"] and take["error"]["code"] == "action_timeout"
         assert take["error"]["done"] == done and take["action_released"] and take["requires_replan"]
-        assert requests == ["view", "act", "status", "stop"]
+        assert requests == ["view", "status", "act", "status", "stop"]

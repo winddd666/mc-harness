@@ -104,6 +104,8 @@ class _SmeltingMixin:
                 if pos not in existing:
                     existing.append(pos)
         existing.sort(key=lambda p: math.dist(p, st.get("pos") or [0, 64, 0]))
+        if not existing and (remembered := self._nearby_remembered_workstation(st, "furnace")):
+            existing.append(remembered)
 
         furnaces: list[dict[str, Any]] = []
         placed_new: list[list[int]] = []
@@ -111,10 +113,13 @@ class _SmeltingMixin:
             for pos in existing[:desired_k]:
                 furnaces.append({"pos": pos, "source": "existing"})
             need_new = max(0, desired_k - len(furnaces))
-            site_blocked = (
-                need_new > 0 and (st.get("pos") or [0, 64, 0])[1] < 55
-                and self._local_workbench_site(st, furnace=True) is None
-            )
+            site_blocked = False
+            if need_new > 0 and self._requires_safe_workbench_site(st):
+                if existing:
+                    site_blocked = self._local_workbench_site(st, furnace=True) is None
+                else:
+                    st, site = self._workbench_site_with_backtrack(st, furnace=True)
+                    site_blocked = site is None
             if need_new > 0 and not site_blocked:
                 # keep >=16 cobblestone after crafting furnaces
                 cobble = int(counts.get("cobblestone", 0))
@@ -236,7 +241,7 @@ class _SmeltingMixin:
     def _place_furnace_near(self, placed: list[list[int]]) -> list[int] | None:
         st = self.bot.status()
         p = st.get("pos") or [0, 64, 0]
-        if p[1] < 55:
+        if self._requires_safe_workbench_site(st):
             return self._place_safe_underground_furnace(st)
         bx, by, bz = math.floor(float(p[0])), math.floor(float(p[1])), math.floor(float(p[2]))
         offsets = [(1, 0), (-1, 0), (0, 1), (0, -1), (2, 0), (0, 2), (-2, 0), (0, -2)]
@@ -491,32 +496,67 @@ class _SmeltingMixin:
         return taken
 
 
-    def record_window_furnace_take(self, pos: list[int], receipt: dict[str, Any]) -> None:
-        """Credit confirmed manual output transfers at a tracked furnace."""
-        window = receipt.get("window")
-        done = receipt.get("done")
-        if not isinstance(window, dict) or _clean_block(window.get("window")) != "furnace" or not isinstance(done, list):
-            return
-        taken = self._confirmed_furnace_output(done)
-        if not taken or not any(
-            job["pos"] == pos and job["output_item"] in taken
-            for job in self._get_world_memory().get_conversion_jobs()
-        ):
-            return
+    def _window_furnace_identity(self) -> tuple[str, Any] | None:
         try:
-            dimension = self.bot.call("status", method="GET", timeout_s=1.0).get("dimension")
-        except (ApiError, httpx.HTTPError):
+            status = self.bot.call("status", method="GET", timeout_s=1.0)
+        except (ApiError, httpx.HTTPError, _SkillDeadline):
+            return None
+        raw = status.get("dimension")
+        if not isinstance(raw, str) or not raw.strip() or status.get("alive") is False or status.get("ready") is False:
+            return None
+        return normalize_dimension(raw), status.get("last_death")
+
+    def window_furnace_identity_before(self, target: dict[str, Any], ops: Any) -> tuple[str, Any] | None:
+        pos = target.get("pos")
+        if not isinstance(ops, list) or (pos is None and _clean_block(target.get("block")) != "furnace"):
+            return None
+        may_load = any(isinstance(op, dict) and op.get("op") == "put" and op.get("to") == "input"
+                       and _clean_block(op.get("item")) in SMELT_OUTPUTS for op in ops)
+        may_take = any(isinstance(op, dict) and op.get("op") == "take" and op.get("from") == "output" for op in ops)
+        if may_load or (may_take and any(
+            pos is None or job["pos"] == pos for job in self._get_world_memory().get_conversion_jobs()
+        )):
+            return self._window_furnace_identity()
+        return None
+
+    def record_window_furnace_transfer(
+        self, target: dict[str, Any], receipt: dict[str, Any], before: tuple[str, Any] | None,
+    ) -> None:
+        if before is None or not isinstance(done := receipt.get("done"), list) or not done:
             return
-        if not dimension:
+        window = receipt.get("window")
+        metadata = window if isinstance(window, dict) else {}
+        reported_target = metadata.get("target")
+        reported_pos = receipt.get("pos") or metadata.get("pos") or (
+            reported_target.get("pos") if isinstance(reported_target, dict) else None
+        )
+        pos = target.get("pos") or reported_pos
+        if not isinstance(pos, list) or len(pos) != 3 or any(type(v) is not int for v in pos):
             return
-        dim = normalize_dimension(dimension)
-        self._settle_furnace_output(pos, dim, taken)
-        for item, amount in taken.items():
-            key = (dim, tuple(pos), item)
-            if key in self._pending_furnace_takes:
-                inventory_before, output_before = self._pending_furnace_takes[key]
-                # A later reconciliation must only credit the earlier unconfirmed transfer.
-                self._pending_furnace_takes[key] = (inventory_before + amount, output_before)
+        if reported_pos is not None and reported_pos != pos:
+            return
+        name = _clean_block(metadata.get("window") if isinstance(window, dict) else window)
+        if not name:
+            try:
+                block = self.bot.call("get_block", {"pos": pos}, timeout_s=1.0)
+            except (ApiError, httpx.HTTPError, _SkillDeadline):
+                return
+            name = _clean_block(block.get("name") or block.get("block"))
+        if name != "furnace" or self._window_furnace_identity() != before:
+            return
+        dim, _ = before
+        # Apply receipts in server order so a take cannot settle a batch loaded later.
+        for step in done:
+            if self._confirmed_furnace_load(step):
+                self._record_sync_furnace_load(pos, dim, _clean_block(step["put"]), {"done": [step]}, 0)
+            elif taken := self._confirmed_furnace_output([step]):
+                self._settle_furnace_output(pos, dim, taken)
+                for item, amount in taken.items():
+                    key = (dim, tuple(pos), item)
+                    if key in self._pending_furnace_takes:
+                        inventory_before, output_before = self._pending_furnace_takes[key]
+                        # Reconcile only the earlier unconfirmed transfer on the next read.
+                        self._pending_furnace_takes[key] = (inventory_before + amount, output_before)
 
 
     def _reclaim_empty_temporary_furnace(
@@ -705,15 +745,18 @@ class _SmeltingMixin:
             )
 
 
+    @staticmethod
+    def _confirmed_furnace_load(step: Any) -> bool:
+        return (isinstance(step, dict) and step.get("op", "put") == "put" and step.get("to") == "input"
+                and _clean_block(step.get("put")) in SMELT_OUTPUTS
+                and type(step.get("count")) is int and step["count"] > 0)
+
     def record_preempted_smelt_transfer(self, pos: list[int], dim: str, done: list[dict[str, Any]]) -> None:
         """Record the single confirmed furnace reply withheld by a same-life preemption."""
         if not dim or len(pos) != 3 or any(type(coord) is not int for coord in pos):
             return
         dim = normalize_dimension(dim)
-        loads = [
-            step for step in done if isinstance(step, dict) and step.get("to") == "input"
-            and type(step.get("count")) is int and step["count"] > 0
-        ]
+        loads = [step for step in done if self._confirmed_furnace_load(step)]
         for item in {_clean_block(step.get("put")) for step in loads}:
             self._record_sync_furnace_load(pos, dim, item, {"done": loads}, 0)
 
@@ -926,21 +969,29 @@ class _SmeltingMixin:
             furnace_status = {}
             dim = None
         if furnace_pos is None:
+            furnace_pos = self._nearby_remembered_workstation(furnace_status, "furnace")
+        if furnace_pos is None:
             if not furnace_status.get("pos"):
                 return self._no_safe_utility_position()
-            if counts.get("furnace", 0) < 1:
-                if furnace_status["pos"][1] < 55 and self._local_workbench_site(furnace_status, furnace=True) is None:
+            site = None
+            if self._requires_safe_workbench_site(furnace_status):
+                furnace_status, site = self._workbench_site_with_backtrack(furnace_status, furnace=True)
+                if site is None:
                     return self._no_safe_utility_position()
+            if counts.get("furnace", 0) < 1:
                 cg = self.craft_gear("furnace", 1)
                 if not cg.get("ok"):
                     return {**cg, "smelt_stage": "prepare_furnace"}
-                furnace_status = self.bot.status()
+                after_craft = self.bot.status()
+                if self._workbench_stance(after_craft) != self._workbench_stance(furnace_status):
+                    site = None
+                furnace_status = after_craft
                 if not furnace_status.get("pos"):
                     return self._no_safe_utility_position()
                 dim = normalize_dimension(furnace_status.get("dimension"))
             try:
-                if furnace_status["pos"][1] < 55:
-                    furnace_pos = self._place_safe_underground_furnace(furnace_status)
+                if self._requires_safe_workbench_site(furnace_status):
+                    furnace_pos = self._place_safe_underground_furnace(furnace_status, site=site)
                     if furnace_pos is None:
                         return self._no_safe_utility_position()
                 else:

@@ -762,3 +762,34 @@ def test_new_utility_uses_side_recess_and_keeps_both_passages_open(item, flank) 
         assert result["error"] == "no_safe_utility_position"
         assert not placements and not uses
 
+
+@pytest.mark.parametrize("message, match", [
+    ("cobblestone already at target", True),
+    ("minecraft:cobblestone already at target", True),
+    ("stone already at target", False),
+    ("target occupied", False),
+])
+def test_place_reports_same_block_as_already_present_without_claiming_a_write(message, match):
+    from mc_agent.harness.mc_tools import McToolset
+    from mc_agent.harness.world_memory import WorldMemory
+
+    pos = [20826, 70, 33979]
+    attempts = []
+
+    def handler(request):
+        assert request.url.path.endswith("/place")
+        attempts.append(json.loads(request.content))
+        return httpx.Response(409, json={"ok": False, "error": {"code": "occupied", "message": message}})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot, world_memory=WorldMemory())
+        result = json.loads(tools.mc_place("minecraft:cobblestone", *pos))
+
+    assert attempts == [{"item": "minecraft:cobblestone", "pos": pos}]
+    if match:
+        assert result == {"ok": True, "result": {
+            "pos": pos, "block": "cobblestone", "already_present": True, "placed": False, "placed_count": 0,
+        }}
+    else:
+        assert result["ok"] is False and result["error"]["code"] == "occupied"
+

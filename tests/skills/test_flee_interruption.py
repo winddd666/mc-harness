@@ -58,6 +58,7 @@ def test_flee_stops_on_movement_interrupt_without_replaying(monkeypatch, case):
         tools = McToolset(bot, world_memory=WorldMemory())
         engine = tools.skills.mining_dfs
         if case.startswith("shaft"):
+            assert engine.run(action="status")["ok"]
             collar, lower = (0, 31, 0), (0, 30, 1)
             engine.nodes = {
                 1: ShaftNode(1, "collar", collar, None, None, []),

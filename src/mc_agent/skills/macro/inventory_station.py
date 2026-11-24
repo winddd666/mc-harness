@@ -1156,46 +1156,6 @@ class _InventoryStationMixin(_WorkbenchMixin):
         return None
 
 
-    def _record_utility_in_ledger(self, block_name: str, pos: Any) -> None:
-        if self._mining_dfs is not None and isinstance(pos, (list, tuple)) and len(pos) >= 3:
-            self._mining_dfs.ledger.record_utility(block_name, [int(pos[0]), int(pos[1]), int(pos[2])])
-
-
-    def _navigate_to_distant_table(self, table_pos: list[int], *, cur_hp: float = 20.0) -> bool:
-        """Navigate along active MiningDFS waypoints (if any) and move_to reach a placed crafting_table."""
-        tx, ty, tz = int(table_pos[0]), int(table_pos[1]), int(table_pos[2])
-        if self._mining_dfs is not None and self._mining_dfs.nodes:
-            nearest_nid = min(
-                self._mining_dfs.nodes.keys(),
-                key=lambda nid: math.dist(self._mining_dfs.nodes[nid].anchor, (tx, ty, tz)),
-            )
-            if math.dist(self._mining_dfs.nodes[nearest_nid].anchor, (tx, ty, tz)) <= 16.0:
-                try:
-                    self._mining_dfs._navigate_to_node(nearest_nid, min_hp_ref=[cur_hp])
-                except ApiError:
-                    pass
-        try:
-            st_mid = self.bot.status()
-            p_mid = st_mid.get("pos") or [9999.0, 9999.0, 9999.0]
-            if math.dist((float(p_mid[0]), float(p_mid[1]), float(p_mid[2])), (tx + 0.5, ty + 0.5, tz + 0.5)) <= 3.8:
-                return True
-        except ApiError:
-            pass
-        try:
-            self.bot.call("move_to", {"x": tx + 0.5, "y": ty, "z": tz + 0.5, "range": 2.2})
-        except ApiError:
-            try:
-                self.bot.call("move_to", {"x": tx + 0.5, "z": tz + 0.5, "range": 2.2})
-            except ApiError:
-                pass
-        try:
-            st_after = self.bot.status()
-            p_after = st_after.get("pos") or [9999.0, 9999.0, 9999.0]
-            return math.dist((float(p_after[0]), float(p_after[1]), float(p_after[2])), (tx + 0.5, ty + 0.5, tz + 0.5)) <= 4.8
-        except ApiError:
-            return False
-
-
     @staticmethod
     def _has_non_wood_table_recipe_ready(target_item: str | None, counts: dict[str, int]) -> bool:
         if not target_item:
@@ -1227,14 +1187,14 @@ class _InventoryStationMixin(_WorkbenchMixin):
 
 
     def _remember_crafting_table_placement(
-        self, pos: Any, temporary_tables: list[list[int]] | None
+        self, pos: Any, temporary_tables: list[list[int]] | None, status: dict[str, Any],
     ) -> None:
         if temporary_tables is not None and isinstance(pos, (list, tuple)) and len(pos) >= 3 and pos[1] < 55:
             cell = [int(v) for v in pos[:3]]
             if cell not in temporary_tables:
                 temporary_tables.append(cell)
         else:
-            self._record_utility_in_ledger("crafting_table", pos)
+            self._record_utility_in_ledger("crafting_table", pos, status)
 
 
     def _place_nether_workbench(
@@ -1297,7 +1257,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
                     "ok": False, "error": "workbench_placement_unconfirmed", "requires_replan": True,
                     "pos": actual, "message": "工作台放置回执未与方块位置对上，请先核对现场和背包。",
                 }
-            self._remember_crafting_table_placement(actual, temporary_tables)
+            self._remember_crafting_table_placement(actual, temporary_tables, status)
             return {"ok": True, "reused": False, "pos": pos, "dimension": "the_nether"}
         return self._no_safe_utility_position()
 
@@ -1384,10 +1344,12 @@ class _InventoryStationMixin(_WorkbenchMixin):
                 and abs(int(b["pos"][1]) - py) <= 2
                 and float(b.get("dist", 99)) <= 4.5
             ]
+            if not blocks and (remembered := self._nearby_remembered_workstation(st, "crafting_table")):
+                return {"ok": True, "reused": True, "pos": remembered, "dimension": dim}
             if blocks:
                 nearest = min(blocks, key=lambda b: float(b.get("dist", 999)))
                 pos = nearest.get("pos")
-                self._record_utility_in_ledger("crafting_table", pos)
+                self._record_utility_in_ledger("crafting_table", pos, st)
                 if dim == "the_nether":
                     center = [coord + 0.5 for coord in pos]
                     if math.dist((st.get("pos") or [px, py, pz])[:3], center) <= 3.2 or self._step_to_nether_workbench(pos):
@@ -1410,19 +1372,20 @@ class _InventoryStationMixin(_WorkbenchMixin):
 
         inv_raw, counts = _inventory_snapshot_and_counts(self.bot)
         site = None
-        if (target_item == "furnace" and temporary_tables is not None and dim == "overworld" and py < 55
-                and (counts.get("crafting_table", 0) > 0 or _plank_equivalent(counts) >= 4 + reserved_planks)):
+        needs_safe_site = (
+            self._requires_safe_workbench_site(st) if py >= 55
+            else target_item == "furnace" and temporary_tables is not None and dim == "overworld"
+        )
+        if needs_safe_site and (counts.get("crafting_table", 0) > 0 or _plank_equivalent(counts) >= 4 + reserved_planks):
             stance = self._workbench_stance(st)
-            placements = self._workbench_placements()
-            previous = placements.get(stance)
-            if previous is not None:
-                table_count = counts.get("crafting_table", 0)
-                if previous.after is None or not previous.after < previous.before <= table_count:
-                    return previous.retry_required()
-                del placements[stance]
-            site = self._local_workbench_site(st)
+            if pending := self._unsettled_workbench(stance, counts.get("crafting_table", 0)):
+                return pending
+            st, site = self._workbench_site_with_backtrack(st)
             if site is None:
                 return self._no_safe_utility_position()
+            stance = self._workbench_stance(st)
+            if pending := self._unsettled_workbench(stance, counts.get("crafting_table", 0)):
+                return pending
         if counts.get("crafting_table", 0) < 1:
             required_planks = 4 + reserved_planks
             recipe_item = target_item or "crafting_table"
@@ -1445,18 +1408,22 @@ class _InventoryStationMixin(_WorkbenchMixin):
                 if force_recarve:
                     table_search = "备用造台路径未重新查找现有工作台。"
                 else:
+                    wide_blocks = []
                     try:
                         wide_found = self.bot.call("find_blocks", {"radius": 32, "types": ["crafting_table"], "limit": 8})
                         table_search = "32 格内未发现已放置的 crafting_table。"
-                        for wb in sorted(wide_found.get("blocks") or [], key=lambda b: float(b.get("dist", 999))):
-                            wpos = wb.get("pos")
-                            if isinstance(wpos, list) and len(wpos) >= 3:
-                                pt_list = [int(wpos[0]), int(wpos[1]), int(wpos[2])]
-                                self._record_utility_in_ledger("crafting_table", pt_list)
-                                if pt_list not in distant_candidates:
-                                    distant_candidates.append(pt_list)
+                        wide_blocks = sorted(wide_found.get("blocks") or [], key=lambda b: float(b.get("dist", 999)))
                     except ApiError:
                         pass
+                    mining = self._confirmed_mining_in_dimension(st)
+                    for wb in wide_blocks:
+                        wpos = wb.get("pos")
+                        if isinstance(wpos, list) and len(wpos) >= 3:
+                            pt_list = [int(v) for v in wpos[:3]]
+                            if mining is not None:
+                                mining.ledger.record_utility("crafting_table", pt_list)
+                            if pt_list not in distant_candidates:
+                                distant_candidates.append(pt_list)
                     if self.world_memory is not None:
                         wm_hits = self.world_memory.query_pois(
                             ["crafting_table"],
@@ -1467,8 +1434,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
                         for wh in wm_hits:
                             if wh["dist"] <= 48.0 and wh["pos"] not in distant_candidates:
                                 distant_candidates.append(list(wh["pos"]))
-                    if self._mining_dfs is not None:
-                        ledger_tbl = self._mining_dfs.ledger.nearest_utility("crafting_table", (px, py, pz), max_dist=48.0)
+                    if mining is not None:
+                        ledger_tbl = mining.ledger.nearest_utility("crafting_table", (px, py, pz), max_dist=48.0)
                         if ledger_tbl is not None and list(ledger_tbl) not in distant_candidates:
                             try:
                                 b_chk = self.bot.call("get_block", {"pos": list(ledger_tbl)})
@@ -1481,7 +1448,7 @@ class _InventoryStationMixin(_WorkbenchMixin):
                     if dim == "the_nether":
                         if self._step_to_nether_workbench(cand_pos):
                             return {"ok": True, "reused": True, "pos": cand_pos, "dimension": dim}
-                    elif self._navigate_to_distant_table(cand_pos, cur_hp=cur_hp):
+                    elif self._navigate_to_distant_table(cand_pos, cur_hp=cur_hp, expected_dimension=st.get("dimension")):
                         return {"ok": True, "reused": True, "pos": cand_pos}
 
                 if wood_shortage is not None:
@@ -1581,31 +1548,39 @@ class _InventoryStationMixin(_WorkbenchMixin):
         if site is not None:
             return self._place_local_workbench(stance, site, temporary_tables)
         side, narrow_lane = self._underground_utility_site(st)
+        if narrow_lane and side is None:
+            if pending := self._unsettled_workbench(self._workbench_stance(st), counts.get("crafting_table", 0)):
+                return pending
+            st, site = self._workbench_site_with_backtrack(st)
+            if site is None:
+                return self._no_safe_utility_position()
+            stance = self._workbench_stance(st)
+            if pending := self._unsettled_workbench(stance, counts.get("crafting_table", 0)):
+                return pending
+            return self._place_local_workbench(stance, site, temporary_tables)
         if dim == "the_nether":
             return self._place_nether_workbench(st, side, narrow_lane, temporary_tables)
         if narrow_lane:
-            if side is None:
-                return self._no_safe_utility_position()
             placed = self.bot.call("place", {"item": "crafting_table", "pos": side})
-            self._remember_crafting_table_placement(placed.get("pos") or side, temporary_tables)
+            self._remember_crafting_table_placement(placed.get("pos") or side, temporary_tables, st)
             return {"ok": True, "reused": False, "pos": side, **placed}
         try:
             placed = self.bot.call("place", {"item": "crafting_table"})
-            self._remember_crafting_table_placement(placed.get("pos"), temporary_tables)
+            self._remember_crafting_table_placement(placed.get("pos"), temporary_tables, st)
             return {"ok": True, "reused": False, **placed}
         except ApiError as err:
             for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (1, 1, 0)):
                 pos = [px + dx, py + dy, pz + dz]
                 try:
                     placed = self.bot.call("place", {"item": "crafting_table", "pos": pos})
-                    self._remember_crafting_table_placement(placed.get("pos") or pos, temporary_tables)
+                    self._remember_crafting_table_placement(placed.get("pos") or pos, temporary_tables, st)
                     return {"ok": True, "reused": False, **placed}
                 except ApiError:
                     continue
             pocket = self._carve_and_place_table(px, py, pz, dimension=dim)
             if pocket is not None:
                 self._remember_crafting_table_placement(
-                    pocket.get("pos") or pocket.get("carved_pocket"), temporary_tables,
+                    pocket.get("pos") or pocket.get("carved_pocket"), temporary_tables, st,
                 )
                 return pocket
             return {"ok": False, "error": err.code, "message": err.message}
