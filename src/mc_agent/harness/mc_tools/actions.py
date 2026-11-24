@@ -1239,14 +1239,12 @@ class _ActionsMixin:
                 {**op, "from": "output"} if missing else op
                 for op, missing in zip(ops, missing_source)
             ]
+        furnace_identity = skills.window_furnace_identity_before(target, ops)
         raw = self._call_json("window/act", {"target": target, "ops": ops}, session=session)
         outcome = json.loads(raw)
         receipt = outcome.get("result") if outcome.get("ok") else outcome.get("error")
-        if isinstance(receipt, dict) and "pos" in target:
-            try:
-                skills.record_window_furnace_take(target["pos"], receipt)
-            except _SkillDeadline:
-                pass
+        if isinstance(receipt, dict):
+            skills.record_window_furnace_transfer(target, receipt, furnace_identity)
         if not outcome.get("ok") and isinstance(receipt, dict) and receipt.get("code") == "action_timeout":
             session.pending_action = True
             outcome.update(requires_replan=True, action_released=session.stop_pending())

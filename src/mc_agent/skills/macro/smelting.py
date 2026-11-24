@@ -491,32 +491,67 @@ class _SmeltingMixin:
         return taken
 
 
-    def record_window_furnace_take(self, pos: list[int], receipt: dict[str, Any]) -> None:
-        """Credit confirmed manual output transfers at a tracked furnace."""
-        window = receipt.get("window")
-        done = receipt.get("done")
-        if not isinstance(window, dict) or _clean_block(window.get("window")) != "furnace" or not isinstance(done, list):
-            return
-        taken = self._confirmed_furnace_output(done)
-        if not taken or not any(
-            job["pos"] == pos and job["output_item"] in taken
-            for job in self._get_world_memory().get_conversion_jobs()
-        ):
-            return
+    def _window_furnace_identity(self) -> tuple[str, Any] | None:
         try:
-            dimension = self.bot.call("status", method="GET", timeout_s=1.0).get("dimension")
-        except (ApiError, httpx.HTTPError):
+            status = self.bot.call("status", method="GET", timeout_s=1.0)
+        except (ApiError, httpx.HTTPError, _SkillDeadline):
+            return None
+        raw = status.get("dimension")
+        if not isinstance(raw, str) or not raw.strip() or status.get("alive") is False or status.get("ready") is False:
+            return None
+        return normalize_dimension(raw), status.get("last_death")
+
+    def window_furnace_identity_before(self, target: dict[str, Any], ops: Any) -> tuple[str, Any] | None:
+        pos = target.get("pos")
+        if not isinstance(ops, list) or (pos is None and _clean_block(target.get("block")) != "furnace"):
+            return None
+        may_load = any(isinstance(op, dict) and op.get("op") == "put" and op.get("to") == "input"
+                       and _clean_block(op.get("item")) in SMELT_OUTPUTS for op in ops)
+        may_take = any(isinstance(op, dict) and op.get("op") == "take" and op.get("from") == "output" for op in ops)
+        if may_load or (may_take and any(
+            pos is None or job["pos"] == pos for job in self._get_world_memory().get_conversion_jobs()
+        )):
+            return self._window_furnace_identity()
+        return None
+
+    def record_window_furnace_transfer(
+        self, target: dict[str, Any], receipt: dict[str, Any], before: tuple[str, Any] | None,
+    ) -> None:
+        if before is None or not isinstance(done := receipt.get("done"), list) or not done:
             return
-        if not dimension:
+        window = receipt.get("window")
+        metadata = window if isinstance(window, dict) else {}
+        reported_target = metadata.get("target")
+        reported_pos = receipt.get("pos") or metadata.get("pos") or (
+            reported_target.get("pos") if isinstance(reported_target, dict) else None
+        )
+        pos = target.get("pos") or reported_pos
+        if not isinstance(pos, list) or len(pos) != 3 or any(type(v) is not int for v in pos):
             return
-        dim = normalize_dimension(dimension)
-        self._settle_furnace_output(pos, dim, taken)
-        for item, amount in taken.items():
-            key = (dim, tuple(pos), item)
-            if key in self._pending_furnace_takes:
-                inventory_before, output_before = self._pending_furnace_takes[key]
-                # A later reconciliation must only credit the earlier unconfirmed transfer.
-                self._pending_furnace_takes[key] = (inventory_before + amount, output_before)
+        if reported_pos is not None and reported_pos != pos:
+            return
+        name = _clean_block(metadata.get("window") if isinstance(window, dict) else window)
+        if not name:
+            try:
+                block = self.bot.call("get_block", {"pos": pos}, timeout_s=1.0)
+            except (ApiError, httpx.HTTPError, _SkillDeadline):
+                return
+            name = _clean_block(block.get("name") or block.get("block"))
+        if name != "furnace" or self._window_furnace_identity() != before:
+            return
+        dim, _ = before
+        # Apply receipts in server order so a take cannot settle a batch loaded later.
+        for step in done:
+            if self._confirmed_furnace_load(step):
+                self._record_sync_furnace_load(pos, dim, _clean_block(step["put"]), {"done": [step]}, 0)
+            elif taken := self._confirmed_furnace_output([step]):
+                self._settle_furnace_output(pos, dim, taken)
+                for item, amount in taken.items():
+                    key = (dim, tuple(pos), item)
+                    if key in self._pending_furnace_takes:
+                        inventory_before, output_before = self._pending_furnace_takes[key]
+                        # Reconcile only the earlier unconfirmed transfer on the next read.
+                        self._pending_furnace_takes[key] = (inventory_before + amount, output_before)
 
 
     def _reclaim_empty_temporary_furnace(
@@ -705,15 +740,18 @@ class _SmeltingMixin:
             )
 
 
+    @staticmethod
+    def _confirmed_furnace_load(step: Any) -> bool:
+        return (isinstance(step, dict) and step.get("op", "put") == "put" and step.get("to") == "input"
+                and _clean_block(step.get("put")) in SMELT_OUTPUTS
+                and type(step.get("count")) is int and step["count"] > 0)
+
     def record_preempted_smelt_transfer(self, pos: list[int], dim: str, done: list[dict[str, Any]]) -> None:
         """Record the single confirmed furnace reply withheld by a same-life preemption."""
         if not dim or len(pos) != 3 or any(type(coord) is not int for coord in pos):
             return
         dim = normalize_dimension(dim)
-        loads = [
-            step for step in done if isinstance(step, dict) and step.get("to") == "input"
-            and type(step.get("count")) is int and step["count"] > 0
-        ]
+        loads = [step for step in done if self._confirmed_furnace_load(step)]
         for item in {_clean_block(step.get("put")) for step in loads}:
             self._record_sync_furnace_load(pos, dim, item, {"done": loads}, 0)
 
