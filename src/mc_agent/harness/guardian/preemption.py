@@ -28,16 +28,12 @@ from mc_agent.harness.guardian._base import (
     LOW_HP_BUNKER_MAX,
     RANGED_HURT_SOURCES,
     MELEE_HURT_SOURCES,
-    BLAST_HURT_SOURCES,
     LAVA_HURT_SOURCES,
     FIRE_HURT_SOURCES,
     NO_DIG_COVER_REASONS,
-    NON_COMBAT_HURT_SOURCES,
     MINING_WATER_WATCH_TOOLS,
     GATHERING_TOOLS,
     NON_PREEMPTABLE_TOOLS,
-    ACTION_LOCK_ENDPOINTS,
-    READ_ONLY_POLL_ENDPOINTS,
     HOT_FLOOR_WATCH_TOOLS,
     ReflexPreempted,
     _RecoveryBudgetExceeded,
@@ -51,7 +47,6 @@ from mc_agent.harness.guardian._base import (
     _UnsafeDig,
     _MiningLandingDenied,
     _UnsafeFoodUse,
-    _StationaryWarning,
     _MiningMeleeSite,
     _GuardSession,
 )
@@ -739,6 +734,7 @@ class _PreemptionMixin:
                 stop_reason=stop_reason, **lava_status, **release, **hurt_detail, **work_observation,
                 **({"water_observation": water_observation} if water_observation is not None else {}),
             )
+            self._track_survival_tool(st_after, outcome.get("mode"))
             return receipt
         finally:
             self._in_reflex = False
@@ -1701,6 +1697,8 @@ class _PreemptionMixin:
                             self.retry_after_ready = False
 
             st_after = self.bot.status()
+            if in_lava or needs_water_escape or (boundary_trigger is not None and hurts):
+                self._track_survival_handoff(st_after)
             self.previous_health = float(st_after.get("health") or hp)
             self.last_reaction = time.monotonic()
             if not notes:
@@ -1776,5 +1774,7 @@ class _PreemptionMixin:
                 incident["inventory_after"] = None
                 incident["inventory_note"] = "动作后背包读取失败；重新查询，不得引用开局材料数量。"
         self.events.emit("guardian.incident", **incident)
+        if requires_replan:
+            self._track_survival_incident(status, reasons, actions)
         return incident
 

@@ -85,6 +85,7 @@ from mc_agent.harness.guardian._base import (
 
 from mc_agent.harness.guardian.freezing import _FreezingMixin
 from mc_agent.harness.guardian.spawn_handoff import _SpawnHandoffMixin
+from mc_agent.harness.guardian.survival_fsm import _SurvivalEpisode, _SurvivalHandoffMixin
 from mc_agent.harness.guardian.recovery import _RecoveryMixin
 from mc_agent.harness.guardian.sensing import _SensingMixin
 from mc_agent.harness.guardian.poll_loop import _PollLoopMixin
@@ -96,6 +97,7 @@ class GenerationGuard(
     _RecoveryMixin,
     _FreezingMixin,
     _SpawnHandoffMixin,
+    _SurvivalHandoffMixin,
     _SensingMixin,
     _PollLoopMixin,
     _RetreatGuardMixin,
@@ -255,6 +257,8 @@ class GenerationGuard(
         self.disconnected = False
         self.retry_after_ready = False
         self._pending_spawn_hurts: tuple[tuple[Any, Any], float, list[dict[str, Any]]] | None = None
+        self._survival_handoff_enabled = False
+        self._survival_episode: _SurvivalEpisode | None = None
         self._in_reflex = False
         self._consecutive_flees = 0
         self._shield_only_streak = 0
