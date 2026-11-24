@@ -243,6 +243,12 @@ def test_iron_receipt_reports_first_pickaxe_materials_after_incomplete_slice(
     assert result["iron_pickaxe_materials"] == {
         "iron_ingot": ingots, "raw_iron": raw_gained, "additional_iron_needed": iron_needed,
     }
+    if raw_gained == 0 and ingots < 3:
+        assert result["iron_supply_hint"]["retry_with"] == {
+            "action": "explore", "target": "iron", "target_y": 16, "goal_count": iron_needed,
+        }
+    else:
+        assert "iron_supply_hint" not in result
 
 
 @pytest.mark.parametrize("auto_collected", [0, 1])

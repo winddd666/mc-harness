@@ -89,6 +89,113 @@ class _RetreatMixin:
             for start_index, route in scoped.recorded_walk_routes
         )
 
+    def _recover_corridor_edge(
+        self, stance: dict[str, Any], *, min_hp: float, deadline: float | None,
+        route: list[tuple[int, int, int]] | None = None,
+    ) -> tuple[int, int, int] | None:
+        """Recenter a marginal stair landing, never treating a memory cell as proof of footing."""
+        limit = min(deadline if deadline is not None else math.inf, time.monotonic() + 3.0)
+        if not self.known_corridor_positions or limit - time.monotonic() < 0.6:
+            return None
+
+        def eligible(status: dict[str, Any]) -> bool:
+            return (
+                self._can_use_spatial_state(status)
+                and self._recorded_walk_interruption(status, min_hp) in {None, "not_grounded"}
+                and not any(status.get(key) for key in ("busy", "in_water", "in_lava", "submerged"))
+            )
+
+        def confirmed(status: dict[str, Any], cell: tuple[int, int, int]) -> bool:
+            return (
+                eligible(status) and self._short_walk_stance_error(status, min_hp) is None
+                and _floor_pos(status["pos"]) == cell
+                and math.hypot(status["pos"][0] - cell[0] - 0.5, status["pos"][2] - cell[2] - 0.5) <= 0.25
+            )
+
+        if not eligible(stance):
+            return None
+        pos = stance["pos"]
+        bx, by, bz = _floor_pos(pos)
+        # A centered bot just above a normal tread may really be falling.
+        # Require a lateral edge or a fractional stair-height transition.
+        if max(abs(pos[0] - bx - 0.5), abs(pos[2] - bz - 0.5)) < 0.27 and pos[1] - by < 0.45:
+            return None
+        candidates = [
+            (x, y, z)
+            for x in range(bx - 1, bx + 2)
+            for y in range(by - 1, by + 2)
+            for z in range(bz - 1, bz + 2)
+            if (x, y, z) in self.known_corridor_positions
+            and (route is None or (x, y, z) in route)
+            and math.hypot(pos[0] - x - 0.5, pos[2] - z - 0.5) <= 0.9
+            and abs(pos[1] - y) <= 0.8
+        ]
+        candidates.sort(key=lambda cell: math.dist(pos, (cell[0] + 0.5, cell[1], cell[2] + 0.5)))
+        attempts = 0
+        for cell in candidates:
+            if attempts >= 2 or limit - time.monotonic() < 0.6:
+                break
+            try:
+                if self.skills._is_block_avoided(cell) or not self._level_walk_is_clear(cell, cell):
+                    continue
+                fresh = self.bot.status()
+            except ApiError:
+                return None
+            if not eligible(fresh) or math.dist(pos, fresh["pos"]) > 0.25:
+                return None
+            x, y, z = cell
+            attempts += 1
+            try:
+                remaining = limit - time.monotonic()
+                if remaining < 0.4:
+                    return None
+                # API v1.3.21 supports range=0 for exact alignment.
+                self.bot.call("move_to", {
+                    "x": x + 0.5, "y": y, "z": z + 0.5, "range": 0,
+                    "timeout": min(1000, int(remaining * 1000)),
+                    "stop_on": ["hurt", "death"],
+                })
+            except ApiError as error:
+                if error.code not in {"path_not_found", "timeout", "not_grounded", "movement_not_confirmed"}:
+                    return None
+            landed = self.bot.status()
+            if not eligible(landed):
+                return None
+            if confirmed(landed, cell):
+                return cell
+            # GoalNear can report success without moving the collision box.
+            # Only nudge a still-stationary bot toward the live-checked cell;
+            # do not chase a falling bot or cut diagonally through a corner.
+            if math.dist(pos, landed["pos"]) > 0.25:
+                return None
+            lx, ly, lz = landed["pos"]
+            dx, dz = x + 0.5 - lx, z + 0.5 - lz
+            distance = math.hypot(dx, dz)
+            if (
+                0.05 < distance <= 0.9 and abs(ly - y) <= 0.8
+                and abs(math.floor(lx) - x) + abs(math.floor(lz) - z) <= 1
+                and limit - time.monotonic() >= 0.5
+            ):
+                try:
+                    self.bot.call("control", {
+                        "forward": True, "yaw": math.atan2(-dx, -dz),
+                        "jump": bool(landed.get("on_ground") and y > ly + 0.25),
+                        "ms": 100 if distance <= 0.45 else 160, "stop_on": ["hurt", "death"],
+                    })
+                except ApiError as error:
+                    if error.code not in {"path_not_found", "timeout", "not_grounded", "movement_not_confirmed"}:
+                        return None
+                landed = self.bot.status()
+                if not eligible(landed):
+                    return None
+                if landed.get("on_ground") is False:
+                    landed = self._wait_for_excavated_step_landing(landed, cell, min_hp=min_hp, deadline=limit)
+                if confirmed(landed, cell):
+                    return cell
+                if not eligible(landed) or math.dist(pos, landed["pos"]) > 0.25:
+                    return None
+        return None
+
     def _walk_waypoints(
         self,
         waypoints: list[tuple[int, int, int]],
@@ -125,7 +232,12 @@ class _RetreatMixin:
                 return False, "walk_time_slice"
             st = self.bot.status()
             if issue := self._recorded_walk_interruption(st, min_hp_ref[0]):
-                return False, issue
+                recovered = self._recover_corridor_edge(st, min_hp=min_hp_ref[0], deadline=deadline)
+                if recovered is None:
+                    return False, issue
+                st = self.bot.status()
+                if issue := self._short_walk_stance_error(st, min_hp_ref[0]):
+                    return False, issue
             cur = _floor_pos(st["pos"])
             if cur == wp:
                 continue
@@ -161,6 +273,13 @@ class _RetreatMixin:
                         if self._pillar_to_recorded_step(hop, deadline=deadline, min_hp=min_hp_ref[0]):
                             continue
                     if not self._step_to(hop, from_cell=previous, repair_support=(hop == wp or recorded_stair)):
+                        recovered = self._recover_corridor_edge(
+                            self.bot.status(), min_hp=min_hp_ref[0], deadline=deadline, route=[previous, hop],
+                        )
+                        if recovered == hop or (recovered == previous and self._step_to(
+                            hop, from_cell=previous, repair_support=(hop == wp or recorded_stair),
+                        )):
+                            continue
                         if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
                             return False, issue
                         if (recorded_segment and (hop == wp or recorded_stair)
@@ -181,6 +300,11 @@ class _RetreatMixin:
                 return False, "walk_time_slice"
             verify_runout = wp[1] <= cur[1]
             if self._move_exact(wp, verify_runout=verify_runout):
+                continue
+            recovered = self._recover_corridor_edge(
+                self.bot.status(), min_hp=min_hp_ref[0], deadline=deadline,
+            )
+            if recovered == wp or (recovered is not None and self._move_exact(wp, verify_runout=verify_runout)):
                 continue
             if issue := self._recorded_walk_interruption(self.bot.status(), min_hp_ref[0]):
                 return False, issue
@@ -280,10 +404,10 @@ class _RetreatMixin:
         if deadline - time.monotonic() < 2.0:
             return None, None
         stance = self.bot.status()
-        if error := self._short_walk_stance_error(stance, min_hp):
-            return None, error
-        if _floor_pos(stance["pos"]) != cells[0] or stance.get("busy"):
-            return None, "movement_not_confirmed"
+        error = self._short_walk_stance_error(stance, min_hp)
+        if error or _floor_pos(stance["pos"]) != cells[0] or stance.get("busy"):
+            recovered = self._recover_corridor_edge(stance, min_hp=min_hp, deadline=deadline, route=cells)
+            return (recovered, None) if recovered is not None else (None, error or "movement_not_confirmed")
         remaining = deadline - time.monotonic()
         if remaining < 2.0:
             return None, None
@@ -303,11 +427,14 @@ class _RetreatMixin:
             landing = next((cell for cell in cells if cell[0] == x and cell[2] == z), None)
             if landing is not None:
                 final = self._wait_for_excavated_step_landing(final, landing, min_hp=min_hp, deadline=deadline)
-        if error := self._short_walk_stance_error(final, min_hp):
-            return None, error
-        landed = _floor_pos(final["pos"])
-        if landed not in cells or final.get("busy"):
-            return None, "movement_not_confirmed"
+        error = self._short_walk_stance_error(final, min_hp)
+        landed = _floor_pos(final["pos"]) if final.get("pos") else None
+        if error or landed not in cells or final.get("busy") or landed == cells[0]:
+            recovered = self._recover_corridor_edge(final, min_hp=min_hp, deadline=deadline, route=cells)
+            if recovered is not None:
+                return recovered, None
+            if error or landed not in cells or final.get("busy"):
+                return None, error or "movement_not_confirmed"
         return landed, None
 
     def _walk_waypoint_detour(
