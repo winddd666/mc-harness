@@ -8,6 +8,7 @@ Usage:
 from __future__ import annotations
 
 import collections
+import dataclasses
 import json
 import pathlib
 import re
@@ -15,8 +16,10 @@ import sys
 from typing import Any
 
 if __package__:
+    from .combat_drill_scenes import COMBAT_DRILL_FOCUS
     from .fleet_lifecycle import LifecycleCounter
 else:
+    from combat_drill_scenes import COMBAT_DRILL_FOCUS
     from fleet_lifecycle import LifecycleCounter
 
 _HTTP_FAILURE = re.compile(r"\b(?:HTTP(?:\s+(?:status|error))?[\s:]+|failed:\s*\[)([1-5]\d{2})\b", re.I)
@@ -36,6 +39,120 @@ def normalize_tool_error_code(tool_name: str, code: str) -> str:
     if tool_name == "mc_skill_mine_dfs" and code.startswith("backtrack_blocked@"):
         return "backtrack_blocked"
     return code
+
+
+@dataclasses.dataclass
+class BowDrillEvidence:
+    verified_rounds: int = 0
+    actor_shots: int = 0
+    bow_releases: int = 0
+    bow_hits: int = 0
+    bow_kill_rounds: int = 0
+    melee_kill_rounds: int = 0
+    guardian_kill_rounds: int = 0
+    unattributed_rounds: int = 0
+
+
+def _receipt_dict(raw: object) -> dict[str, Any]:
+    if isinstance(raw, str):
+        try:
+            raw, _ = json.JSONDecoder().raw_decode(raw.lstrip())
+        except ValueError:
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _confirmed_kill(receipt: object) -> bool:
+    if isinstance(receipt, dict):
+        return receipt.get("killed") is True or any(_confirmed_kill(value) for value in receipt.values())
+    return isinstance(receipt, list) and any(_confirmed_kill(value) for value in receipt)
+
+
+def _record_bow_shot(evidence: BowDrillEvidence, result: dict[str, Any]) -> bool:
+    """Count only explicit shots, hits and kills from the weapon receipt."""
+    killed = result.get("killed") is True
+    before, after = result.get("target_health_before"), result.get("target_health_after")
+    damaged = type(before) in (int, float) and type(after) in (int, float) and after < before
+    connected = result.get("connected_hits")
+    hit = (
+        killed or damaged or result.get("hit") is True or result.get("hit_confirmed") is True
+        or (type(connected) is int and connected > 0)
+    )
+    projectiles, used = result.get("projectiles"), result.get("used")
+    projectile_seen = isinstance(projectiles, list) and any(
+        isinstance(projectile, dict) and type(projectile.get("id")) is int for projectile in projectiles
+    )
+    arrow_used = isinstance(used, dict) and any(
+        type(count) is int and count > 0 and item.removeprefix("minecraft:").endswith("arrow")
+        for item, count in used.items() if isinstance(item, str)
+    )
+    evidence.bow_releases += int(hit or (result.get("fired") is True and (projectile_seen or arrow_used)))
+    evidence.bow_hits += int(hit)
+    return killed
+
+
+def bow_drill_evidence(episodes: list[dict[str, Any]], event_files: list[pathlib.Path]) -> BowDrillEvidence:
+    """Attribute bow drill results using only receipts from the same current-attempt episode."""
+    spec = COMBAT_DRILL_FOCUS["combat_surface_bow"]
+    evidence = BowDrillEvidence()
+    verified_names: set[str] = set()
+    focused_names: set[str] = set()
+    for episode in episodes:
+        if episode.get("target_title") != spec["title"]:
+            continue
+        path = pathlib.Path(str(episode.get("report_file") or ""))
+        filename = path.with_suffix(".events.jsonl").name if path.name else ""
+        focused_names.add(filename)
+        if episode.get("objective_verified") is True:
+            evidence.verified_rounds += 1
+            verified_names.add(filename)
+
+    attributed_names: set[str] = set()
+    for path in event_files:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        focused = path.name in focused_names
+        calls: dict[str, tuple[str, str]] = {}
+        bow_kill = melee_kill = guardian_kill = False
+        for raw in lines:
+            event = _receipt_dict(raw)
+            kind = event.get("type")
+            if kind == "run.started" and spec["task"] in str(event.get("task") or ""):
+                focused = True
+            if not focused:
+                continue
+            if kind in {"guardian.action.completed", "guardian.incident"}:
+                guardian_kill |= _confirmed_kill(event.get("result") if kind == "guardian.action.completed" else event.get("actions"))
+            if event.get("scope", "actor") != "actor":
+                continue
+            call_id = event.get("call_id")
+            if not isinstance(call_id, str) or not call_id:
+                continue
+            if kind == "tool.started":
+                function = _receipt_dict(event.get("function"))
+                tool = function.get("name") or event.get("tool")
+                if tool not in {"mc_shoot", "mc_attack"} or call_id in calls:
+                    continue
+                arguments = _receipt_dict(function.get("arguments"))
+                calls[call_id] = (tool, str(arguments.get("weapon") or "bow"))
+                evidence.actor_shots += int(tool == "mc_shoot")
+            elif kind == "tool.completed" and call_id in calls:
+                tool, weapon = calls.pop(call_id)
+                payload = _receipt_dict(event.get("result", event.get("output")))
+                result = _receipt_dict(payload.get("result", payload))
+                if tool == "mc_shoot" and str(result.get("weapon") or weapon).removeprefix("minecraft:") == "bow":
+                    bow_kill |= _record_bow_shot(evidence, result)
+                elif tool == "mc_attack":
+                    melee_kill |= result.get("killed") is True
+        evidence.bow_kill_rounds += int(bow_kill)
+        evidence.melee_kill_rounds += int(melee_kill)
+        evidence.guardian_kill_rounds += int(guardian_kill)
+        if bow_kill or melee_kill or guardian_kill:
+            attributed_names.add(path.name)
+    evidence.unattributed_rounds = evidence.verified_rounds - len(verified_names & attributed_names)
+    return evidence
 
 
 def _extract_error_code(output: object) -> str:
