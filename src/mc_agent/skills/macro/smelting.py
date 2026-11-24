@@ -60,7 +60,7 @@ class _SmeltingMixin:
         if avail_in < 1:
             return {"ok": False, "error": "missing_ingredients", "message": f"背包没有 {clean_input}。"}
         smelt_n = min(max(1, int(count)), avail_in)
-        self._ensure_free_slots(min_free=3)
+        self._ensure_free_slots(min_free=3, trim_excess=False)
         counts = _inventory_counts(self.bot)
 
         if fuel_item:
@@ -369,7 +369,7 @@ class _SmeltingMixin:
                     failures.append({"pos": pos, "error": "no_output_yet", "job_id": job.get("id")})
                 continue
             try:
-                inv_now, dropped = self._ensure_free_slots(min_free=2)
+                inv_now, dropped = self._ensure_free_slots(min_free=2, trim_excess=False)
             except (ApiError, httpx.HTTPError) as err:
                 failures.append({
                     "pos": pos,
@@ -947,7 +947,7 @@ class _SmeltingMixin:
             return self._nearby_pending_sync_smelt_batch(input_item) or self._missing_smelt_fuel(
                 input_item, counts, reserved_planks=reserved_planks, smelt_count=smelt_n,
             )
-        inv_raw, pre_dropped = self._ensure_free_slots(min_free=5, inv_snapshot=inv_raw)
+        inv_raw, pre_dropped = self._ensure_free_slots(min_free=5, inv_snapshot=inv_raw, trim_excess=False)
         if pre_dropped:
             counts = _inventory_counts_from_raw(inv_raw)
 
@@ -1148,7 +1148,7 @@ class _SmeltingMixin:
             and (not progress.get("resumed_pending_batch") or _clean_block(o.get("name")) == expected)
         ]
         if outputs_to_take:
-            inv_take, take_dropped = self._ensure_free_slots(min_free=3)
+            inv_take, take_dropped = self._ensure_free_slots(min_free=3, trim_excess=False)
             if take_dropped:
                 pre_dropped.extend(take_dropped)
             for out_item in outputs_to_take:
