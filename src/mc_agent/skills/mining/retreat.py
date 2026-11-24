@@ -62,11 +62,7 @@ class _RetreatMixin:
                     sealed += len(self._seal_breach(choke, {}, allow_corridor=True))
                 cur = parent
         except _MiningMovementInterrupted as exc:
-            scoped = self._budget_session
-            last_status = scoped.last_status if scoped is not None else {}
-            # The position is a movement reply or the last observation. Only
-            # active_node_id records the last fully traversed edge.
-            return {
+            receipt = {
                 "ok": False,
                 "mode": "retreat_shaft",
                 "structure": "carved_shaft",
@@ -78,9 +74,16 @@ class _RetreatMixin:
                 "sealed_first": sealed_first,
                 "sealed": sealed,
                 "pos_before": st.get("raw_pos", st.get("pos")),
-                "pos_after": exc.position or last_status.get("raw_pos", last_status.get("pos")),
+                "pos_after": exc.position,
                 "active_node_id": self.active_node_id,
             }
+            if exc.position is None:
+                scoped = self._budget_session
+                last_status = scoped.last_status if scoped is not None else st
+                last_pos = last_status.get("raw_pos", last_status.get("pos"))
+                if last_pos is not None:
+                    receipt["last_confirmed_pos"] = last_pos
+            return receipt
 
         st_end = self.bot.status()
         return {
