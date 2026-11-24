@@ -173,14 +173,15 @@ class _WorkbenchMixin:
                 sx, sz = k * dz, k * dx
                 flank = [block(sx, dy, sz) for dy in (0, 1)]
                 # Either level of solid wall prevents a same-level walkable exit.
-                if any(name in solid for name in flank):
-                    closed_flanks += 1
-                    continue
-                if any(name not in air for name in flank):
+                wall = any(name in solid for name in flank)
+                if flank[0] not in air or flank[1] not in air | solid:
+                    closed_flanks += int(wall)
                     continue
                 if block(sx, -1, sz) not in solid or block(2 * sx, 0, 2 * sz) not in solid:
+                    closed_flanks += int(wall)
                     continue
                 if not all(block(sx + bend * dx, 0, sz + bend * dz) in solid for bend in (-1, 1)):
+                    closed_flanks += int(wall)
                     continue
                 closed_flanks += 1
                 if self.geofence and self.geofence.check_point(x + sx, z + sz, action="mc_place"):
@@ -214,7 +215,7 @@ class _WorkbenchMixin:
             "ok": False, "error": "no_safe_utility_position", "requires_replan": True,
             "message": (
                 "当前 1×2 矿道两侧无空侧格（严禁再调 mc_skill_tunnel 往前直挖，直道不会长出侧龛！）。"
-                "请直接用 mc_dig 挖掉身旁左右实心墙 1 格（同高 y 及头顶 y+1，如 [x±1,y,z] 或 [x,y,z±1]）"
+                "请直接用 mc_dig 挖掉身旁左右实心墙 1 格（同高 y，无需挖头顶，如 [x±1,y,z] 或 [x,y,z±1]）"
                 "开出 1 格侧龛，再立刻重调 mc_skill_smelt / mc_skill_craft_gear。"
             ),
             **context,
@@ -251,6 +252,14 @@ class _WorkbenchMixin:
         if previous.after is not None and previous.after < previous.before <= carried:
             del placements[stance]
             return None
+        if previous.reported_pos in (None, list(previous.pos)) and previous.observed_block != "crafting_table" and previous.placement_error != "cleanup_unconfirmed":
+            observed = _cached_block_name(self.bot, *previous.pos)
+            if observed == "crafting_table" and previous.before - carried == 1:
+                del placements[stance]
+                return {"ok": True, "reused": True, "pos": list(previous.pos)}
+            if observed in _AIR and carried == previous.before and previous.placement_error != "placement_timeout":
+                del placements[stance]
+                return None
         return previous.retry_required()
 
     def _furnace_blocks_passage(
@@ -338,8 +347,10 @@ class _WorkbenchMixin:
                 continue
             if (furnace or mining_workbench) and self._furnace_blocks_passage((tx, ty, tz), cache):
                 continue
-            if not terrain.has_los(origin, (tx + 0.5, ty, tz + 0.5), dst_height=0.85)["clear"]:
-                continue
+            center = (tx + 0.5, ty, tz + 0.5)
+            if not terrain.has_los(origin, center, dst_height=0.85)["clear"]:
+                if target not in recesses or not terrain.has_los(origin, center, dst_height=0.15)["clear"]:
+                    continue
             if block in _AIR:
                 return target, block
             if carve is None:
@@ -538,6 +549,10 @@ class _WorkbenchMixin:
             return attempt.retry_required()
         attempt.observed_block = _cached_block_name(self.bot, *pos)
         attempt.after = _inventory_counts(self.bot).get("crafting_table", 0)
+        if attempt.reported_pos is None and (attempt.observed_block != "crafting_table" or attempt.before - attempt.after != 1):
+            # A null receipt may precede the world/inventory update by a server tick.
+            attempt.observed_block = _cached_block_name(self.bot, *pos)
+            attempt.after = _inventory_counts(self.bot).get("crafting_table", 0)
         status = self.bot.status()
         if self._workbench_stance(status) != stance:
             return attempt.retry_required()
