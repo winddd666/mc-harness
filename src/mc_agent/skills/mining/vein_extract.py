@@ -641,10 +641,17 @@ class _VeinExtractMixin:
         deadline: float,
         min_hp: float,
     ) -> str | None:
-        self._require_excavated_step_stance(min_hp, from_cell=from_cell, deadline=deadline)
+        current = self._require_excavated_step_stance(
+            min_hp, from_cell=from_cell, deadline=deadline, arrived_cell=step_pt,
+        )
         floor = (step_pt[0], step_pt[1] - 1, step_pt[2])
         # Excavation or a failed bridge placement can invalidate the earlier support check.
         try:
+            if current == step_pt:
+                if not self._level_walk_is_clear(step_pt, step_pt):
+                    return "unsafe_floor_or_cave"
+                self._record_corridor(step_pt)
+                return None
             if not self._is_solid_floor(floor, {}):
                 return "unsafe_floor_or_cave"
         except ApiError:
@@ -735,7 +742,8 @@ class _VeinExtractMixin:
 
     def _require_excavated_step_stance(
         self, min_hp: float, *, from_cell: tuple[int, int, int] | None = None, deadline: float | None = None,
-    ) -> None:
+        arrived_cell: tuple[int, int, int] | None = None,
+    ) -> tuple[int, int, int]:
         try:
             stance = self.bot.status()
         except ApiError as error:
@@ -743,10 +751,12 @@ class _VeinExtractMixin:
         if from_cell is not None and deadline is not None and stance.get("on_ground") is False:
             stance = self._wait_for_excavated_step_landing(stance, from_cell, min_hp=min_hp, deadline=deadline)
         issue = self._recorded_walk_interruption(stance, min_hp)
-        if issue or stance.get("on_ground") is not True or stance.get("submerged") or (
-            from_cell is not None and _floor_pos(stance["pos"]) != from_cell
+        current = _floor_pos(stance["pos"]) if stance.get("pos") else None
+        if issue or current is None or stance.get("on_ground") is not True or stance.get("submerged") or (
+            from_cell is not None and current not in (from_cell, arrived_cell)
         ):
             raise _MiningMovementInterrupted(issue or "not_grounded", stance.get("raw_pos", stance.get("pos")))
+        return current
 
 
     def _rejoin_excavated_step(
@@ -1074,19 +1084,6 @@ class _VeinExtractMixin:
             edge_from_parent=ShaftEdge(branch.kind, branch.direction, waypoints), branches=branches,
         )
         return bool(branches)
-
-
-    def _offset_descent_has_drop(self, end: tuple[int, int, int], direction: str) -> bool:
-        """Reject an offset whose first stair would have no support or bridge footing."""
-        x, y, z = end
-        dx, dz = DIRECTIONS[direction]
-        column = [(x + dx, y + dy, z + dz) for dy in (1, 0, -1, -2, -3)]
-        if self._is_self_cavity(column[:-1]):
-            return False
-        try:
-            return all(self._get_block_name(cell) in AIR_BLOCKS for cell in column[-2:])
-        except ApiError:
-            return False
 
 
     def _probe_dry_descent(

@@ -140,6 +140,48 @@ def test_descent_does_not_dig_floor_after_pickup_moves_onto_it(monkeypatch):
     assert tip.edge_from_parent.waypoints == [start, first_step]
 
 
+@pytest.mark.parametrize("support", ["stone", "air", "water"])
+def test_descent_confirms_an_early_arrival_only_on_dry_support(monkeypatch, support):
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    start, first_step, next_step = (0, 45, 0), (1, 44, 0), (2, 43, 0)
+    world = _MockMineWorld(start_pos=(0.5, 45.0, 0.5), surface_y=64)
+    world.blocks[start] = world.blocks[(0, 46, 0)] = "air"
+    arrived = False
+    moves = []
+
+    def handler(request):
+        nonlocal arrived
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if endpoint == "move_to":
+            moves.append(tuple(math.floor(body[axis]) for axis in "xyz"))
+        response = world.handler(request)
+        if endpoint == "dig" and tuple(body["pos"]) == first_step:
+            arrived = True
+            world.pos[:] = [1.5, 44.0, 0.5]
+            world.blocks[(1, 43, 0)] = support
+            world.blocks[next_step] = "iron_ore"
+        return response
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        engine._init_collar(start, target_y=16, geofence=None, viable_dirs=["east"])
+        result = engine.run(target="iron", target_y=16, goal_count=1, max_duration_s=20, strategy="fishbone")
+
+    assert arrived and first_step not in moves
+    if support == "stone":
+        assert moves[0] == next_step
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == world._count("raw_iron") == 1
+        tip = engine.nodes[engine.active_node_id]
+        assert tip.edge_from_parent.waypoints == [start, next_step]
+        assert first_step in engine.known_corridor_positions
+    else:
+        assert not moves and not any(point[0] == 2 for point, _, _ in world.dig_log)
+        assert result["stop_reason"] == "movement_not_confirmed"
+        assert first_step not in engine.known_corridor_positions
+
+
 @pytest.mark.parametrize("arrived", [False, True])
 def test_excavated_descent_stops_on_damage_observed_after_move(monkeypatch, arrived):
     monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
