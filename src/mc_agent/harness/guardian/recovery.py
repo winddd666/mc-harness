@@ -312,7 +312,6 @@ class _RecoveryMixin:
                 self._stop_after_recovery_timeout()
         return None
 
-
     def _settle_dry_landing(
         self, before: dict[str, Any], after: dict[str, Any], bot: _GuardSession, *, deadline: float,
         checks: int = 2, can_wait: Callable[[dict[str, Any]], bool] | None = None,
@@ -334,7 +333,6 @@ class _RecoveryMixin:
             except (ApiError, httpx.HTTPError):
                 break
         return after
-
 
     def _settle_mining_shore_jump(
         self, before: dict[str, Any], after: dict[str, Any], shore: dict[str, Any],
@@ -369,7 +367,6 @@ class _RecoveryMixin:
             before, after, self.bot, deadline=time.monotonic() + 0.95, checks=6, can_wait=can_wait,
         )
 
-
     @staticmethod
     def _fast_dry_fall(status: dict[str, Any]) -> bool:
         velocity = status.get("velocity")
@@ -381,13 +378,11 @@ class _RecoveryMixin:
             and isinstance(velocity[1], (int, float)) and math.isfinite(velocity[1]) and velocity[1] <= -10.0
         )
 
-
     def _nether_fast_fall(self, status: dict[str, Any]) -> bool:
         return (
             str(status.get("dimension") or "").removeprefix("minecraft:") == "the_nether"
             and self._fast_dry_fall(status)
         )
-
 
     def _overworld_arrow_fall(self, status: dict[str, Any], hurts: Sequence[dict[str, Any]]) -> bool:
         health = status.get("health")
@@ -398,14 +393,12 @@ class _RecoveryMixin:
             and any(str(hurt.get("source") or "").strip().lower() == "arrow" for hurt in hurts)
         )
 
-
     @staticmethod
     def _same_life(before: dict[str, Any], current: dict[str, Any]) -> bool:
         return (
             current.get("ready") is True and current.get("alive") is not False
             and all(current.get(key) == before.get(key) for key in ("last_death", "dimension"))
         )
-
 
     def _observe_fall_contact(
         self, status: dict[str, Any], *, event_name: str, budget_s: float = 0.7, checks: int = 2,
@@ -433,7 +426,6 @@ class _RecoveryMixin:
                 pos=current.get("pos"), in_lava=bool(current.get("in_lava")), above_lava=above_lava,
             )
         return current, above_lava
-
 
     def _failed_melee_retreat_airborne(
         self, trigger: ThreatTrigger, before: dict[str, Any], after: dict[str, Any], outcome: dict[str, Any],
@@ -503,7 +495,16 @@ class _RecoveryMixin:
                 except (ApiError, httpx.HTTPError):
                     return result
             else:
-                after = recovery_bot.status()
+                try:
+                    after = recovery_bot.status()
+                except (ApiError, httpx.HTTPError, _RecoveryBudgetExceeded) as error:
+                    if result.get("mode") != "cover_pocket":
+                        raise
+                    return {
+                        **result, "ok": False, "requires_replan": True, "partial": True, "phase": "verify_footing",
+                        "footing_confirmed": False, "pos_after": None,
+                        "reason": "time_budget" if isinstance(error, _RecoveryBudgetExceeded) else "pocket_status_unconfirmed",
+                    }
             if confirm_shore:
                 after = self._settle_dry_landing(before, after, recovery_bot, deadline=deadline)
         except httpx.ReadTimeout:

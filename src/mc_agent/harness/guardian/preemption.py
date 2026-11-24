@@ -46,6 +46,7 @@ from mc_agent.harness.guardian._base import (
     _MiningMeleeSite,
     _GuardSession,
 )
+from mc_agent.harness.guardian.lava_move_retry import _UnsafeLavaMove
 
 
 class _PreemptionMixin:
@@ -164,6 +165,7 @@ class _PreemptionMixin:
             elif lava_threat:
                 lava_hurt = trigger.get("hurt_source") in LAVA_HURT_SOURCES
                 if st_pre.get("in_lava") or lava_hurt:
+                    self._lava_move_retry.observe(st_pre, lava_hurt=lava_hurt)
                     self._last_lava_contact_at = time.monotonic()
                 force_rim_escape = lava_hurt and not st_pre.get("in_lava")
                 act = self._action(
@@ -884,7 +886,6 @@ class _PreemptionMixin:
         x, y, z = record[0]
         return abs(cell[0] - x) + abs(cell[2] - z) <= 2 and abs(cell[1] - y) <= 2
 
-
     def _verify_mining_water_reentry(
         self, bot: _GuardSession, target: list[float], deadline: float, *, opening_status: dict[str, Any] | None = None,
     ) -> None:
@@ -931,7 +932,6 @@ class _PreemptionMixin:
         )
         raise _MiningLandingDenied("mining_water_reentry", message, context=context)
 
-
     def _dig_hazard(
         self, target: Any, *, check_support: bool, check_roof: bool, check_mining_water: bool = False,
         check_lava: bool = False, status: dict[str, Any] | None = None,
@@ -977,7 +977,6 @@ class _PreemptionMixin:
         self.events.emit("guardian.support_dig_blocked", target=list(target), pos=pos)
         return "unsafe_landing"
 
-
     def _confirm_unstick_water_exit(self, receipt: str, before: dict[str, Any]) -> str:
         try:
             result = json.loads(receipt)
@@ -1012,7 +1011,6 @@ class _PreemptionMixin:
             "error": {"code": code, "message": message},
         }, ensure_ascii=False)
 
-
     def _unstick_transport_receipt(self, failure: _UnstickTransportInterrupted) -> dict[str, Any]:
         released = self._stop_after_recovery_timeout() if failure.action_pending else None
         try:
@@ -1039,7 +1037,6 @@ class _PreemptionMixin:
             **({"status_after": {key: status[key] for key in status_fields if key in status}} if status else {}),
         }
 
-
     def run_tool_with_reflex(self, tool_name: str, invoke_fn: Callable[[], str]) -> str:
         """Wrap an exclusive tool invocation with mid-execution subcortical preemption."""
         is_attack = tool_name == "mc_attack"
@@ -1052,6 +1049,7 @@ class _PreemptionMixin:
             return self._run_guarded_shoot(invoke_fn)
         if (tool_name in NON_PREEMPTABLE_TOOLS and not (is_flee or is_attack)) or self._in_reflex:
             return invoke_fn()
+        self._lava_move_retry.clear_attempt()
         is_unstick = tool_name == "mc_skill_unstick"
         budget_s = None
         if is_flee:
@@ -1107,6 +1105,8 @@ class _PreemptionMixin:
                     "message": "目标是苦力怕。请拉开距离后远程攻击，或改走安全路线。",
                 },
             }, ensure_ascii=False)
+        except _UnsafeLavaMove as error:
+            return json.dumps(error.args[0], ensure_ascii=False)
         except _UnsafeCreeperMove as error:
             entity_id = error.args[0]
             self.events.emit("guardian.creeper_move_blocked", entity_id=entity_id)
@@ -1203,7 +1203,6 @@ class _PreemptionMixin:
                 receipt.update(partial_progress=True, **dig_progress)
             return json.dumps(receipt, ensure_ascii=False)
 
-
     def stabilize_after_tools(self, tool_results: list[str] | None = None) -> str | None:
         """Run 0-LLM boundary stabilization immediately after `ToolScheduler.run()` BEFORE `rate_wait`."""
         if self._in_reflex:
@@ -1235,6 +1234,7 @@ class _PreemptionMixin:
         fall_only = self._unattributed_fall_only(hurts)
         other_hurts = [e for e in hurts if str(e.get("source") or "").strip().lower() != "hot_floor"]
         hurt_by_lava = any(str(h.get("source") or "").strip().lower() in LAVA_HURT_SOURCES for h in hurts)
+        self._lava_move_retry.observe(status, lava_hurt=hurt_by_lava)
         in_lava = raw_in_lava or hurt_by_lava
         hot_floor_only = bool(hurts) and not other_hurts and not in_water and not in_lava
         underwater_hot_floor = in_water and len(other_hurts) < len(hurts)
@@ -1716,7 +1716,6 @@ class _PreemptionMixin:
             return None
         finally:
             self._in_reflex = False
-
 
     def _incident(
         self,
