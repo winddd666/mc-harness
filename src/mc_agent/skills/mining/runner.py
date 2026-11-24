@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from mc_agent.skills.mining._budget import (
     _BudgetSession,
     _CollarResupplyDeadline,
@@ -18,30 +20,13 @@ from mc_agent.skills.mining._base import (
     ApiError,
     assess_world_target,
     normalize_dimension,
-    PICKAXE_TIERS,
-    SHAFT_SEAL_BLOCKS,
-    _expected_drops_for_blocks,
     _inventory_counts,
     _inventory_counts_from_raw,
     _inventory_snapshot_and_counts,
-    _normalize_drop_name,
     _positive_inv_delta,
-    _total_planks,
     DIRECTIONS,
     OPPOSITE_DIR,
     LEFT_RIGHT_DIRS,
-    AIR_BLOCKS,
-    FLUID_BLOCKS,
-    LAVA_BLOCKS,
-    FALLING_BLOCKS,
-    UTILITY_BLOCKS,
-    PASSABLE_BLOCKS,
-    FLIMSY_FLOOR_BLOCKS,
-    FLIMSY_FLOOR_SUFFIXES,
-    HAZARD_FLOOR_BLOCKS,
-    ROCK_BLOCKS,
-    SURFACE_GROUND_BLOCKS,
-    TRACKED_ORES,
     ORE_DFS_PROFILES,
     DEFAULT_MAX_DURABILITY,
     RADAR_SCAN_RADIUS,
@@ -107,9 +92,18 @@ class _RunnerMixin:
         max_duration_s: float = 32.0,
         strategy: str | None = None,
     ) -> dict[str, Any]:
+        act = str(action or "explore").strip().lower()
+        target_name = str(target or "iron").strip().lower()
+        if act == "explore" and not re.fullmatch(r"(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+", target_name):
+            return {
+                "ok": False, "requires_replan": True, "action": act,
+                "stop_reason": "invalid_target", "dug_count": 0, "target_gained": 0,
+                "error": {"code": "bad_args", "message": (
+                    "target 必须是单个矿种或方块 ID，例如 iron 或 minecraft:iron_ore。请用 target_y 单独指定层位。"
+                )},
+            }
         budget = max(0.0, min(90.0, float(max_duration_s)))
         deadline = time.monotonic() + budget
-        act = str(action or "explore").strip().lower()
         is_climb = act in {"climb_out", "climb"}
         original_bot, original_skills = self.bot, self.skills
         previous_deadline = self._deadline
@@ -119,11 +113,12 @@ class _RunnerMixin:
         self.drop_receipts.clear()
         return_dug_before = self.dug_during_return
         recrafted_before = self.recrafted_picks
-        _norm_tgt = str(target or "").strip().lower().removeprefix("minecraft:")
-        _dig_cap = 16.0 if _norm_tgt in {"obsidian", "crying_obsidian"} else 8.0
+        _dig_cap = 16.0 if target_name.removeprefix("minecraft:") in {"obsidian", "crying_obsidian"} else 8.0
         scoped = _BudgetSession(original_bot, deadline - min(0.5, budget / 10),
                                 dig_timeout_s=_dig_cap, normalize_stance=act != "explore",
                                 batch_recorded_walks=is_climb or act == "return_collar")
+        if act == "explore":
+            scoped.high_lateral_steps_remaining = 8
         self._deadline = scoped.deadline
         self._budget_session = scoped
         self.bot = scoped.session
@@ -803,7 +798,6 @@ class _RunnerMixin:
             if err_ret == "walk_time_slice":
                 raise _MiningDeadline
             st_after = self.bot.status()
-            hp_after = st_after.get("health")
             collar_anchor = self.nodes[self.collar_node_id].anchor
             if ok_ret:
                 err_ret = self._short_walk_stance_error(st_after, min_hp_ref[0])
@@ -823,16 +817,23 @@ class _RunnerMixin:
                 "dug_during_return": self.dug_during_return - dug_before,
                 "tree": self.snapshot(),
             }
+            blocked = (err_ret or "").startswith("backtrack_blocked@")
             if (
-                not ok_ret and (err_ret or "").startswith("backtrack_blocked@")
-                and st_after.get("on_ground") is True
+                not ok_ret
+                and (blocked or err_ret in {"movement_not_confirmed", "cannot_reach_collar", "cannot_reach_nearest_node"})
+                and not st_after.get("busy") and self._short_walk_stance_error(st_after, min_hp_ref[0]) is None
                 and self._climb_target_reached(st_after, cur_pos[1])
-                and (not isinstance(hp_after, (int, float)) or hp_after >= min_hp_ref[0])
             ):
                 end = _floor_pos(st_after["pos"])
-                if math.dist(end, collar_anchor) < math.dist(cur_pos, collar_anchor):
+                if not blocked and end == collar_anchor:
+                    result.update(ok=True, requires_replan=False, stop_reason="returned_to_collar", collar_reached=True)
+                elif math.dist(end, collar_anchor) < math.dist(cur_pos, collar_anchor) and (
+                    blocked or self._is_recorded_shaft_position(end)
+                ):
                     result.update(ok=True, stop_reason="return_collar_progress", rejoin_error=err_ret)
-                if end[1] < collar_anchor[1]:
+                    if not blocked:
+                        result["next_action"] = "return_collar"
+                if blocked and end[1] < collar_anchor[1]:
                     result["message"] = (
                         "已确认当前站位，记录的下一段回程受阻。若只需出井，可调用 action='climb_out' 查找安全上行路线。"
                         "若需要回原井口补给，请先按回执中的阻塞坐标核对踏点与绕路。"
@@ -1216,7 +1217,6 @@ class _RunnerMixin:
         last_excavated = len(self.excavated_positions)
         last_node_count = len(self.nodes)
         last_active_node = self.active_node_id
-        high_lateral_steps_remaining = 8
         while stop_reason != "quota_reached" and time.monotonic() < deadline:
             # Spin guard: this loop is deadline-bounded only, so an iteration that neither
             # excavates, nor grows the tree, nor switches nodes would burn the whole slice
@@ -1481,12 +1481,12 @@ class _RunnerMixin:
                     stop_reason = reason or "movement_not_confirmed"
                     break
             level_steps = OFFSET_RETRY_STEPS if branch_kind == "offset_retry" else next_branch.steps
-            if bounded_level := is_level and self._far_above_target(stance[1]):
+            high_lateral_steps_remaining = scoped.high_lateral_steps_remaining if scoped is not None else None
+            if is_level and high_lateral_steps_remaining is not None and self._far_above_target(node.anchor[1]):
                 level_steps = min(level_steps, high_lateral_steps_remaining)
                 if not level_steps or (branch_kind == "offset_retry" and level_steps < OFFSET_RETRY_STEPS):
                     stop_reason = "needs_descent"
                     break
-                high_lateral_steps_remaining -= level_steps
             next_branch.status = "active"
             try:
                 if branch_kind in {"stair_down", "stair_up"}:
@@ -1530,8 +1530,6 @@ class _RunnerMixin:
                 idle_streak = 0
                 idle_since = time.monotonic()
                 continue
-            if bounded_level:
-                high_lateral_steps_remaining += level_steps - edge_res.get("steps_worked", level_steps)
             steps_done = int(edge_res["steps_done"])
             er = str(edge_res["stop_reason"])
             breaches_sealed += int(edge_res["breaches_sealed"])

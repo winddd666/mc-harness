@@ -8,40 +8,21 @@ from mc_agent.skills.mining._budget import (
     _MiningDeadline,
 )
 from mc_agent.skills.mining._base import (
-    deque,
     Callable,
     dataclasses,
     math,
     time,
     Any,
-    httpx,
     ApiError,
-    assess_world_target,
-    normalize_dimension,
-    BLOCK_MIN_PICKAXE_TIER,
-    EXPECTED_BLOCK_DROPS,
-    PICKAXE_TIERS,
-    SHAFT_SEAL_BLOCKS,
-    _best_pickaxe_in_inv,
     _compute_empty_slots,
-    _expected_drops_for_blocks,
     _inventory_counts,
-    _inventory_counts_from_raw,
     _inventory_snapshot_and_counts,
-    _normalize_drop_name,
-    _positive_inv_delta,
-    _total_planks,
     DIRECTIONS,
     OPPOSITE_DIR,
     LEFT_RIGHT_DIRS,
-    AIR_BLOCKS,
     FLUID_BLOCKS,
     LAVA_BLOCKS,
-    FALLING_BLOCKS,
-    UTILITY_BLOCKS,
     PASSABLE_BLOCKS,
-    FLIMSY_FLOOR_BLOCKS,
-    FLIMSY_FLOOR_SUFFIXES,
     HAZARD_FLOOR_BLOCKS,
     ROCK_BLOCKS,
     SURFACE_GROUND_BLOCKS,
@@ -130,7 +111,14 @@ class _EdgesBranchesMixin:
         mined_ores: list[list[int]] = []
 
         next_stance = self.bot.status()
-        confirmed = start_anchor = _floor_pos(next_stance["pos"])
+        start_anchor = _floor_pos(next_stance["pos"])
+        parent = self.nodes.get(parent_node_id)
+        if next_stance.get("on_ground") is False and parent is not None:
+            x, y, z = parent.anchor
+            # A hop can cross the block boundary above the recorded floor.
+            if start_anchor == (x, y + 1, z):
+                start_anchor = parent.anchor
+        confirmed = start_anchor
         waypoints.append(start_anchor)
 
         for _ in range(max_steps):
@@ -534,6 +522,8 @@ class _EdgesBranchesMixin:
         cache: dict[tuple[int, int, int], str] = {}
         st0 = self.bot.status()
         start_anchor = _floor_pos(st0["pos"])
+        scoped = self._budget_session
+        bounded = scoped is not None and scoped.high_lateral_steps_remaining is not None and self._far_above_target(start_anchor[1])
         confirmed = start_anchor
         if st0.get("on_ground", True) and not (st0.get("in_water") or st0.get("in_lava")):
             self._record_corridor(start_anchor)
@@ -545,7 +535,7 @@ class _EdgesBranchesMixin:
         deferred_added = 0
         mined_ores: list[list[int]] = []
 
-        step_index = steps_worked = seals_before_step = 0
+        step_index = steps_worked = seals_before_step = charged_step = 0
         for step_index in range(1, steps + 1):
             seals_before_step = breaches_sealed
             if time.monotonic() >= deadline:
@@ -597,6 +587,21 @@ class _EdgesBranchesMixin:
                 break
             faces = [(nx, by + 1, nz), (nx, by, nz)]
             hazard, adj_fluids = self._inspect_step_hazards(faces, cache, forward_delta=(dx, dz))
+            if bounded:
+                # Open corridors remain available for relocation without digging.
+                try:
+                    needs_work = hazard is not None or not floor_ok or bool(adj_fluids) or any(
+                        self._get_block_name(cell, cache) not in PASSABLE_BLOCKS for cell in faces
+                    )
+                except ApiError:
+                    stop_reason = "unknown_block"
+                    break
+                if needs_work:
+                    if scoped.high_lateral_steps_remaining == 0:
+                        stop_reason = "needs_descent"
+                        break
+                    scoped.high_lateral_steps_remaining -= 1
+                    charged_step = step_index
             if hazard is not None or floor_blk in FLUID_BLOCKS | HAZARD_FLOOR_BLOCKS:
                 sealed = self._seal_breach([(nx, by, nz), (nx, by + 1, nz)], cache)
                 breaches_sealed += len(sealed)
@@ -727,9 +732,12 @@ class _EdgesBranchesMixin:
         end_anchor = _floor_pos(st_end["pos"])
         if waypoints[-1] != confirmed:
             waypoints.append(confirmed)
+        steps_worked = step_index if breaches_sealed > seals_before_step else steps_worked
+        if bounded and charged_step > steps_worked:
+            scoped.high_lateral_steps_remaining += 1
         return {
             "steps_done": steps_done,
-            "steps_worked": step_index if breaches_sealed > seals_before_step else steps_worked,
+            "steps_worked": steps_worked,
             "stop_reason": stop_reason,
             "start_anchor": start_anchor,
             "end_anchor": end_anchor,

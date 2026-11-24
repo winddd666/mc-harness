@@ -7,6 +7,54 @@ from mc_agent.skills.mining_dfs import BranchSpec, ShaftEdge
 from tests.mining._common import _MockMineWorld
 
 
+@pytest.mark.parametrize("case", ["blocked", "dry_descent", "branch_then_relocate"])
+def test_high_collar_relocation_shares_the_slice_lateral_limit(monkeypatch, case):
+    """An exhausted Nether collar can fall back to cutting a new level passage."""
+    origin = (0, 48, 0)
+    ore = (0, 46, -10)
+    world = _MockMineWorld(
+        start_pos=(0.5, 48.0, 0.5), surface_y=80, dimension="the_nether",
+        inventory_items=[{"name": "diamond_pickaxe", "count": 1, "slot": 9},
+                         {"name": "stone_pickaxe", "count": 1, "slot": 10}],
+    )
+    world.blocks[origin] = world.blocks[(0, 49, 0)] = "air"
+    for x in range(-20, 21):
+        for z in range(-20, 21):
+            world.blocks[x, 46, z] = "bedrock"
+    if case == "dry_descent":
+        world.blocks[(0, 46, -9)] = "stone"
+        world.blocks[ore] = "ancient_debris"
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+
+    with BotSession("offline", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        engine.target_y = 15
+        if case == "branch_then_relocate":
+            collar = engine._create_node(
+                kind="collar", anchor=origin, parent_id=None, edge_from_parent=None,
+                branches=[BranchSpec("branch_leaf", "east", 4)],
+            )
+            engine.collar_node_id = collar.node_id
+        else:
+            engine.exhausted_collars.append(origin)
+        result = engine.run(target="ancient_debris", target_y=15, goal_count=1, max_duration_s=20)
+
+    dug_feet = {point for point, _, _ in world.dig_log if point[1] == 48}
+    if case == "branch_then_relocate":
+        assert dug_feet == {(d, 48, 0) for d in range(1, 5)} | {(0, 48, -d) for d in range(1, 5)}
+    elif case == "blocked":
+        assert dug_feet == {(0, 48, -d) for d in range(1, 9)}
+    if case == "dry_descent":
+        assert [point for point in world.visited_blocks if point[1] == 48] == [(0, 48, -d) for d in range(1, 9)]
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == world._count("ancient_debris") == 1
+        assert world.visited_blocks[-1] == ore
+    else:
+        assert not result["ok"] and world._count("ancient_debris") == 0
+        assert all(y == 48 for _, y, _ in world.visited_blocks)
+
+
 def test_high_lateral_budget_keeps_unspent_steps_after_a_blocked_face(monkeypatch):
     origin, ore = (0, 18, 0), (-4, 18, 0)
     world = _MockMineWorld(start_pos=(0.5, 18.0, 0.5), surface_y=64, dimension="overworld")
