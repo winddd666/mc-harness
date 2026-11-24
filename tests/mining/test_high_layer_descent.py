@@ -7,6 +7,38 @@ from mc_agent.skills.mining_dfs import BranchSpec, ShaftEdge
 from tests.mining._common import _MockMineWorld
 
 
+def test_high_lateral_budget_keeps_unspent_steps_after_a_blocked_face(monkeypatch):
+    origin, ore = (0, 18, 0), (-4, 18, 0)
+    world = _MockMineWorld(start_pos=(0.5, 18.0, 0.5), surface_y=64, dimension="overworld")
+    world.blocks[origin] = world.blocks[(0, 19, 0)] = "air"
+    for x in range(-10, 2):
+        for z in range(-2, 3):
+            world.blocks[x, 17, z] = "bedrock"
+    world.blocks[(1, 18, 0)] = world.blocks[(1, 19, 0)] = "bedrock"
+    world.blocks[ore] = "iron_ore"
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+
+    with BotSession("offline", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(
+            kind="collar", anchor=(0, 22, -4), parent_id=None, edge_from_parent=None, branches=[],
+        )
+        engine.collar_node_id = collar.node_id
+        node = engine._create_node(
+            kind="spine", anchor=origin, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "south", [collar.anchor, origin]),
+            branches=[BranchSpec("spine_forward", "east", 8), BranchSpec("branch_leaf", "west", 8)],
+        )
+        monkeypatch.setattr(engine, "_best_radar_target_for_anchor", lambda anchor, **_: (12, 0, 0))
+        result = engine.run(target="iron", target_y=-40, goal_count=1, strategy="radar", max_duration_s=15)
+
+    assert node.branches[0].prune_reason == "fluid_or_bedrock"
+    assert result["stop_reason"] == "quota_reached"
+    assert result["target_gained"] == world._count("raw_iron") == 1
+    assert all(cell[0] <= 0 and cell[1] == origin[1] for cell in world.visited_blocks)
+
+
 @pytest.mark.parametrize("dry_descent", [True, False])
 def test_high_spine_prefers_a_dry_descent_and_bounds_level_digging(monkeypatch, dry_descent):
     """W39 HY7 spent two slices digging sideways at Y109 while targeting Y16."""
@@ -46,3 +78,53 @@ def test_high_spine_prefers_a_dry_descent_and_bounds_level_digging(monkeypatch, 
         assert result["stop_reason"] == "needs_descent"
         assert result["pos_after"][1] == 109
         assert len(world.dig_log) <= 16
+
+
+@pytest.mark.parametrize("first_landing", ["drop", "bridge"])
+def test_high_offset_skips_a_proven_drop_before_cutting_a_level_passage(monkeypatch, first_landing):
+    """W45 OB2 repeatedly cut offsets at Y2–3 that led into another drop."""
+    anchor, collar_anchor = (0, 3, 0), (0, 22, 19)
+    world = _MockMineWorld(
+        start_pos=(0.5, 3.0, 0.5), surface_y=64,
+        inventory_items=[{"name": "iron_pickaxe", "count": 1, "slot": 9},
+                         {"name": "cobblestone", "count": 12, "slot": 10}],
+    )
+    world.blocks[anchor] = world.blocks[(0, 4, 0)] = "air"
+    world.blocks[(-3, 1, -1)] = "air"
+    ore_x = -3 if first_landing == "bridge" else 3
+    if first_landing == "drop":
+        world.blocks[(-3, 0, -1)] = "air"
+    world.blocks[(ore_x, 0, -3)] = "diamond_ore"
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+
+    with BotSession("offline", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(
+            kind="collar", anchor=collar_anchor, parent_id=None, edge_from_parent=None,
+            branches=[BranchSpec("stair_down", "east", 64, branch_target_y=-54)],
+        )
+        engine.collar_node_id = collar.node_id
+        engine.target_y = -54
+        tip = engine._create_node(
+            kind="switchback", anchor=anchor, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "north", [collar_anchor, anchor]),
+            branches=[
+                BranchSpec(
+                    "offset_retry", "north", 57, sidestep_dir=side, resume_kind="stair_down",
+                    offset_tried=True, branch_target_y=-54,
+                )
+                for side in ("west", "east")
+            ],
+        )
+        result = engine.run(target="diamond", target_y=-54, goal_count=1, strategy="fishbone", max_duration_s=20)
+
+    assert engine.nodes[collar.node_id] is collar
+    assert engine.nodes[tip.node_id] is tip
+    assert result["stop_reason"] == "quota_reached"
+    assert result["target_gained"] == world._count("diamond") == 1
+    if first_landing == "drop":
+        assert not any(point[0] < 0 for point, _, _ in world.dig_log)
+        assert tip.branches[0].prune_reason == "offset_descent_drop"
+    else:
+        assert world.block_at((-3, 1, -1)) == "cobblestone"

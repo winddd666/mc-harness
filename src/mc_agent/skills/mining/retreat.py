@@ -216,6 +216,11 @@ class _RetreatMixin:
             if error.code not in {"path_not_found", "timeout"}:
                 raise
         final = self.bot.status()
+        if final.get("on_ground") is False and final.get("pos") and not final.get("busy"):
+            x, _, z = _floor_pos(final["pos"])
+            landing = next((cell for cell in cells if cell[0] == x and cell[2] == z), None)
+            if landing is not None:
+                final = self._wait_for_excavated_step_landing(final, landing, min_hp=min_hp, deadline=deadline)
         if error := self._short_walk_stance_error(final, min_hp):
             return None, error
         landed = _floor_pos(final["pos"])

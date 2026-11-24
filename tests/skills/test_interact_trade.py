@@ -117,6 +117,8 @@ def test_skill_container_normalizes_action_aliases(action, op) -> None:
     pos = [1, 64, 0]
 
     def handler(request):
+        if request.url.path.endswith("/get_block"):
+            return httpx.Response(200, json={"ok": True, "result": {"name": "chest", "pos": pos}})
         assert request.url.path.endswith("/window/act")
         sent.append(json.loads(request.content))
         return httpx.Response(200, json={"ok": True, "result": {"done": []}})
@@ -177,6 +179,8 @@ def test_skill_container_marks_confirmed_transfers_on_batch_failure() -> None:
     calls = []
 
     def handler(request):
+        if request.url.path.endswith("/get_block"):
+            return httpx.Response(200, json={"ok": True, "result": {"name": "chest"}})
         assert request.url.path.endswith("/window/act")
         ops = json.loads(request.content)["ops"]
         calls.append(ops)
@@ -202,6 +206,72 @@ def test_skill_container_marks_confirmed_transfers_on_batch_failure() -> None:
     assert result["partial_transfer"] is True and result["requires_replan"] is True
     assert result["failed_op"] == 2 and {entry["put"]: entry["count"] for entry in result["done"]} == stored
     assert "done" in result["message"] and "复查" in result["message"]
+
+
+@pytest.mark.parametrize("block, observed, error", [
+    ("minecraft:furnace", "furnace", "unsupported_container_target"),
+    (None, "minecraft:furnace", "unsupported_container_target"),
+    ("chest", "furnace", "unsupported_container_target"),
+    (None, "blast_furnace", "unsupported_container_target"),
+    ("smoker", None, "unsupported_container_target"),
+    ("furnace", "chest", "container_target_mismatch"),
+    ("barrel", "chest", "container_target_mismatch"),
+    (None, "air", "unsupported_container_target"),
+    (None, "", "container_target_unconfirmed"),
+])
+def test_skill_container_rejects_wrong_window_before_transfer(block, observed, error) -> None:
+    from mc_agent.harness.mc_tools import McToolset
+
+    pos = [37752, -42, -33035]
+    coordinates = dict(zip(("x", "y", "z"), pos)) if observed is not None else {}
+    furnace_output = 5
+    inventory = 0
+    writes = []
+
+    def handler(request):
+        nonlocal furnace_output, inventory
+        route = request.url.path.removeprefix("/api/v1/")
+        body = json.loads(request.content) if request.content else {}
+        if route == "get_block":
+            assert body == {"pos": pos}
+            result = {"name": observed, "pos": pos}
+        elif route == "status":
+            result = {"pos": [37753.5, -42, -33035.5], "dimension": "overworld", "alive": True}
+        elif route == "events":
+            result = {"events": []}
+        elif route == "window/view":
+            assert body["target"]["pos"] == pos
+            result = {"window": "furnace", "sections": {"output": [{"name": "iron_ingot", "count": furnace_output}]}}
+        elif route == "window/act":
+            assert body["target"]["pos"] == pos
+            writes.extend(body["ops"])
+            assert writes == [{"op": "take", "from": "output", "count": 5}]
+            inventory, furnace_output = furnace_output, 0
+            result = {"done": [{"op": "take", "from": "output", "took": {"iron_ingot": inventory}}]}
+        elif route == "inventory":
+            result = {"items": [{"name": "iron_ingot", "count": inventory}]}
+        else:
+            raise AssertionError(route)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        tools = McToolset(bot)
+        batch = json.loads(tools.mc_skill_container(
+            [{"item": "iron_ingot", "count": 5, "section": "output"}], action="take", block=block, **coordinates,
+        ))
+        assert not batch["ok"] and batch["error"] == error and batch["done"] == []
+        assert not writes and furnace_output == 5 and inventory == 0
+        if observed in {"furnace", "minecraft:furnace", "blast_furnace"} or block == "smoker":
+            assert "mc_window_act" in batch["message"] and "output" in batch["message"]
+        if observed == "furnace":
+            view = json.loads(tools.mc_window_view(block="furnace", **coordinates))
+            assert view["ok"] and view["result"]["sections"]["output"][0]["count"] == 5
+            take = json.loads(tools.mc_window_act(
+                [{"op": "take", "from": "output", "count": 5}], block="furnace", **coordinates,
+            ))
+            assert take["ok"] and take["result"]["done"][0]["took"] == {"iron_ingot": 5}
+            assert furnace_output == 0 and inventory == 5
+            assert json.loads(tools.mc_inventory())["result"]["items"] == [{"name": "iron_ingot", "count": 5}]
 
 
 def test_brew_bottle_alias_accepts_water_bottle_shape() -> None:

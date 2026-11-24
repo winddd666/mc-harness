@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from ._base import (
@@ -21,6 +22,29 @@ _ROCK = {"tuff", "calcite", "basalt", "blackstone", "netherrack", "end_stone", "
 _DIAMOND_ONLY = {"ancient_debris", "crying_obsidian"}
 _DIG_INTERRUPTS = {"hurt", "death", "dead", "died", "interrupted"}
 _STONE_PICKAXE_INPUTS = {"cobblestone", "cobbled_deepslate", "blackstone"}
+
+
+def _confirmed_stair_height_delta(
+    before: dict[str, Any], after: dict[str, Any], steps_done: int, vertical: str,
+) -> float | None:
+    """Credit a partial staircase only from a settled read in the same life and dimension."""
+    if (
+        steps_done == 0 or after.get("on_ground") is not True
+        or after.get("alive") is False or after.get("ready") is False
+        or after.get("in_water") or after.get("in_lava")
+        or before.get("dimension") != after.get("dimension")
+        or (before.get("last_death") or {}).get("t") != (after.get("last_death") or {}).get("t")
+    ):
+        return None
+    health_before, health_after = before.get("health"), after.get("health")
+    if isinstance(health_before, (int, float)) and isinstance(health_after, (int, float)) and health_after < health_before:
+        return None
+    start, end = before.get("pos"), after.get("pos")
+    if not all(isinstance(pos, (list, tuple)) and len(pos) >= 3 and isinstance(pos[1], (int, float)) for pos in (start, end)):
+        return None
+    delta = end[1] - start[1]
+    forward_height = -delta if vertical == "down" else delta
+    return round(delta, 3) if math.isfinite(delta) and forward_height >= 0.8 else None
 
 
 def _stair_filler(counts: dict[str, int], excluded: set[str] | frozenset[str] = frozenset()) -> str | None:

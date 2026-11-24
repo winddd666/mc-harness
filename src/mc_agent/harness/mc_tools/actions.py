@@ -1346,6 +1346,7 @@ class _ActionsMixin:
                 y=y,
                 z=z,
                 dim=self._last_dimension,
+                verify_target=True,
             )
         )
 

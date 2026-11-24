@@ -7,22 +7,11 @@ from mc_agent.skills.mining._budget import (
     _MiningDeadline,
 )
 from mc_agent.skills.mining._base import (
-    deque,
-    Callable,
-    copy,
-    dataclasses,
     inspect,
-    json,
     math,
-    os,
-    pathlib,
-    re,
     time,
     Any,
-    httpx,
     ApiError,
-    assess_world_target,
-    normalize_dimension,
     BLOCK_MIN_PICKAXE_TIER,
     EXPECTED_BLOCK_DROPS,
     PICKAXE_TIERS,
@@ -522,7 +511,7 @@ class _ClimbDropsMixin:
         def observed_interruption(status: dict[str, Any], minimum_health: float) -> str | None:
             if status.get("alive") is False:
                 return "life_changed"
-            if status.get("ready") is False:
+            if status.get("ready") is False or not status.get("pos"):
                 return "not_ready"
             health = status.get("health")
             if isinstance(health, (int, float)) and health < minimum_health:
@@ -530,9 +519,15 @@ class _ClimbDropsMixin:
             return None
 
         def construct(primitive: str, **kwargs: Any) -> dict[str, Any]:
-            nonlocal stance, interrupted_by
+            nonlocal stance, interrupted_by, attempts
             previous_health = stance.get("health")
             minimum_health = max(hp_ref[0], previous_health) if isinstance(previous_health, (int, float)) else hp_ref[0]
+            interrupted_by = observed_interruption(stance, minimum_health)
+            if stance.get("on_ground") is False and not stance.get("in_water"):
+                interrupted_by = interrupted_by or "not_grounded"
+            if interrupted_by:
+                return {}
+            attempts += 1
             try:
                 result = self._escape_primitive(primitive, deadline=deadline, **kwargs)
             except ApiError as err:
@@ -557,7 +552,17 @@ class _ClimbDropsMixin:
             interrupted_by = observed_interruption(stance, hp_ref[0])
             if interrupted_by:
                 break
-            cur_cell = _floor_pos(stance.get("pos") or [0, 64, 0])
+            if stance.get("on_ground") is False and not stance.get("in_water"):
+                landing = _floor_pos(stance["pos"])
+                if landing[1] >= minimum_y and not self._climb_outside_fence(stance["pos"]):
+                    break
+                stance = self._wait_for_excavated_step_landing(stance, landing, min_hp=hp_ref[0], deadline=deadline)
+                interrupted_by = observed_interruption(stance, hp_ref[0])
+                if stance.get("on_ground") is False and not stance.get("in_water"):
+                    interrupted_by = interrupted_by or "not_grounded"
+                if interrupted_by:
+                    break
+            cur_cell = _floor_pos(stance["pos"])
             cur_y = cur_cell[1]
             at_height = cur_y >= minimum_y
             if at_height and not self._climb_outside_fence(stance.get("pos")):
@@ -572,7 +577,6 @@ class _ClimbDropsMixin:
                     break
                 if not self._climb_construction_steps(stance.get("pos"), d, 1):
                     continue
-                attempts += 1
                 failed.add(("stair", d))
                 construct("dig_staircase", direction=d, steps=1, vertical="up", stop_on_ore=False)
                 if interrupted_by:
@@ -596,7 +600,6 @@ class _ClimbDropsMixin:
                 and self._climb_construction_steps(stance.get("pos"), "pillar", 1)
             ):
                 failed.add(("pillar", "pillar"))
-                attempts += 1
                 construct("dig_staircase", direction="pillar", steps=1, vertical="pillar", stop_on_ore=False)
                 if interrupted_by:
                     failed.discard(("pillar", "pillar"))
@@ -609,13 +612,13 @@ class _ClimbDropsMixin:
                     break
                 if ("tunnel", d) in failed:
                     continue
-                pos = self.bot.status().get("pos")
+                stance = self.bot.status()
+                pos = stance.get("pos")
                 steps = self._climb_construction_steps(pos, d, 3)
                 if not steps:
                     continue
                 before = _floor_pos(pos or [0, cur_y, 0])
                 failed.add(("tunnel", d))
-                attempts += 1
                 try:
                     tunnel = construct("dig_level_tunnel", direction=d, steps=steps, stop_on_ore=False)
                 except _MiningDeadline:

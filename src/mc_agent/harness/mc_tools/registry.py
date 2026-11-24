@@ -295,7 +295,7 @@ class _RegistryMixin:
                 # ---- L2 窗口原子封装（无策略；给定参数即执行） ----
                 Tool(
                     name="mc_skill_container",
-                    description="批量存取箱子或木桶的物品。需要一个容器目标和非空物品清单。查看箱内物品请用 mc_window_view。",
+                    description="批量存取箱子或木桶的物品。用 mc_window_view 查看物品，用 mc_window_act 从炉的 output 槽取成品。",
                     parameters={
                         "items": Parameter("要存取的物品名和数量，如[{'item':'cobblestone','count':64}]", kind="object_array"),
                         "action": Parameter("put 存入（store/deposit），take 取出（get/withdraw）"),

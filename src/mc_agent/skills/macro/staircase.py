@@ -112,7 +112,7 @@ from mc_agent.skills.macro._base import (
     _SkillDeadline,
     _SkillBudgetSession,
 )
-from .stair_tools import _dig_ascent_cell, _stair_filler, _StairDigStopped
+from .stair_tools import _confirmed_stair_height_delta, _dig_ascent_cell, _stair_filler, _StairDigStopped
 
 
 class _StaircaseMixin:
@@ -190,6 +190,9 @@ class _StaircaseMixin:
                 pos = st.get("pos") or pos_before
                 px, py, pz = float(pos[0]), float(pos[1]), float(pos[2])
                 bx, by, bz = math.floor(px), math.floor(py), math.floor(pz)
+                if _bname([bx, by - 1, bz]) in (PASSABLE_WALK_BLOCKS | fluids | {"unknown"}):
+                    stop_reason = "unsafe_pillar_footing"
+                    break
 
                 hit_col: dict[str, Any] | None = None
                 for sc in ([bx, by + 1, bz], [bx, by + 2, bz]):
@@ -252,10 +255,10 @@ class _StaircaseMixin:
                 filler = _stair_filler(_inventory_counts(self.bot))
                 if not filler:
                     stop_reason = "missing_step_support"
-                    break
-
-                if _bname([bx, by - 1, bz]) in (PASSABLE_WALK_BLOCKS | fluids | {"unknown"}):
-                    stop_reason = "unsafe_pillar_footing"
+                    last_error = {
+                        "code": stop_reason, "pos": [bx, by, bz], "missing_filler": 1,
+                        "message": "背包缺少垫脚方块，继续垫高至少需要一块，如圆石或泥土。",
+                    }
                     break
                 if not centered(pos):
                     try:
@@ -364,8 +367,9 @@ class _StaircaseMixin:
         st_end = self.bot.status()
         end_pos = st_end.get("pos") or pos_before
         ok = steps_done > 0 and stop_reason in {"completed", "iron_ore_found", "reached_surface"}
+        partial_delta = _confirmed_stair_height_delta(st0, st_end, steps_done, "pillar") if stop_reason == "movement_not_confirmed" else None
         out_pillar: dict[str, Any] = {
-            "ok": ok,
+            "ok": ok or partial_delta is not None,
             "requires_replan": not ok,
             "direction": "pillar",
             "vertical": "pillar",
@@ -378,6 +382,8 @@ class _StaircaseMixin:
             "pos_before": pos_before,
             "pos_after": end_pos,
         }
+        if partial_delta is not None:
+            out_pillar.update(partial_progress=True, height_delta=partial_delta)
         if blocker_info is not None:
             out_pillar["blocker"] = blocker_info
         if last_error is not None:
@@ -433,6 +439,8 @@ class _StaircaseMixin:
                     "请调 mc_move_to 退回安全矿道或先用原子工具清理周围障碍。"
                 )
 
+        if stop_reason == "missing_step_support":
+            out_pillar["hint"] = last_error["message"] + out_pillar["hint"]
         if surface_evidence is not None:
             out_pillar["surface_evidence"] = surface_evidence
         out_pillar["ores_nearby"] = ores_nearby
@@ -1208,9 +1216,11 @@ class _StaircaseMixin:
             if matched_ores:
                 stop_reason = "ore_detected"
 
+        completed = stop_reason in {"completed", "ore_detected", "reached_surface", "pillar_fallback"}
+        partial_delta = _confirmed_stair_height_delta(st0, st_end, steps_done, v_key) if stop_reason == "movement_not_confirmed" else None
         out_stair: dict[str, Any] = {
-            "ok": stop_reason in {"completed", "ore_detected", "reached_surface", "pillar_fallback"} and (steps_done > 0 or stop_reason == "ore_detected"),
-            "requires_replan": stop_reason not in {"completed", "ore_detected", "reached_surface", "pillar_fallback"},
+            "ok": (completed and (steps_done > 0 or stop_reason == "ore_detected")) or partial_delta is not None,
+            "requires_replan": not completed,
             "direction": d_key,
             "vertical": v_key,
             "steps_requested": steps,
@@ -1220,6 +1230,8 @@ class _StaircaseMixin:
             "pos_before": pos_before,
             "pos_after": st_end.get("pos"),
         }
+        if partial_delta is not None:
+            out_stair.update(partial_progress=True, height_delta=partial_delta)
         if matched_ores:
             out_stair["ores_detected"] = [
                 {"name": b.get("name"), "pos": b.get("pos"), "dist": b.get("dist")}
@@ -1269,7 +1281,6 @@ class _StaircaseMixin:
                 "请先用 mc_move_to 水平离开 8~12 格或 mc_skill_unstick 换站位，"
                 "再换方向重新开阶梯；不要重复同一坐标/方向。"
             )
-        end_pos = st_end.get("pos") or pos_before
         ebx, eby, ebz = math.floor(float(end_pos[0])), math.floor(float(end_pos[1])), math.floor(float(end_pos[2]))
         if stop_reason == "pillar_fallback_cooldown":
             from ..combat_env import CombatEnv
