@@ -144,10 +144,14 @@ class _WorkbenchMixin:
         return in_dimension(after) and near(after, 4.8)
 
     def _corridor_side_recess(self, origin: list[float]) -> tuple[list[int] | None, bool]:
-        """Locate an enclosed recess beside a through corridor, or identify a closed narrow lane."""
+        recesses, narrow = self._corridor_side_recesses(origin, first_only=True)
+        return (recesses[0] if recesses else None), narrow
+
+    def _corridor_side_recesses(self, origin: list[float], *, first_only: bool = False) -> tuple[list[list[int]], bool]:
+        """Find enclosed recesses beside a through corridor or identify a closed narrow lane."""
         x, y, z = (math.floor(v) for v in origin[:3])
         if not 0 <= origin[1] - y < 0.1:
-            return None, False
+            return [], False
         air = {"air", "cave_air", "void_air"}
         solid = {"stone", "deepslate", "dirt", "cobblestone", "cobbled_deepslate", "andesite", "granite", "tuff", "netherrack"}
         cache: dict[tuple[int, int, int], str] = {}
@@ -155,6 +159,8 @@ class _WorkbenchMixin:
         def block(dx: int, dy: int, dz: int) -> str:
             return _cached_block_name(self.bot, x + dx, y + dy, z + dz, cache)
 
+        recesses = []
+        narrow = False
         for dx, dz in ((1, 0), (0, 1)):
             if not all(block(k * dx, dy, k * dz) in air for k in (-1, 1) for dy in (0, 1)):
                 continue
@@ -177,27 +183,35 @@ class _WorkbenchMixin:
                 closed_flanks += 1
                 if self.geofence and self.geofence.check_point(x + sx, z + sz, action="mc_place"):
                     continue
-                return [x + sx, y, z + sz], True
-            if closed_flanks == 2:
-                return None, True
-        return None, False
+                recesses.append([x + sx, y, z + sz])
+                if first_only:
+                    return recesses, True
+            if first_only and closed_flanks == 2:
+                return [], True
+            narrow |= closed_flanks == 2
+        return recesses, narrow or bool(recesses)
 
 
     def _underground_utility_site(self, status: dict[str, Any]) -> tuple[list[int] | None, bool]:
+        recesses, narrow = self._underground_utility_sites(status, first_only=True)
+        return (recesses[0] if recesses else None), narrow
+
+    def _underground_utility_sites(self, status: dict[str, Any], *, first_only: bool = False) -> tuple[list[list[int]], bool]:
         pos = status.get("pos")
         if (
             not self._requires_safe_workbench_site(status) or status.get("on_ground") is not True
             or status.get("in_water") or status.get("in_lava")
         ):
-            return None, False
-        return self._corridor_side_recess(pos)
+            return [], False
+        return self._corridor_side_recesses(pos, first_only=first_only)
 
 
     @staticmethod
-    def _no_safe_utility_position() -> dict[str, Any]:
+    def _no_safe_utility_position(**context: Any) -> dict[str, Any]:
         return {
             "ok": False, "error": "no_safe_utility_position", "requires_replan": True,
             "message": "矿道两侧没有可用侧格。请到带侧龛的拓宽处放置，保持回程通道畅通。",
+            **context,
         }
 
     @staticmethod
@@ -276,21 +290,24 @@ class _WorkbenchMixin:
             return None
         dim, _, x, y, z = stance
         origin = status["pos"]
-        side, narrow = self._underground_utility_site(status)
-        if narrow:
-            targets = [side] if side is not None else []
-        else:
-            targets = [[x + dx, y, z + dz] for dx, dz in _CARDINAL]
+        engine = self._mining_in_dimension(status)
+        occupied = _hitbox_columns(origin[0], origin[2])
+        jobs = self.world_memory.get_conversion_jobs(dim=dim) if self.world_memory is not None else []
+        protected = {tuple(job["pos"]) for job in jobs if job["remaining"] > 0} | self.protected_positions
+        preferred = frozenset(
+            site for stand, site in engine.ledger.utility_niches if stand == (x, y, z)
+        ) if engine is not None else frozenset()
+        recesses, narrow = self._underground_utility_sites(status)
+        targets = sorted(
+            recesses if narrow else ([x + dx, y, z + dz] for dx, dz in _CARDINAL),
+            key=lambda target: tuple(target) not in preferred,
+        )
         if furnace:
             # An already open shelf under a rock ceiling can hold a furnace
             # without closing a walking cell, even in a one-wide passage.
             targets.extend([x + dx * r, y + 1, z + dz * r] for r in (1, 2) for dx, dz in _CARDINAL)
-        occupied = _hitbox_columns(origin[0], origin[2])
-        jobs = self.world_memory.get_conversion_jobs(dim=dim) if self.world_memory is not None else []
-        protected = {tuple(job["pos"]) for job in jobs if job["remaining"] > 0} | self.protected_positions
         cache: dict[tuple[int, int, int], str] = {}
         terrain = CombatEnv(self.bot)
-        engine = self._mining_in_dimension(status)
         carve = None
         for target in targets:
             tx, ty, tz = target
@@ -335,29 +352,34 @@ class _WorkbenchMixin:
         )
 
     def _recorded_workbench_route(
-        self, status: dict[str, Any], origin: tuple[int, int, int], engine: Any, *, furnace: bool,
+        self, status: dict[str, Any], origin: tuple[int, int, int], engine: Any, receipt: dict[str, Any], *, furnace: bool,
     ) -> tuple[tuple[int, int, int], ...]:
         # Recesses prepared by DFS are on a confirmed level lane.
         stands = {stand for stand, _ in engine.ledger.utility_niches}
         collar = engine.nodes.get(engine.collar_node_id)
         if collar is not None:
             stands.add(collar.anchor)
-        if not any(stand != origin and stand[1] == origin[1]
-                   and math.dist(origin, stand) <= _MAX_WORKBENCH_ROUTE_STEPS for stand in stands):
+        nearby = {stand for stand in stands if stand[1] == origin[1] and math.dist(origin, stand) <= _MAX_WORKBENCH_ROUTE_STEPS}
+        receipt["recorded_stands"] = [list(stand) for stand in sorted(nearby)]
+        if not nearby - {origin}:
+            receipt["reason"] = "recorded_stand_has_no_site" if origin in nearby else "no_recorded_stand_in_range"
             return ()
         cells = engine.known_corridor_positions | engine.ledger.known_corridor_positions
         if origin not in cells:
+            receipt["reason"] = "origin_not_recorded"
             return ()
         pending = deque([(origin, ())])
         seen = {origin}
         cache: dict[tuple[int, int, int], str] = {}
+        receipt["reason"] = "recorded_route_blocked"
         while pending:
             cell, route = pending.popleft()
             x, y, z = cell
-            if route and cell in stands:
+            if route and cell in nearby:
                 site = self._local_workbench_site({**status, "pos": [x + 0.5, y, z + 0.5]}, furnace=furnace)
                 if site is not None and site[1] in _AIR:
                     return route
+                receipt["reason"] = "recorded_stand_has_no_site"
             if len(route) == _MAX_WORKBENCH_ROUTE_STEPS:
                 continue
             for dx, dz in _CARDINAL:
@@ -367,25 +389,34 @@ class _WorkbenchMixin:
                 seen.add(step)
                 if self._dry_workbench_step(step, cache):
                     pending.append((step, (*route, step)))
+                else:
+                    receipt.setdefault("blocked_step", list(step))
         return ()
 
     def _workbench_site_with_backtrack(
         self, status: dict[str, Any], *, furnace: bool = False,
-    ) -> tuple[dict[str, Any], tuple[list[int], str] | None]:
+    ) -> tuple[dict[str, Any], tuple[list[int], str] | None, dict[str, Any]]:
         site = self._local_workbench_site(status, furnace=furnace)
         stance = self._workbench_stance(status)
         engine = self._mining_in_dimension(status)
-        if site is not None or stance is None or engine is None:
-            return status, site
+        receipt = {"station": "furnace" if furnace else "crafting_table", "pos_before": status.get("pos")}
+        if site is not None:
+            return status, site, receipt
+        if stance is None or engine is None:
+            receipt["reason"] = "unsafe_stance" if stance is None else "no_matching_mining_context"
+            return status, None, receipt
         origin = stance[2:]
-        route = self._recorded_workbench_route(status, origin, engine, furnace=furnace)
+        route = self._recorded_workbench_route(status, origin, engine, receipt, furnace=furnace)
         for step in route:
+            receipt["step"] = list(step)
             if not self._dry_workbench_step(step, {}):
-                return status, None
+                receipt["reason"] = "route_changed"
+                return status, None, receipt
             current = self.bot.status()
             if (current.get("busy") or self._mining_in_dimension(current) is not engine
                     or self._workbench_stance(current) != (*stance[:2], *origin)):
-                return current, None
+                receipt["reason"] = "stance_changed"
+                return current, None, receipt
             x, y, z = step
             moved = self.bot.call(
                 "move_to",
@@ -395,15 +426,19 @@ class _WorkbenchMixin:
             status = self.bot.status()
             before_hp, after_hp = current.get("health"), status.get("health")
             hurt = isinstance(before_hp, (int, float)) and isinstance(after_hp, (int, float)) and after_hp < before_hp
-            if (moved.get("interrupted_by") or self._mining_in_dimension(status) is not engine
-                    or hurt or self._workbench_stance(status) != (*stance[:2], *step)):
-                return status, None
+            if moved.get("interrupted_by") or hurt:
+                receipt["reason"] = "movement_interrupted"
+                return status, None, receipt
+            if self._mining_in_dimension(status) is not engine or self._workbench_stance(status) != (*stance[:2], *step):
+                receipt["reason"] = "movement_not_confirmed"
+                return status, None, receipt
             origin = step
         if route:
             site = self._local_workbench_site(status, furnace=furnace)
             if site is not None and site[1] in _AIR:
-                return status, site
-        return status, None
+                return status, site, receipt
+            receipt["reason"] = "site_changed"
+        return status, None, receipt
 
     def _nearby_remembered_workstation(self, status: dict[str, Any], block: str) -> list[int] | None:
         origin = status.get("pos")

@@ -113,12 +113,12 @@ class _SmeltingMixin:
             for pos in existing[:desired_k]:
                 furnaces.append({"pos": pos, "source": "existing"})
             need_new = max(0, desired_k - len(furnaces))
-            site_blocked = False
+            site_blocked, workbench_route = False, {}
             if need_new > 0 and self._requires_safe_workbench_site(st):
                 if existing:
                     site_blocked = self._local_workbench_site(st, furnace=True) is None
                 else:
-                    st, site = self._workbench_site_with_backtrack(st, furnace=True)
+                    st, site, workbench_route = self._workbench_site_with_backtrack(st, furnace=True)
                     site_blocked = site is None
             if need_new > 0 and not site_blocked:
                 # keep >=16 cobblestone after crafting furnaces
@@ -148,7 +148,7 @@ class _SmeltingMixin:
                     furnaces.append({"pos": pos, "source": "placed"})
             if not furnaces:
                 if site_blocked:
-                    return self._no_safe_utility_position()
+                    return self._no_safe_utility_position(workbench_route=workbench_route)
                 return {
                     "ok": False,
                     "error": "need_furnace",
@@ -975,9 +975,9 @@ class _SmeltingMixin:
                 return self._no_safe_utility_position()
             site = None
             if self._requires_safe_workbench_site(furnace_status):
-                furnace_status, site = self._workbench_site_with_backtrack(furnace_status, furnace=True)
+                furnace_status, site, route = self._workbench_site_with_backtrack(furnace_status, furnace=True)
                 if site is None:
-                    return self._no_safe_utility_position()
+                    return self._no_safe_utility_position(workbench_route=route)
             if counts.get("furnace", 0) < 1:
                 cg = self.craft_gear("furnace", 1)
                 if not cg.get("ok"):
