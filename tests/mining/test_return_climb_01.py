@@ -194,7 +194,7 @@ def test_radar_near_target_depth_defers_a_long_climb_to_distant_ore(anchor_y, or
     assert [branch.direction for branch in branches if branch.kind != "stair_up"] == ["east", "north", "south"]
 
 
-@pytest.mark.parametrize("intermediate", ["not_attempted", "collected_diamond", "approached_cluster"])
+@pytest.mark.parametrize("intermediate", ["not_attempted", "collected_diamond", "approached_cluster", "inventory_unconfirmed"])
 @pytest.mark.parametrize("first_interrupted", [False, True])
 def test_radar_locked_cluster_tracks_dry_budget_exits(monkeypatch, intermediate, first_interrupted) -> None:
     from mc_agent.skills.mining_dfs import _MiningDeadline
@@ -216,10 +216,11 @@ def test_radar_locked_cluster_tracks_dry_budget_exits(monkeypatch, intermediate,
                 assert engine.bot.call("dig", {"pos": list(next(dig_positions)), "collect": False})["dug"]
             if phase == "collected_diamond":
                 world._add_item("diamond", 1)
-                engine.bot.inventory()
             if phase == "approached_cluster":
                 world.pos = [0.5, -54.0, 3.5]
                 engine.bot.status()
+            if phase not in {"not_attempted", "inventory_unconfirmed"}:
+                engine.bot.inventory()
             if phase == "first_dry" and not first_interrupted:
                 return {"target_gained": 0, "tree": engine.snapshot()}
             raise _MiningDeadline
@@ -232,6 +233,9 @@ def test_radar_locked_cluster_tracks_dry_budget_exits(monkeypatch, intermediate,
 
         intervening = engine.run(target="diamond", goal_count=4, target_y=-54)
         assert intervening["target_gained"] == (1 if intermediate == "collected_diamond" else 0)
+        if intermediate == "inventory_unconfirmed":
+            assert intervening["target_gained_known"] is False
+            assert engine.locked_cluster is not None and not intervening.get("radar_evicted_cluster")
         assert engine._locked_rep_dry_calls == (1 if intermediate == "not_attempted" else 0)
         last = engine.run(target="diamond", goal_count=4, target_y=-54)
 

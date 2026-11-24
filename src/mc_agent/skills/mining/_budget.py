@@ -5,13 +5,14 @@ from __future__ import annotations
 import copy
 import math
 import time
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 
 from ...errors import ApiError
 from ...kb import normalize_dimension
-from ._base import DIG_RECOVERY_RESERVE_S, TRACKED_ORES, _floor_pos
+from ._base import DIG_RECOVERY_RESERVE_S, TRACKED_ORES, _floor_pos, _inventory_counts_from_raw
 from ._dimension_ledger import _known_dimension
 
 
@@ -47,6 +48,25 @@ class _MiningStepDamage(Exception):
     """An excavated step observed health loss while checking for a landing."""
 
 
+@dataclass
+class _RecraftWorkbenchPlacements:
+    awaiting_inventory: tuple[tuple[int, int, int], int, Any, float] | None = None
+    confirmed: dict[tuple[int, int, int], tuple[Any, float]] = field(default_factory=dict)
+    last_placement_inventory: dict[str, Any] | None = None
+
+    def begin_placement(self, inventory: dict[str, Any] | None) -> int:
+        self.awaiting_inventory = None
+        if inventory is self.last_placement_inventory:
+            return 0
+        self.last_placement_inventory = inventory
+        return _inventory_counts_from_raw(inventory or {}).get("crafting_table", 0)
+
+    def discard(self, cell: tuple[int, int, int]) -> None:
+        if self.awaiting_inventory is not None and self.awaiting_inventory[0] == cell:
+            self.awaiting_inventory = None
+        self.confirmed.pop(cell, None)
+
+
 class _BudgetSession:
     """Private session copy: nested skills share a budget without changing the live bot.
 
@@ -73,6 +93,7 @@ class _BudgetSession:
         self.first_health: float = 0.0
         self.last_status: dict[str, Any] = {}
         self.rejoined_tip: tuple[int, int, int] | None = None
+        self.last_move_target: tuple[int, int, int] | None = None
         self.normalize_stance = normalize_stance
         self.batch_recorded_walks = batch_recorded_walks
         self.require_dimension = False
@@ -86,7 +107,7 @@ class _BudgetSession:
         self.timeout_dig_read_s = 0.0
         self.dug_count = 0
         self.confirmed_stone_pickaxe_crafts = 0
-        self.recraft_workbenches: dict[tuple[int, int, int], tuple[Any, float]] | None = None
+        self.recraft_workbenches: _RecraftWorkbenchPlacements | None = None
         self.ore_breaks: list[dict[str, Any]] = []
         self.positions: list[tuple[int, int, int]] = []
         self.climb_routes: list[tuple[int, list[tuple[int, int, int]]]] = []
@@ -109,6 +130,17 @@ class _BudgetSession:
         return True
 
     def release_timed_out_action(self) -> bool:
+        if not self.last_status:
+            return False
+        previous_timeout = self.timeout_path
+        try:
+            status = self.call("status", method="GET", timeout_s=0.5)
+        except (_MiningDeadline, ApiError, httpx.HTTPError):
+            return False
+        finally:
+            self.timeout_path = previous_timeout
+        if status.get("alive") is not True or status.get("ready") is not True:
+            return False
         try:
             stopped = self._call("stop", {}, timeout_s=1.0, allow_reauth=False)
         except (ApiError, httpx.HTTPError):
@@ -206,6 +238,8 @@ class _BudgetSession:
     def call(self, path: str, body: dict[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
         endpoint = path.lstrip("/")
         movement = endpoint in {"move_to", "control"}
+        placements = self.recraft_workbenches
+        carried_before = 0
         default_limit = self.dig_timeout_s if endpoint == "dig" else 45.0
         timeout_limit = float(kwargs.get("timeout_s") or default_limit)
         first_step_probe = endpoint in self._RETRYABLE_PROBES and not self.dug_count and len(self.positions) < 2
@@ -235,11 +269,20 @@ class _BudgetSession:
                     payload["timeout"] = min(action_limit_ms if duration is None else int(duration), action_limit_ms)
             kwargs["timeout_s"] = httpx.Timeout(read_timeout, pool=phase_timeout, connect=phase_timeout, write=phase_timeout)
             try:
-                if self.recraft_workbenches and endpoint == "dig":
+                if endpoint == "move_to" and payload is not None:
+                    coordinates = [payload.get(axis) for axis in ("x", "y", "z")]
+                    self.last_move_target = _floor_pos(coordinates) if all(
+                        type(value) in (int, float) and math.isfinite(value) for value in coordinates
+                    ) else None
+                if placements is not None and endpoint == "dig":
                     cell = (payload or {}).get("pos")
                     if isinstance(cell, (list, tuple)) and len(cell) == 3 and all(type(axis) is int for axis in cell):
                         # Once normal cleanup sends a dig, its outcome may be uncertain.
-                        self.recraft_workbenches.pop(tuple(cell), None)
+                        placements.discard(tuple(cell))
+                if placements is not None and endpoint == "place" and (payload or {}).get("item") in (
+                    "crafting_table", "minecraft:crafting_table",
+                ):
+                    carried_before = placements.begin_placement(self.last_inventory)
                 result = self._call(path, payload, **kwargs)
                 break
             except ApiError as exc:
@@ -284,7 +327,7 @@ class _BudgetSession:
             quantity = result.get("gained")
             if type(quantity) is int and quantity > 0:
                 self.confirmed_stone_pickaxe_crafts += quantity
-        if endpoint == "place" and self.recraft_workbenches is not None:
+        if endpoint == "place" and placements is not None and carried_before > 0:
             cell = result.get("pos")
             if (
                 result.get("placed") in ("crafting_table", "minecraft:crafting_table")
@@ -292,8 +335,15 @@ class _BudgetSession:
                 and isinstance(cell, (list, tuple)) and len(cell) == 3
                 and all(type(axis) is int for axis in cell) and cell[1] < 55
             ):
-                self.recraft_workbenches[tuple(cell)] = (self.last_status.get("last_death"), time.monotonic())
+                placements.awaiting_inventory = (
+                    tuple(cell), carried_before, self.last_status.get("last_death"), time.monotonic(),
+                )
         if endpoint == "inventory" and isinstance(result.get("items"), list):
+            if placements is not None and placements.awaiting_inventory is not None:
+                cell, carried_before, death, placed_at = placements.awaiting_inventory
+                if carried_before - _inventory_counts_from_raw(result).get("crafting_table", 0) == 1:
+                    placements.confirmed[cell] = (death, placed_at)
+                placements.awaiting_inventory = None
             if self.first_inventory is None:
                 self.first_inventory = result
             self.last_inventory = result

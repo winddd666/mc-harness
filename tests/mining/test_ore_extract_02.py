@@ -507,6 +507,7 @@ def test_mid_slice_dig_timeout_rechecks_block_before_one_retry(monkeypatch, outc
     with BotSession("tok", bot_username="DigTimeoutRetry", transport=httpx.MockTransport(handler)) as bot:
         budget = _BudgetSession(bot, deadline=clock.now + 40)
         engine = MacroSkills(budget.session).mining_dfs
+        budget.session.status()
         assert budget.call("dig", {"pos": list(first), "collect": False})["dug"]
         ok, reason, _, _ = engine._dig_cell_safely(cell, collect_rock=False, parent_node_id=0, cache={})
 

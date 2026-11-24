@@ -11,7 +11,7 @@ from tests.mining._common import _MiningClock, _MockMineWorld
 
 @pytest.mark.parametrize(
     "scenario", [
-        "normal", "lost_craft_reply", "expired_after_craft", "preexisting", "unconfirmed_placement", "replaced",
+        "normal", "lost_craft_reply", "expired_after_craft", "preexisting", "unconfirmed_placement", "no_item_spent", "replaced",
         "respawned", "busy", "no_headroom",
     ],
 )
@@ -43,6 +43,8 @@ def test_recraft_timeout_reports_owned_table_and_unblocks_recorded_return(monkey
             payload = response.json()
             payload["result"].pop("placed")
             return httpx.Response(200, json=payload)
+        if endpoint == "place" and scenario == "no_item_spent":
+            world._add_item("crafting_table")
         if returning and endpoint == "status" and scenario in {"respawned", "busy"}:
             payload = response.json()
             if scenario == "respawned":
@@ -78,7 +80,7 @@ def test_recraft_timeout_reports_owned_table_and_unblocks_recorded_return(monkey
             return
         assert not world.dig_log
         assert world.block_at(table) == "crafting_table"
-        confirmed_placement = scenario not in {"preexisting", "unconfirmed_placement"}
+        confirmed_placement = scenario not in {"preexisting", "unconfirmed_placement", "no_item_spent"}
         assert first.get("pending_workbench_cleanup", []) == ([list(table)] if confirmed_placement else [])
         if scenario == "replaced":
             world.blocks[table] = "furnace"

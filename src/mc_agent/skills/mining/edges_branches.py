@@ -1107,21 +1107,6 @@ class _EdgesBranchesMixin:
         return False
 
 
-    def _maybe_place_torch_at_node(self, node: ShaftNode) -> bool:
-        if node.torch_placed:
-            return False
-        counts = _inventory_counts(self.bot)
-        if counts.get("torch", 0) <= 0:
-            return False
-        tpos = [node.anchor[0], node.anchor[1] + 1, node.anchor[2]]
-        try:
-            self.bot.call("place", {"item": "torch", "pos": tpos})
-            node.torch_placed = True
-            return True
-        except ApiError:
-            return False
-
-
     def _maybe_return_collar_for_resupply(
         self,
         counts_now: dict[str, int],

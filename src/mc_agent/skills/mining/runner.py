@@ -124,6 +124,7 @@ class _RunnerMixin:
         self.bot = scoped.session
         self.skills = copy.copy(original_skills)
         self.skills.bot = self.bot
+        life_changed = False
         try:
             result = self._run_with_pickaxe_handoff(scoped, target=target, goal_count=goal_count, target_y=target_y,
                                                     action=action, geofence=geofence, strategy=strategy, deadline=scoped.deadline)
@@ -143,10 +144,10 @@ class _RunnerMixin:
                 result["goal_met"] = t_gained >= requested
                 result["dug_count"] = scoped.dug_count
                 self._track_locked_cluster_yield(result, attempted="target_gained" in result)
+                profile = _resolve_target_profile(
+                    target, target_y, dimension=normalize_dimension(scoped.last_status.get("dimension")),
+                )
                 if scoped.last_inventory is not None:
-                    profile = _resolve_target_profile(
-                        target, target_y, dimension=normalize_dimension(scoped.last_status.get("dimension")),
-                    )
                     self._report_target_inventory(
                         result, scoped.last_inventory, profile["expected_items"], requested,
                         target=profile["profile_key"],
@@ -154,6 +155,7 @@ class _RunnerMixin:
                 self._report_explore_depth(
                     result, target_y=self.target_y, budget=budget, ascent_levels=scoped.confirmed_ascent_levels,
                 )
+                self._report_explore_yield(result, scoped, target=profile["profile_key"], requested_y=profile["target_y"])
             if self.drop_receipts:
                 result["target_drop_receipts"] = list(self.drop_receipts.values())
             if scoped.ore_breaks:
@@ -164,6 +166,7 @@ class _RunnerMixin:
         except (_MiningLifeChanged, _MiningMovementInterrupted) as exc:
             self._explore_backtrack_stop = None
             movement = exc if isinstance(exc, _MiningMovementInterrupted) else None
+            life_changed = movement is None or movement.stop_reason == "life_changed"
             if act == "explore" and self._preserve_interrupted_branch(
                 scoped, deadline_failure=None,
                 retain_confirmed_prefix=bool(movement and movement.stop_reason in {"unsafe_stance", "not_ready"}),
@@ -285,6 +288,7 @@ class _RunnerMixin:
                         result, target_y=int(profile["target_y"]), budget=budget,
                         ascent_levels=scoped.confirmed_ascent_levels,
                     )
+                self._report_explore_yield(result, scoped, target=profile["profile_key"], requested_y=profile["target_y"])
             if is_climb and scoped.positions:
                 start_y, end_y = scoped.positions[0][1], scoped.positions[-1][1]
                 target_height, climb_floor = (
@@ -380,16 +384,17 @@ class _RunnerMixin:
             self._budget_session = previous_budget_session
             self._active_geofence = previous_active_geofence
             # Stop a request that may still be running server-side, within the reserved
-            # portion of the caller's budget. Never reconnect or reauthenticate here.
+            # portion of the caller's budget, provided the observed life and world still match.
             stop_deadline = min(deadline, scoped.pickup_stop_deadline or deadline)
             remaining = stop_deadline - time.monotonic()
-            if remaining > 0.2 and (scoped.timeout_path is not None or time.monotonic() >= scoped.deadline - 0.2):
+            if not life_changed and remaining > 0.2 and (
+                scoped.timeout_path is not None or time.monotonic() >= scoped.deadline - 0.2
+            ):
                 try:
                     scoped.deadline = stop_deadline
                     scoped.call("stop", {}, timeout_s=0.25)
                 except (_MiningDeadline, ApiError, httpx.HTTPError):
                     pass
-
 
     def _track_locked_cluster_yield(self, result: dict[str, Any], *, attempted: bool) -> None:
         if result.get("target_gained", 0) > 0:
@@ -419,6 +424,9 @@ class _RunnerMixin:
                 if distance < min(previous_best, math.dist(before[:3], rep)) - 2.0:
                     self._locked_rep_dry_calls = 0
                     return
+        if result.get("target_gained_known") is False:
+            self._locked_rep_dry_calls = 0
+            return
         self._locked_rep_dry_calls += 1
         if self._locked_rep_dry_calls >= 2:
             self._mark_ore_unreachable(rep, "stalled_locked_cluster")
@@ -429,7 +437,6 @@ class _RunnerMixin:
             if isinstance(result.get("radar_summary"), dict):
                 result["radar_summary"]["locked_cluster"] = None
                 result["radar_summary"]["cluster_size"] = 0
-
 
     @staticmethod
     def _report_target_inventory(
@@ -863,6 +870,8 @@ class _RunnerMixin:
         pruned_stale_ascent = not replan_layer and self._scan_for_explore_target(
             cur_pos, target_y=requested_y, target_blocks=target_blocks, max_tier=max_tier0, geofence=geofence,
         )
+        if stalled := self._blocked_ancient_debris_retry(profile):
+            return stalled
 
         if not self._switch_to_dry_collar_after_preemption(st0, cur_pos, geofence=geofence):
             return self._water_reentry_refusal(act, st0)
@@ -1475,13 +1484,11 @@ class _RunnerMixin:
                         continue
                     stop_reason = reason or "movement_not_confirmed"
                     break
-            level_steps = OFFSET_RETRY_STEPS if branch_kind == "offset_retry" else next_branch.steps
-            high_lateral_steps_remaining = scoped.high_lateral_steps_remaining if scoped is not None else None
-            if is_level and high_lateral_steps_remaining is not None and self._far_above_target(node.anchor[1]):
-                level_steps = min(level_steps, high_lateral_steps_remaining)
-                if not level_steps or (branch_kind == "offset_retry" and level_steps < OFFSET_RETRY_STEPS):
-                    stop_reason = "needs_descent"
-                    break
+            direction = lat_dir if branch_kind == "offset_retry" else next_branch.direction
+            level_steps = self._level_branch_steps(scoped, node.anchor, next_branch, direction) if is_level else 0
+            if is_level and not level_steps:
+                stop_reason = "needs_descent"
+                break
             next_branch.status = "active"
             try:
                 if branch_kind in {"stair_down", "stair_up"}:
@@ -1502,7 +1509,7 @@ class _RunnerMixin:
                     )
                 else:
                     edge_res = self._dig_level_edge(
-                        direction=lat_dir if branch_kind == "offset_retry" else next_branch.direction,
+                        direction=direction,
                         steps=level_steps,
                         target_blocks=target_blocks,
                         parent_node_id=node.node_id,
