@@ -45,6 +45,7 @@ from mc_agent.skills.combat_env._base import (
     _is_lava_block,
     _water_requires_surface,
     _combat_status_unavailable,
+    _respawned_since,
     _hitbox_columns,
     footing_blocks,
     _is_control_signal,
@@ -119,6 +120,19 @@ class CombatEnv(
             status.get("dimension"), status.get("last_death"),
         ) != life:
             raise _CombatFortificationInterrupted(status, life_unavailable=True)
+
+    def _recover_cover_placement_timeout(self, before: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        observed = self._safe_status(timeout_s=0.25)
+        if (
+            not observed.get("pos") or not before.get("dimension")
+            or observed.get("ready") is not True or observed.get("alive") is not True
+            or observed.get("busy") not in (None, "place")
+            or any(observed.get(key) != before.get(key) for key in ("dimension", "last_death"))
+            or _combat_status_unavailable(observed) or _respawned_since(before, observed)
+        ):
+            return observed, False
+        self._best_effort_stop(stop_control=False, timeout_s=0.2)
+        return observed, True
 
     def _lava_combat_outcome(self, actions: Sequence[dict[str, Any]]) -> CombatOutcome:
         escape = self.escape_lava()

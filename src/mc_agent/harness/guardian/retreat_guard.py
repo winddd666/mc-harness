@@ -25,11 +25,6 @@ from mc_agent.harness.guardian._base import (
     ranged_retreat_positions,
     yaw_to_unit_xz,
     LOW_HP_BUNKER_MAX,
-    RANGED_HURT_SOURCES,
-    MELEE_HURT_SOURCES,
-    BLAST_HURT_SOURCES,
-    LAVA_HURT_SOURCES,
-    FIRE_HURT_SOURCES,
     NO_DIG_COVER_REASONS,
     NON_COMBAT_HURT_SOURCES,
     MINING_WATER_WATCH_TOOLS,
@@ -972,8 +967,13 @@ class _RetreatGuardMixin:
                 ):
                     return {**result, "ok": False, "reason": "projectile_lane_unconfirmed"}
             return result
-        except _RecoveryBudgetExceeded:
-            self._stop_after_recovery_timeout()
+        except _RecoveryBudgetExceeded as error:
+            if error.args == ("place",):
+                try:
+                    with self.bot.limit_until(time.monotonic() + 0.55):
+                        self.combat_env._recover_cover_placement_timeout(landing)
+                except _RecoveryBudgetExceeded:
+                    pass
             return {"ok": False, "reason": "time_budget"}
 
     def _try_stalled_melee_cover(

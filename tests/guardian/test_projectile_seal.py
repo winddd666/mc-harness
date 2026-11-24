@@ -1,6 +1,65 @@
 from tests.guardian._common import *  # noqa: F401,F403
 
 
+@pytest.mark.parametrize("observation", [
+    "unreadable", "partial", "dead_health", "other_action", "new_life_at_budget", "same_place", "same_place_at_budget",
+])
+def test_arrow_cover_timeout_only_stops_a_confirmed_current_placement(monkeypatch, observation):
+    clock = [1000.0]
+    monkeypatch.setattr("mc_agent.harness.guardian.time.monotonic", lambda: clock[0])
+    shooter = {"id": 76, "name": "skeleton", "pos": [-5228.7, 35, 7996.5], "dist": 7.8}
+    start = [-5236.5, 35, 7996.5]
+    state = {
+        "pos": start, "dimension": "overworld", "last_death": {"t": 1}, "health": 1.2,
+        "ready": True, "alive": True, "on_ground": True,
+    }
+    writes = []
+    late_block_reads = []
+    exceeded_budget = observation.endswith("_at_budget")
+
+    class CoverBot:
+        def call(self, action, body=None, **_kwargs):
+            if action == "status":
+                if writes and observation == "unreadable":
+                    raise httpx.ReadTimeout("cover landing status unavailable")
+                if writes and observation == "partial":
+                    return {key: state[key] for key in ("pos", "ready", "alive", "on_ground")}
+                return dict(state)
+            if action == "get_block":
+                if writes:
+                    late_block_reads.append(tuple(body["pos"]))
+                return {"name": "stone" if body["pos"][1] == 34 else "air"}
+            if action == "get_entities":
+                return {"entities": [shooter]}
+            writes.append(action)
+            if action == "place":
+                if exceeded_budget:
+                    clock[0] += 2.2
+                if observation == "dead_health":
+                    state["health"] = 0
+                elif observation == "other_action":
+                    state["busy"] = "dig"
+                elif observation == "new_life_at_budget":
+                    state.update(last_death={"t": 2}, pos=[-5212.5, 71.1, 7974.5], health=20)
+                elif observation in {"same_place", "same_place_at_budget"}:
+                    state["busy"] = "place"
+                raise httpx.ReadTimeout("placement response lost")
+            if action == "stop":
+                state["busy"] = None
+                return {"ok": True, "released": True}
+            pytest.fail(f"unexpected action: {action}")
+
+    guard = GenerationGuard(CoverBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    outcome = guard._action("place_arrow_cover", lambda: guard._place_arrow_cover(dict(state), {"cobblestone": 2}, shooter["id"]))
+
+    stops_placement = observation in {"same_place", "same_place_at_budget"}
+    assert writes == (["place", "stop"] if stops_placement else ["place"])
+    assert bool(late_block_reads) is (observation == "same_place")
+    assert outcome["ok"] is False
+    assert outcome["result"]["reason"] == ("time_budget" if exceeded_budget else "placement_unconfirmed")
+    assert outcome["result"].get("placed", 0) == 0
+
+
 @pytest.mark.parametrize("after_place", [
     "respawned", "ready_respawn", "unready", "busy", "water", "airborne", "unknown", "partial_status",
     "stop_failed", "stop_unreleased", "unknown_ack", "recovered", "recovered_after_shift",

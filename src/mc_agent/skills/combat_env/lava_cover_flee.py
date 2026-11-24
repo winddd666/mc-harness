@@ -829,11 +829,10 @@ class _LavaCoverFleeMixin:
             except httpx.ReadTimeout:
                 # The server may already have placed the block. Read it back once and stop building.
                 placement_timed_out = True
-                observed = self._safe_status(timeout_s=0.25)
-                if _respawned_since(before, observed):
+                observed, can_read_back = self._recover_cover_placement_timeout(before)
+                if not can_read_back:
                     after = observed
                     break
-                self._best_effort_stop(stop_control=False, timeout_s=0.2)
             self.invalidate_block_cache()
             block = self._get_block_name(*cell, strict=True)
             if block != filler:
@@ -842,7 +841,8 @@ class _LavaCoverFleeMixin:
             if placement_timed_out:
                 break
 
-        after = after or self.bot.call("status", method="GET", timeout_s=0.35, allow_reauth=False)
+        if after is None:
+            after = self.bot.call("status", method="GET", timeout_s=0.35, allow_reauth=False)
         confirmed = (
             placed > 0 and (not (melee or blast) or placed == len(to_place)) and self._on_same_footing(before, after)
         )
