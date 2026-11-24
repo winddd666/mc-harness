@@ -157,18 +157,23 @@ class CombatEnv(
         )
 
     def confirm_cover_pocket(self, before: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
-        """Verify a sealed wall pocket again if only the final footing read timed out."""
+        """Recheck the entry and footing when a cover-pocket receipt is incomplete."""
         if result.get("ok") or result.get("respawned"):
             return result
         deadline = time.monotonic() + 1.0
         after = self._safe_status(timeout_s=0.6)
         if _respawned_since(before, after):
             return {**result, "ok": False, "respawned": True, "requires_replan": True}
-        if (
-            result.get("mode") != "cover_pocket" or result.get("sealed") != [True, True]
-            or result.get("footing_confirmed") is not False
-            or (result.get("phase") != "verify_footing" and result.get("reason") != "pocket_status_unconfirmed")
-        ):
+        phase, reason = result.get("phase"), result.get("reason")
+        footing_unconfirmed = (
+            result.get("sealed") == [True, True] and result.get("footing_confirmed") is False
+            and (phase == "verify_footing" or reason == "pocket_status_unconfirmed")
+        )
+        seal_unconfirmed = (
+            (reason == "seal_unconfirmed" and result.get("footing_confirmed") is True)
+            or (phase == "verify_seal" and reason == "time_budget" and result.get("sealed") == [True, False])
+        )
+        if result.get("mode") != "cover_pocket" or not (footing_unconfirmed or seal_unconfirmed):
             return result
         pocket, entry = result.get("pocket"), result.get("entry")
         filler = _clean_block_name(result.get("filler"))
@@ -200,22 +205,22 @@ class CombatEnv(
             return result
         self.invalidate_block_cache()
         try:
-            if not all(self._get_block_name(*cell, strict=True, deadline=deadline - 0.25) == filler for cell in entry):
-                return result
+            seal_complete = all(self._get_block_name(*cell, strict=True, deadline=deadline - 0.25) == filler for cell in entry)
         except _TerrainProbeExpired:
-            return result
+            seal_complete = False
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return result
         confirmed = self._safe_status(timeout_s=min(0.25, remaining))
         if _respawned_since(before, confirmed):
             return {**result, "ok": False, "respawned": True, "requires_replan": True}
-        if time.monotonic() >= deadline or not in_pocket(confirmed) or not self._on_same_footing(after, confirmed):
+        if not seal_complete or time.monotonic() >= deadline or not in_pocket(confirmed) or not self._on_same_footing(after, confirmed):
             return result
         receipt = {key: value for key, value in result.items() if key not in {"reason", "phase", "error"}}
         return {
             **receipt, "ok": True, "requires_replan": False, "partial": False, "pos_after": confirmed["pos"],
-            "footing_confirmed": True, "footing_confirmed_after_timeout": True,
+            "sealed": [True, True], "footing_confirmed": True,
+            ("seal_confirmed_after_recheck" if seal_unconfirmed else "footing_confirmed_after_timeout"): True,
         }
 
 
