@@ -106,9 +106,12 @@ class _UtilityNicheMixin:
     def _craft_shaft_torches(self, counts: dict[str, int], inventory: dict[str, Any]) -> bool:
         fuel = counts.get("coal", 0) + counts.get("charcoal", 0)
         iron_ingots = counts.get("iron_ingot", 0)
-        first_iron_pick = not counts.get("iron_pickaxe") and iron_ingots + counts.get("raw_iron", 0) >= 3
+        needs_iron_pick = self._ledger_dimension == "overworld" and not any(
+            tier >= PICKAXE_TIERS["iron_pickaxe"] and counts.get(item) for item, tier in PICKAXE_TIERS.items()
+        )
+        first_iron_pick = needs_iron_pick and iron_ingots + counts.get("raw_iron", 0) >= 3
         free_slots = _compute_empty_slots(inventory)
-        if not fuel or (first_iron_pick and iron_ingots < 3 and fuel == 1) or free_slots < 1:
+        if not fuel or (needs_iron_pick and iron_ingots < 3 and fuel == 1) or free_slots < 1:
             return False
         if counts.get("stick", 0) <= (2 if first_iron_pick else 0):
             planks_needed = 6 if first_iron_pick and not counts.get("crafting_table") else 2

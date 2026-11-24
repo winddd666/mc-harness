@@ -10,16 +10,19 @@ from tests.mining._common import _MockMineWorld
 
 
 @pytest.mark.parametrize("supplies", [
-    "torch", "coal_and_sticks", "charcoal_and_planks", "last_iron_fuel", "no_support", "hurt", "false_placement_ack",
+    "torch", "coal_and_sticks", "charcoal_and_planks", "last_iron_fuel", "fuel_before_ore",
+    "fuel_after_iron_pick", "no_support", "hurt", "false_placement_ack",
 ])
 def test_new_shaft_node_lights_a_supported_cell_without_occupying_its_head_space(monkeypatch, supplies):
     previous, anchor = (0, 16, 0), (1, 16, 0)
     torch_cell = (0, 17, 0)
     items = {
         "torch": {"torch": 1},
-        "coal_and_sticks": {"coal": 1, "stick": 3},
-        "charcoal_and_planks": {"charcoal": 1, "oak_planks": 6},
+        "coal_and_sticks": {"coal": 2, "stick": 3},
+        "charcoal_and_planks": {"charcoal": 2, "oak_planks": 6},
         "last_iron_fuel": {"coal": 1, "raw_iron": 3, "stick": 3},
+        "fuel_before_ore": {"coal": 1, "stone_pickaxe": 2, "stick": 3},
+        "fuel_after_iron_pick": {"coal": 1, "iron_pickaxe": 1, "stick": 1},
         "no_support": {"coal": 1, "stick": 3},
         "hurt": {"coal": 1, "stick": 3},
         "false_placement_ack": {"torch": 1},
@@ -86,7 +89,7 @@ def test_new_shaft_node_lights_a_supported_cell_without_occupying_its_head_space
         monkeypatch.setattr(engine, "_run", light_node)
         report = engine.run(target="iron", max_duration_s=20)
 
-    if supplies in {"last_iron_fuel", "no_support", "hurt"}:
+    if supplies in {"last_iron_fuel", "fuel_before_ore", "no_support", "hurt"}:
         assert not report["lit"] and not crafts and not placements
         assert world._count("coal") == 1
     elif supplies == "false_placement_ack":
@@ -94,4 +97,8 @@ def test_new_shaft_node_lights_a_supported_cell_without_occupying_its_head_space
     else:
         assert report["lit"] and node.torch_placed and placements == [torch_cell]
         assert world.block_at(torch_cell) == "torch"
-        assert crafts == {"torch": [], "coal_and_sticks": ["torch"], "charcoal_and_planks": ["stick", "torch"]}[supplies]
+        expected_crafts = {"torch": [], "coal_and_sticks": ["torch"], "charcoal_and_planks": ["stick", "torch"],
+                           "fuel_after_iron_pick": ["torch"]}
+        assert crafts == expected_crafts[supplies]
+        if supplies in {"coal_and_sticks", "charcoal_and_planks"}:
+            assert world._count("coal") + world._count("charcoal") == 1
