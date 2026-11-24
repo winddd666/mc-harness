@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from mc_agent.skills.mining._budget import (
     _BudgetSession,
     _CollarResupplyDeadline,
@@ -18,27 +20,13 @@ from mc_agent.skills.mining._base import (
     ApiError,
     assess_world_target,
     normalize_dimension,
-    PICKAXE_TIERS,
-    SHAFT_SEAL_BLOCKS,
-    _expected_drops_for_blocks,
     _inventory_counts,
     _inventory_counts_from_raw,
     _inventory_snapshot_and_counts,
-    _normalize_drop_name,
     _positive_inv_delta,
-    _total_planks,
     DIRECTIONS,
     OPPOSITE_DIR,
     LEFT_RIGHT_DIRS,
-    AIR_BLOCKS,
-    FLUID_BLOCKS,
-    LAVA_BLOCKS,
-    FALLING_BLOCKS,
-    UTILITY_BLOCKS,
-    PASSABLE_BLOCKS,
-    FLIMSY_FLOOR_BLOCKS,
-    FLIMSY_FLOOR_SUFFIXES,
-    HAZARD_FLOOR_BLOCKS,
     ROCK_BLOCKS,
     SURFACE_GROUND_BLOCKS,
     TRACKED_ORES,
@@ -107,9 +95,18 @@ class _RunnerMixin:
         max_duration_s: float = 32.0,
         strategy: str | None = None,
     ) -> dict[str, Any]:
+        act = str(action or "explore").strip().lower()
+        target_name = str(target or "iron").strip().lower()
+        if act == "explore" and not re.fullmatch(r"(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+", target_name):
+            return {
+                "ok": False, "requires_replan": True, "action": act,
+                "stop_reason": "invalid_target", "dug_count": 0, "target_gained": 0,
+                "error": {"code": "bad_args", "message": (
+                    "target 必须是单个矿种或方块 ID，例如 iron 或 minecraft:iron_ore。请用 target_y 单独指定层位。"
+                )},
+            }
         budget = max(0.0, min(90.0, float(max_duration_s)))
         deadline = time.monotonic() + budget
-        act = str(action or "explore").strip().lower()
         is_climb = act in {"climb_out", "climb"}
         original_bot, original_skills = self.bot, self.skills
         previous_deadline = self._deadline
@@ -119,8 +116,7 @@ class _RunnerMixin:
         self.drop_receipts.clear()
         return_dug_before = self.dug_during_return
         recrafted_before = self.recrafted_picks
-        _norm_tgt = str(target or "").strip().lower().removeprefix("minecraft:")
-        _dig_cap = 16.0 if _norm_tgt in {"obsidian", "crying_obsidian"} else 8.0
+        _dig_cap = 16.0 if target_name.removeprefix("minecraft:") in {"obsidian", "crying_obsidian"} else 8.0
         scoped = _BudgetSession(original_bot, deadline - min(0.5, budget / 10),
                                 dig_timeout_s=_dig_cap, normalize_stance=act != "explore",
                                 batch_recorded_walks=is_climb or act == "return_collar")
