@@ -424,34 +424,76 @@ def test_staircase_tool_shares_episode_budget_with_direction_and_fence_probes(mo
     assert ("get_block" in paths) is (direction is None)
 
 
-def test_tunnel_triggers_retention_cleanup() -> None:
+@pytest.mark.parametrize("case", ["transit", "storage", "excavation"])
+def test_tunnel_cleanup_keeps_existing_routes_clear(case) -> None:
     from mc_agent.harness.mc_tools import McToolset
 
-    state = {"cobblestone": 300}
+    position = [1000.5, -56, 1000.5]
+    chest = [1000, -56, 1001]
+    bag, stored = 224, 0
+    writes = []
+
+    def window():
+        return {"window": "generic_9x3", "sections": {
+            "container": [{"name": "cobbled_deepslate", "count": stored}] if stored else [],
+        }}
 
     def handler(request):
+        nonlocal bag, stored
         path = request.url.path.rsplit("/", 1)[-1]
         body = json.loads(request.content) if request.content else {}
         if path == "status":
-            return httpx.Response(200, json={"ok": True, "result": {"pos": [1000.5, 64.0, 1000.5]}})
-        if path == "inventory":
-            rows = []
-            left = state["cobblestone"]
-            while left > 0:
-                rows.append({"name": "cobblestone", "count": min(64, left)})
-                left -= min(64, left)
-            return httpx.Response(200, json={"ok": True, "result": {"items": rows}})
-        if path == "drop":
-            state["cobblestone"] -= int(body.get("count") or 0)
-            return httpx.Response(200, json={"ok": True, "result": {}})
-        raise AssertionError(path)
+            result = {"pos": position, "yaw": 1.0, "on_ground": True, "dimension": "overworld"}
+        elif path == "inventory":
+            result = {"items": [
+                {"name": "cobbled_deepslate", "count": min(64, bag - offset)} for offset in range(0, bag, 64)
+            ]}
+        elif path == "get_block":
+            pos = body["pos"]
+            name = "stone" if pos[1] < -56 else "air"
+            result = {"name": "chest" if case == "storage" and pos == chest else name}
+        elif path == "view":
+            assert case == "storage" and body["target"]["pos"] == chest
+            result = window()
+        elif path == "act":
+            assert case == "storage" and body["target"]["pos"] == chest
+            writes.append(path)
+            amount = sum(op["count"] for op in body["ops"])
+            stored += amount
+            bag -= amount
+            result = {"window": window()}
+        elif path == "drop":
+            writes.append(path)
+            assert body["item"] == "cobbled_deepslate"
+            bag -= body["count"]
+            result = {}
+        else:
+            raise AssertionError(path)
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    def tunnel_slice(*args, **kwargs):
+        return {"ok": True, "steps_done": 8, "pos_before": [1000.5, -56, 1008.5],
+                "pos_after": position.copy(), "gained": {"cobbled_deepslate": 32},
+                "dug": [[1000, -56, 1000]] if case == "excavation" else []}
 
     with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
         toolset = McToolset(bot)
-        toolset.skills.dig_level_tunnel = lambda *args, **kwargs: {"ok": True, "steps_done": 1}
-        result = json.loads(toolset.mc_skill_tunnel("north", 1))
-    assert result["inventory_cleaned"]
-    assert state["cobblestone"] == 192
+        toolset.skills.dig_level_tunnel = tunnel_slice
+        if case == "storage":
+            toolset.skills.remember_placed_storage("chest", chest, "overworld")
+        result = json.loads(toolset.mc_skill_tunnel("north", 8))
+
+    assert result["ok"] and result["gained"] == {"cobbled_deepslate": 32}
+    if case == "transit":
+        assert not writes and bag == 224 and "inventory_cleaned" not in result
+        assert result["inventory_cleanup"]["error"] == "cleanup_return_route_active"
+    else:
+        assert result["inventory_cleaned"] == [{"item": "cobbled_deepslate", "count": 32}]
+        assert bag == 192
+        if case == "storage":
+            assert writes == ["act"] and stored == 32
+        else:
+            assert writes == ["drop"] and result["pos_after"] == position
 
 
 def test_staircase_step0_dig_uses_budget_beyond_15s(monkeypatch) -> None:
