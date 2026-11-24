@@ -276,6 +276,14 @@ class _CraftingMixin:
             row: dict[str, Any] = {"pos": pos, "removed": False, "recovered": 0}
             cleanup.append(row)
             try:
+                cell = tuple(pos)
+                if getattr(self.bot, "_mining_deadline", None) is not None and cell in self._pending_mining_workbenches:
+                    row.update(self._recover_mining_workbench(cell))
+                    if self._dfs_workbench_reports is not None:
+                        self._dfs_workbench_reports[cell] = row
+                    if row.get("error") in _CRAFT_INTERRUPTION_CODES:
+                        break
+                    continue
                 pending = self._workbench_placements()
                 tracked = [
                     stance for stance, attempt in pending.items()

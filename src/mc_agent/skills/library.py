@@ -153,6 +153,8 @@ class MacroSkills(
         self._smelt_inventory_reserve: dict[str, int] = {}
         self._placed_storage: dict[tuple[str, tuple[int, ...]], str] = {}
         self._dfs_storage_reports: list[dict[str, Any]] | None = None
+        self._pending_mining_workbenches: dict[tuple[int, int, int], tuple[str, str]] = {}
+        self._dfs_workbench_reports: dict[tuple[int, int, int], dict[str, Any]] | None = None
         self._mining_dfs: Any = None
         self.world_memory: Any = None
         self._terrain_nav: Any = None

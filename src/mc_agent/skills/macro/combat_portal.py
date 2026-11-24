@@ -556,9 +556,18 @@ class _CombatPortalMixin:
     ) -> dict[str, Any]:
         """Run path-compressed MiningDFS underground exploration, vein harvesting, or collar backtrack."""
         previous_reports = self._dfs_storage_reports
+        previous_workbenches = self._dfs_workbench_reports
         reports: list[dict[str, Any]] = []
+        workbenches = {}
         self._dfs_storage_reports = reports
+        self._dfs_workbench_reports = workbenches
         try:
+            recovered = None
+            if self._pending_mining_workbenches and str(action).strip().lower() in {"explore", "return_collar", "climb_out", "climb"}:
+                started = time.monotonic()
+                budget = max(0.0, min(90.0, float(max_duration_s)))
+                recovered = self._retry_mining_workbench_cleanup(min(5.0, budget / 4), geofence)
+                max_duration_s = max(0.0, budget - (time.monotonic() - started))
             result = self.mining_dfs.run(
                 target=target,
                 goal_count=goal_count,
@@ -570,8 +579,11 @@ class _CombatPortalMixin:
             )
         finally:
             self._dfs_storage_reports = previous_reports
+            self._dfs_workbench_reports = previous_workbenches
         if reports:
             result["inventory_cleanup_during_mining"] = reports
+        if recovered is not None or workbenches:
+            result["crafting_table_cleanup"] = ([recovered] if recovered is not None else []) + list(workbenches.values())
         return result
 
 

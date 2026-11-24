@@ -1377,7 +1377,8 @@ class _InventoryStationMixin(_WorkbenchMixin):
         site = None
         needs_safe_site = (
             self._requires_safe_workbench_site(st) if py >= 55
-            else target_item == "furnace" and temporary_tables is not None and dim == "overworld"
+            else temporary_tables is not None and dim == "overworld"
+            and (target_item == "furnace" or getattr(self.bot, "_mining_deadline", None) is not None)
         )
         if needs_safe_site and (counts.get("crafting_table", 0) > 0 or _plank_equivalent(counts) >= 4 + reserved_planks):
             stance = self._workbench_stance(st)
