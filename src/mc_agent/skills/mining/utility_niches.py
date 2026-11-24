@@ -109,12 +109,11 @@ class _UtilityNicheMixin:
         needs_iron_pick = self._ledger_dimension == "overworld" and not any(
             tier >= PICKAXE_TIERS["iron_pickaxe"] and counts.get(item) for item, tier in PICKAXE_TIERS.items()
         )
-        first_iron_pick = needs_iron_pick and iron_ingots + counts.get("raw_iron", 0) >= 3
         free_slots = _compute_empty_slots(inventory)
         if not fuel or (needs_iron_pick and iron_ingots < 3 and fuel == 1) or free_slots < 1:
             return False
-        if counts.get("stick", 0) <= (2 if first_iron_pick else 0):
-            planks_needed = 6 if first_iron_pick and not counts.get("crafting_table") else 2
+        if counts.get("stick", 0) <= (2 if needs_iron_pick else 0):
+            planks_needed = 6 if needs_iron_pick and not counts.get("crafting_table") else 2
             if _total_planks(counts) < planks_needed or (not counts.get("stick") and free_slots < 2):
                 return False
             sticks = self.bot.call("craft", {"item": "stick", "count": 4}, timeout_s=2.0)

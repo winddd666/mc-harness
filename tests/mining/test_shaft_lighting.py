@@ -11,7 +11,7 @@ from tests.mining._common import _MockMineWorld
 
 @pytest.mark.parametrize("supplies", [
     "torch", "coal_and_sticks", "charcoal_and_planks", "last_iron_fuel", "fuel_before_ore",
-    "fuel_after_iron_pick", "no_support", "hurt", "false_placement_ack",
+    "sticks_before_ore", "fuel_after_iron_pick", "no_support", "hurt", "false_placement_ack",
 ])
 def test_new_shaft_node_lights_a_supported_cell_without_occupying_its_head_space(monkeypatch, supplies):
     previous, anchor = (0, 16, 0), (1, 16, 0)
@@ -22,6 +22,7 @@ def test_new_shaft_node_lights_a_supported_cell_without_occupying_its_head_space
         "charcoal_and_planks": {"charcoal": 2, "oak_planks": 6},
         "last_iron_fuel": {"coal": 1, "raw_iron": 3, "stick": 3},
         "fuel_before_ore": {"coal": 1, "stone_pickaxe": 2, "stick": 3},
+        "sticks_before_ore": {"coal": 2, "crafting_table": 1, "stone_pickaxe": 2, "stick": 2},
         "fuel_after_iron_pick": {"coal": 1, "iron_pickaxe": 1, "stick": 1},
         "no_support": {"coal": 1, "stick": 3},
         "hurt": {"coal": 1, "stick": 3},
@@ -89,9 +90,10 @@ def test_new_shaft_node_lights_a_supported_cell_without_occupying_its_head_space
         monkeypatch.setattr(engine, "_run", light_node)
         report = engine.run(target="iron", max_duration_s=20)
 
-    if supplies in {"last_iron_fuel", "fuel_before_ore", "no_support", "hurt"}:
+    if supplies in {"last_iron_fuel", "fuel_before_ore", "sticks_before_ore", "no_support", "hurt"}:
         assert not report["lit"] and not crafts and not placements
-        assert world._count("coal") == 1
+        assert world._count("coal") == items["coal"]
+        assert world._count("stick") == items["stick"]
     elif supplies == "false_placement_ack":
         assert not report["lit"] and not node.torch_placed and not crafts and placements == [torch_cell]
     else:
