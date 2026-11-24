@@ -7,6 +7,38 @@ from mc_agent.skills.mining_dfs import BranchSpec, ShaftEdge
 from tests.mining._common import _MockMineWorld
 
 
+def test_high_lateral_budget_keeps_unspent_steps_after_a_blocked_face(monkeypatch):
+    origin, ore = (0, 18, 0), (-4, 18, 0)
+    world = _MockMineWorld(start_pos=(0.5, 18.0, 0.5), surface_y=64, dimension="overworld")
+    world.blocks[origin] = world.blocks[(0, 19, 0)] = "air"
+    for x in range(-10, 2):
+        for z in range(-2, 3):
+            world.blocks[x, 17, z] = "bedrock"
+    world.blocks[(1, 18, 0)] = world.blocks[(1, 19, 0)] = "bedrock"
+    world.blocks[ore] = "iron_ore"
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+
+    with BotSession("offline", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(
+            kind="collar", anchor=(0, 22, -4), parent_id=None, edge_from_parent=None, branches=[],
+        )
+        engine.collar_node_id = collar.node_id
+        node = engine._create_node(
+            kind="spine", anchor=origin, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "south", [collar.anchor, origin]),
+            branches=[BranchSpec("spine_forward", "east", 8), BranchSpec("branch_leaf", "west", 8)],
+        )
+        monkeypatch.setattr(engine, "_best_radar_target_for_anchor", lambda anchor, **_: (12, 0, 0))
+        result = engine.run(target="iron", target_y=-40, goal_count=1, strategy="radar", max_duration_s=15)
+
+    assert node.branches[0].prune_reason == "fluid_or_bedrock"
+    assert result["stop_reason"] == "quota_reached"
+    assert result["target_gained"] == world._count("raw_iron") == 1
+    assert all(cell[0] <= 0 and cell[1] == origin[1] for cell in world.visited_blocks)
+
+
 @pytest.mark.parametrize("dry_descent", [True, False])
 def test_high_spine_prefers_a_dry_descent_and_bounds_level_digging(monkeypatch, dry_descent):
     """W39 HY7 spent two slices digging sideways at Y109 while targeting Y16."""

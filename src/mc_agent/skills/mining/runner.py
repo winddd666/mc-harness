@@ -1481,7 +1481,7 @@ class _RunnerMixin:
                     stop_reason = reason or "movement_not_confirmed"
                     break
             level_steps = OFFSET_RETRY_STEPS if branch_kind == "offset_retry" else next_branch.steps
-            if is_level and self._far_above_target(stance[1]):
+            if bounded_level := is_level and self._far_above_target(stance[1]):
                 level_steps = min(level_steps, high_lateral_steps_remaining)
                 if not level_steps or (branch_kind == "offset_retry" and level_steps < OFFSET_RETRY_STEPS):
                     stop_reason = "needs_descent"
@@ -1530,6 +1530,8 @@ class _RunnerMixin:
                 idle_streak = 0
                 idle_since = time.monotonic()
                 continue
+            if bounded_level:
+                high_lateral_steps_remaining += level_steps - edge_res.get("steps_worked", level_steps)
             steps_done = int(edge_res["steps_done"])
             er = str(edge_res["stop_reason"])
             breaches_sealed += int(edge_res["breaches_sealed"])
