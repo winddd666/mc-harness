@@ -7,7 +7,7 @@ import pytest
 from mc_agent.bot import BotSession
 from mc_agent.skills.library import MacroSkills
 from mc_agent.skills.mining_dfs import BranchSpec
-from tests.mining._common import _MockMineWorld
+from tests.mining._common import _MiningClock, _MockMineWorld
 
 
 @pytest.mark.parametrize("landing", ["dry", "wet", "hurt", "still_airborne"])
@@ -101,6 +101,70 @@ def test_descent_checks_current_footing_after_excavation(monkeypatch, stance, ex
     assert tip.anchor == confirmed
     assert tip.edge_from_parent.waypoints == [start, confirmed]
     assert next_step not in engine.known_corridor_positions
+
+
+@pytest.mark.parametrize("landing", ["settled", "at_start", "still_airborne", "falling", "hurt", "wet", "moved"])
+def test_excavated_step_waits_for_a_small_dry_hop(monkeypatch, landing):
+    """Replay a W39-sized hop between excavation and the next movement."""
+    clock = _MiningClock()
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.monotonic", clock.monotonic)
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", clock.sleep)
+    start, step = (0, 64, 0), (1, 63, 0)
+    world = _MockMineWorld(start_pos=(0.5, 64.1, 0.5), surface_y=80)
+    world.blocks[start] = world.blocks[(0, 65, 0)] = "air"
+    disturbed = landing == "at_start"
+    airborne_reads = 0
+    actions = []
+
+    def handler(request):
+        nonlocal disturbed, airborne_reads
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if disturbed and endpoint in {"dig", "place", "move_to", "control", "look"}:
+            actions.append(endpoint)
+        if endpoint == "dig" and tuple(json.loads(request.content)["pos"]) == step:
+            disturbed = True
+        reply = world.handler(request)
+        if endpoint != "status" or not disturbed or actions:
+            return reply
+        body = reply.json()
+        status = body["result"]
+        airborne_reads += 1
+        if landing == "at_start" and airborne_reads == 1:
+            status.update(pos=[0.5, 64.8, 0.5], on_ground=False)
+        elif airborne_reads == 1 or landing == "still_airborne":
+            status.update(pos=[0.5, 65.2, 0.5], on_ground=False)
+        elif landing == "falling":
+            status.update(pos=[0.5, 62.4, 0.5], on_ground=False)
+        elif landing == "hurt":
+            status.update(health=19.0, on_ground=False)
+        elif landing == "wet":
+            status.update(in_water=True, on_ground=False)
+        elif landing == "moved":
+            status.update(pos=[1.5, 64.0, 0.5])
+        return httpx.Response(200, json=body)
+
+    with BotSession("tok", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+
+        def descend_one_step(*, deadline, **kwargs):
+            return engine._dig_stair_down_edge(
+                direction="east", max_steps=1, target_y=63, target_blocks=("iron_ore",),
+                parent_node_id=0, geofence=None, deadline=deadline, min_hp_ref=[20.0],
+            )
+
+        monkeypatch.setattr(engine, "_run", descend_one_step)
+        result = engine.run(target="iron", target_y=63, goal_count=1, max_duration_s=12, strategy="fishbone")
+
+    assert disturbed
+    if landing in {"settled", "at_start"}:
+        assert "move_to" in actions
+        assert airborne_reads == 2
+        assert step in engine.known_corridor_positions
+    else:
+        assert not actions
+        assert step not in engine.known_corridor_positions
+        assert result["stop_reason"] == ("hurt" if landing == "hurt" else "unsafe_stance")
+        assert airborne_reads == (4 if landing == "still_airborne" else 2)
 
 
 @pytest.mark.parametrize("status_update, expected", [

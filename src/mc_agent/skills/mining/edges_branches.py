@@ -139,7 +139,10 @@ class _EdgesBranchesMixin:
                 break
             st = next_stance if next_stance is not None else self.bot.status()
             next_stance = None
-            if st.get("alive") is False or st.get("ready") is False:
+            settling = st.get("on_ground") is False
+            if settling:
+                st = self._wait_for_excavated_step_landing(st, confirmed, min_hp=min_hp_ref[0], deadline=deadline)
+            if st.get("alive") is False or st.get("ready") is False or not st.get("pos"):
                 stop_reason = "not_ready"
                 break
             hp_now = st.get("health")
@@ -150,7 +153,8 @@ class _EdgesBranchesMixin:
                 min_hp_ref[0] = float(hp_now)
 
             cur = _floor_pos(st["pos"])
-            if cur != confirmed or not st.get("on_ground", True) or st.get("in_water") or st.get("in_lava"):
+            grounded = st.get("on_ground", not settling)
+            if cur != confirmed or not grounded or st.get("in_water") or st.get("in_lava") or st.get("submerged"):
                 stop_reason = "unsafe_stance"
                 break
             if not steps_done:
