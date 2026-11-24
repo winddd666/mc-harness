@@ -325,6 +325,16 @@ def _combat_status_unavailable(status: dict[str, Any]) -> bool:
     )
 
 
+def _respawned_since(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    start, end = before.get("pos"), after.get("pos")
+    return bool(
+        after.get("alive") is False
+        or (after.get("dimension") and before.get("dimension") and after["dimension"] != before["dimension"])
+        or (after.get("last_death") is not None and after["last_death"] != before.get("last_death"))
+        or (start and end and math.hypot(end[0] - start[0], end[2] - start[2]) > 64.0)
+    )
+
+
 def _hitbox_columns(px: float, pz: float) -> list[tuple[int, int]]:
     """Return unique integer `(x, z)` columns overlapped by the player's 0.6x0.6 horizontal hitbox."""
     return list(

@@ -21,6 +21,7 @@ from mc_agent.skills.combat_env._base import (
     _is_full_cover_block,
     _is_lava_block,
     _combat_status_unavailable,
+    _respawned_since,
     _hitbox_columns,
     ranged_retreat_positions,
     melee_clear_for_projectile_cover,
@@ -809,6 +810,7 @@ class _LavaCoverFleeMixin:
         placed = 0
         placement_attempts = 0
         placement_timed_out = False
+        after = None
         for cell in to_place:
             if deadline is not None and time.monotonic() + 0.65 >= deadline:
                 break
@@ -827,6 +829,10 @@ class _LavaCoverFleeMixin:
             except httpx.ReadTimeout:
                 # The server may already have placed the block. Read it back once and stop building.
                 placement_timed_out = True
+                observed = self._safe_status(timeout_s=0.25)
+                if _respawned_since(before, observed):
+                    after = observed
+                    break
                 self._best_effort_stop(stop_control=False, timeout_s=0.2)
             self.invalidate_block_cache()
             block = self._get_block_name(*cell, strict=True)
@@ -836,7 +842,7 @@ class _LavaCoverFleeMixin:
             if placement_timed_out:
                 break
 
-        after = self.bot.call("status", method="GET", timeout_s=0.35, allow_reauth=False)
+        after = after or self.bot.call("status", method="GET", timeout_s=0.35, allow_reauth=False)
         confirmed = (
             placed > 0 and (not (melee or blast) or placed == len(to_place)) and self._on_same_footing(before, after)
         )
@@ -859,6 +865,8 @@ class _LavaCoverFleeMixin:
             result["placement_timed_out"] = True
             if not confirmed:
                 result["reason"] = "placement_unconfirmed"
+        if _respawned_since(before, after):
+            result.update(ok=False, mode="respawned", respawned=True, reason="life_changed")
         return result
 
     def seek_natural_cover(
@@ -1042,15 +1050,6 @@ class _LavaCoverFleeMixin:
         verify_live_shooters: bool = False,
     ) -> dict[str, Any]:
         """Disengage from `threat_pos` along verified ground or seal a carved shaft."""
-        def respawned_since(before: dict[str, Any], after: dict[str, Any]) -> bool:
-            start, end = before.get("pos"), after.get("pos")
-            return bool(
-                after.get("alive") is False
-                or (after.get("dimension") and before.get("dimension") and after["dimension"] != before["dimension"])
-                or (after.get("last_death") is not None and after["last_death"] != before.get("last_death"))
-                or (start and end and math.hypot(end[0] - start[0], end[2] - start[2]) > 64.0)
-            )
-
         def settle_airborne(status: dict[str, Any], life: dict[str, Any], checks: int = 3) -> dict[str, Any]:
             # Each sample allows one physics interval, with a shared allowance for status reads.
             deadline = time.monotonic() + (checks * 100 + 150) / 1000
@@ -1058,7 +1057,7 @@ class _LavaCoverFleeMixin:
             for _ in range(checks):
                 if (
                     sample.get("on_ground") is not False or sample.get("ready") is False
-                    or sample.get("in_water") or sample.get("in_lava") or respawned_since(life, sample)
+                    or sample.get("in_water") or sample.get("in_lava") or _respawned_since(life, sample)
                 ):
                     break
                 if deadline - time.monotonic() <= 0.1:
@@ -1084,7 +1083,7 @@ class _LavaCoverFleeMixin:
         ):
             before = st0
             st0 = settle_airborne(before, before, checks=initial_landing_checks)
-            if respawned_since(before, st0):
+            if _respawned_since(before, st0):
                 return {
                     "ok": False, "mode": "respawned", "respawned": True, "moved_dist": 0.0,
                     "pos_after": st0.get("pos") or before["pos"],
@@ -1121,7 +1120,7 @@ class _LavaCoverFleeMixin:
                     and math.dist(pos0[:3], seal_pos[:3]) > 0.3
                 ):
                     current = self._safe_status(timeout_s=0.2)
-                    life_changed = respawned_since(st0, current)
+                    life_changed = _respawned_since(st0, current)
                     self.invalidate_block_cache()
                     if (
                         life_changed or not self._on_same_footing({**st0, "pos": seal_pos}, current)
@@ -1301,7 +1300,7 @@ class _LavaCoverFleeMixin:
             ):
                 current = settle_airborne(current, st0, checks=2)
                 point = current.get("pos")
-            if respawned_since(st0, current):
+            if _respawned_since(st0, current):
                 return {"ok": False, "mode": "respawned", "respawned": True, "moved_dist": 0.0, "pos_after": current.get("pos")}
             same_ready_life = (
                 all(current.get(key) == start.get(key) for key in ("dimension", "last_death"))
@@ -1320,7 +1319,7 @@ class _LavaCoverFleeMixin:
         def retreat_result(st: dict[str, Any]) -> dict[str, Any]:
             pos = st.get("pos") or pos0
             moved = math.hypot(float(pos[0]) - float(pos0[0]), float(pos[2]) - float(pos0[2]))
-            respawned = respawned_since(st0, st)
+            respawned = _respawned_since(st0, st)
             unsafe = (
                 st.get("ready") is False or st.get("in_lava") or st.get("in_water") or st.get("on_ground") is False
             )
@@ -1349,7 +1348,7 @@ class _LavaCoverFleeMixin:
         def unconfirmed_retreat() -> dict[str, Any]:
             self._best_effort_stop(timeout_s=0.2)
             observed = self._safe_status(timeout_s=0.25)
-            if observed.get("pos") or respawned_since(st0, observed):
+            if observed.get("pos") or _respawned_since(st0, observed):
                 result = retreat_result(observed)
                 return {"reason": "retreat_control_unconfirmed", **result, "ok": False, "pos_after": observed.get("pos")}
             return {

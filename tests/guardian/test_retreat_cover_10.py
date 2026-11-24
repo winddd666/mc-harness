@@ -452,12 +452,15 @@ def test_arrow_cover_reads_back_a_placement_with_a_lost_response(placement):
         lambda: guard._place_arrow_cover(landing, {"dark_oak_log": 2 if placement == "first_of_two" else 1}, shooter["id"]),
     )
 
-    assert actions == [("place", wall), "stop"]
+    assert actions == [("place", wall)] + ([] if placement == "respawned" else ["stop"])
     assert result["ok"] is (placement == "confirmed")
     cover = result["result"]
     assert cover["placement_timed_out"] is True
-    assert cover["placed"] == (0 if placement == "missing" else 1)
-    if placement == "shooter_changed":
+    assert cover["placed"] == (0 if placement in {"missing", "respawned"} else 1)
+    if placement == "respawned":
+        assert cover["respawned"] and cover["mode"] == "respawned" and cover["reason"] == "life_changed"
+        assert cover["pos_after"] == status["pos"]
+    elif placement == "shooter_changed":
         assert cover["reason"] == "projectile_lane_unconfirmed"
     elif placement != "confirmed":
         assert cover["reason"] == "placement_unconfirmed"
