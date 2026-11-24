@@ -435,6 +435,10 @@ def test_dfs_budget_includes_entry_observations_and_radar(monkeypatch) -> None:
 
     def slow_handler(request):
         calls.append(request.url.path)
+        read_timeout = request.extensions["timeout"]["read"]
+        if read_timeout < 0.4:
+            clock.sleep(read_timeout)
+            raise httpx.ReadTimeout("observation exceeded the request budget", request=request)
         clock.now += 0.4
         return world.handler(request)
 

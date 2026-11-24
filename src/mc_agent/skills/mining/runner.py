@@ -383,8 +383,7 @@ class _RunnerMixin:
             self._deadline = previous_deadline
             self._budget_session = previous_budget_session
             self._active_geofence = previous_active_geofence
-            # Stop a request that may still be running server-side, within the reserved
-            # portion of the caller's budget, provided the observed life and world still match.
+            # Reserve the final part of the caller's budget for same-life action release.
             stop_deadline = min(deadline, scoped.pickup_stop_deadline or deadline)
             remaining = stop_deadline - time.monotonic()
             if not life_changed and remaining > 0.2 and (
@@ -392,8 +391,9 @@ class _RunnerMixin:
             ):
                 try:
                     scoped.deadline = stop_deadline
-                    scoped.call("stop", {}, timeout_s=0.25)
-                except (_MiningDeadline, ApiError, httpx.HTTPError):
+                    if scoped.confirm_life_for_stop(timeout_s=0.15):
+                        scoped.call("stop", {}, timeout_s=0.25)
+                except (_MiningLifeChanged, _MiningDeadline, ApiError, httpx.HTTPError):
                     pass
 
     def _track_locked_cluster_yield(self, result: dict[str, Any], *, attempted: bool) -> None:
