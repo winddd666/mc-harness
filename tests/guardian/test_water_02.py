@@ -115,13 +115,14 @@ def test_non_combat_fire_fall_hurt_skips_shield_spam_and_water_trident_equips_sh
 
     class _DisconnectedSubmergedBot:
         _last_event_seq = 0
+        health = 15.5
 
         def call(self, action, body=None, **kwargs):
             dead_water_calls.append(action)
             if action == "status":
                 return {
                     "pos": [0.5, 58.0, 0.5],
-                    "health": 10.0,
+                    "health": self.health,
                     "food": 20,
                     "alive": True,
                     "ready": True,
@@ -132,7 +133,7 @@ def test_non_combat_fire_fall_hurt_skips_shield_spam_and_water_trident_equips_sh
                 }
             if action == "events":
                 since = int((kwargs.get("params") or {}).get("since", 0))
-                rows = [{"seq": 1, "type": "hurt", "health": 10.0, "source": "trident", "source_entity": {"id": 44}}] if since < 1 else []
+                rows = [{"seq": 1, "type": "hurt", "health": self.health, "source": "trident", "source_entity": {"id": 44}}] if since < 1 else []
                 return {"events": rows, "last_seq": 1}
             if action == "inventory":
                 return {"items": [{"name": "shield", "count": 1}], "offhand": None}
@@ -144,6 +145,24 @@ def test_non_combat_fire_fall_hurt_skips_shield_spam_and_water_trident_equips_sh
     # Shield is equipped & raised BEFORE escape_water attempts retreat; once escape_water fails with not_connected,
     # NO follow-up escape_to_shore or post-failure status/equip/posture may fire.
     assert [a["action"] for a in inc_dc["actions"]] == ["equip_shield", "face_attacker", "raise_shield", "escape_water"]
+    assert dead_water_calls.count("equip") == 1 and dead_water_calls.count("posture") == 1
+    assert "find_blocks" not in dead_water_calls and "move_to" not in dead_water_calls
+
+    # The urgent path also stops issuing recovery actions after a disconnect.
+    class _UrgentSubmergedBot(_DisconnectedSubmergedBot):
+        health = 10.0
+
+    def disconnected_shore(*_args, **_kwargs):
+        raise ApiError("not_connected", "bot not connected")
+
+    dead_water_calls.clear()
+    urgent_bot = _UrgentSubmergedBot()
+    urgent_guard = GenerationGuard(urgent_bot, EventSink(lambda _: None), checkpoint=lambda: None)
+    with monkeypatch.context() as scope:
+        scope.setattr(urgent_guard.combat_env, "escape_deep_water_to_shore", disconnected_shore)
+        urgent_incident = urgent_guard.poll()
+    assert [a["action"] for a in urgent_incident["actions"]] == ["equip_shield", "face_attacker", "raise_shield", "escape_to_shore"]
+    assert urgent_incident["actions"][-1]["error"]["code"] == "not_connected"
     assert dead_water_calls.count("equip") == 1 and dead_water_calls.count("posture") == 1
     assert "find_blocks" not in dead_water_calls and "move_to" not in dead_water_calls
 

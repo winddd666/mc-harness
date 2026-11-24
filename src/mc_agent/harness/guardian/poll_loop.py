@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from mc_agent.harness.guardian._base import (
-    ContextVar,
-    copy,
     deepcopy,
     dataclass,
     replace,
@@ -59,6 +57,7 @@ from mc_agent.harness.guardian._base import (
     FIRE_HURT_SOURCES,
     NO_DIG_COVER_REASONS,
     NON_COMBAT_HURT_SOURCES,
+    _urgent_trident_shore,
     MINING_WATER_WATCH_TOOLS,
     GATHERING_TOOLS,
     NON_PREEMPTABLE_TOOLS,
@@ -653,7 +652,7 @@ class _PollLoopMixin:
                     swimming and recent_water_escape_failed
                     and self._short_water_escape_after_hit(status, hurt_src_w)
                 )
-                urgent_trident_shore = swimming and hurt_src_w == "trident" and 0.0 < hp_cur < 10.0
+                urgent_trident_shore = _urgent_trident_shore(status, hurt_src_w)
                 should_shield_water = (
                     has_shield
                     and not status.get("blocking")
@@ -731,6 +730,8 @@ class _PollLoopMixin:
                     actions.append(shore_act)
                     shore_res = shore_act.get("result") if isinstance(shore_act, dict) and isinstance(shore_act.get("result"), dict) else {}
                     shore_succeeded = bool(shore_act.get("ok") and shore_res.get("in_water") is not True)
+                    if isinstance(shore_act.get("error"), dict):
+                        esc_err_code = shore_act["error"].get("code")
 
                 if shore_succeeded:
                     self._water_hurt_streak = 0

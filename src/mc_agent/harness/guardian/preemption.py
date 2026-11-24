@@ -25,11 +25,9 @@ from mc_agent.harness.guardian._base import (
     water_oxygen_below,
     IN_WALL_HURT_SOURCES,
     LOW_HP_BUNKER_MAX,
-    RANGED_HURT_SOURCES,
     MELEE_HURT_SOURCES,
     LAVA_HURT_SOURCES,
-    FIRE_HURT_SOURCES,
-    NO_DIG_COVER_REASONS,
+    _urgent_trident_shore,
     MINING_WATER_WATCH_TOOLS,
     GATHERING_TOOLS,
     NON_PREEMPTABLE_TOOLS,
@@ -37,7 +35,6 @@ from mc_agent.harness.guardian._base import (
     ReflexPreempted,
     _RecoveryBudgetExceeded,
     _UnstickTransportInterrupted,
-    _WaterRecoveryEnteredLava,
     _UnsafeUnstickExit,
     _UnsafeFleeExit,
     _UnsafeCombatStep,
@@ -310,10 +307,11 @@ class _PreemptionMixin:
                     if hurt_pre_water:
                         self._water_hurt_streak += 1
                     urgent_water_melee = self._urgent_water_melee(st_pre, interrupted_source=trigger.get("hurt_source"))
+                    urgent_trident_shore = _urgent_trident_shore(st_pre, trigger.get("hurt_source"))
                     forced_pre_shore = (
                         self._water_hurt_streak >= 3 or now_pre < self._no_water_until
                         or self._swimming_at_low_health(st_pre) or drowned_during_tool
-                        or surface_first_pre or urgent_water_melee
+                        or surface_first_pre or urgent_water_melee or urgent_trident_shore
                     )
                     if self._water_hurt_streak >= 3:
                         self._no_water_until = max(self._no_water_until, now_pre + 30.0)
@@ -374,7 +372,7 @@ class _PreemptionMixin:
                                 **({"recently_used_banks": recent_banks} if recent_banks else {}),
                                 **({"avoid_close_threat": True}
                                    if repeated_underground_water or (urgent_water_melee and shore_threat_pos) else {}),
-                                **({"under_attack": True} if urgent_water_melee else {}),
+                                **({"under_attack": True} if urgent_water_melee or urgent_trident_shore else {}),
                             ),
                             raise_on_http_error=False,
                         )
@@ -1544,13 +1542,16 @@ class _PreemptionMixin:
                     and (bool(status.get("submerged")) or status.get("on_ground") is False)
                 )
                 surface_first = drowning or (continuing_water_escape and bool(status.get("submerged")))
-                urgent_water_melee = self._urgent_water_melee(status, hurts) and not any(
+                same_life_hurts = not any(
                     e.get("type") in {"death", "death_loop", "disconnected", "spawn"} for e in fresh
                 )
+                urgent_water_melee = same_life_hurts and self._urgent_water_melee(status, hurts)
+                urgent_trident_shore = same_life_hurts and bool(hurts) and _urgent_trident_shore(status, hurts[-1].get("source"))
                 forced_shore_b = (
                     self._water_hurt_streak >= 3 or no_water_reentry_b or drowning
                     or handled_water_in_tool or unstick_still_wet or self._swimming_at_low_health(status)
                     or continuing_water_escape or underwater_hot_floor or nearby_water_threat or urgent_water_melee
+                    or urgent_trident_shore
                     or (shore_threat_name == "creeper" and nh_dist <= 6.0)
                 )
                 esc_b_ok = False
@@ -1592,7 +1593,7 @@ class _PreemptionMixin:
                             shore_threat_pos, keep_shield=has_shield_b, shield_target_id=shield_target_b,
                             **({"surface_first": True} if surface_first else {}),
                             **({"avoid_close_threat": True} if avoid_water_attacker else {}),
-                            **({"under_attack": True} if urgent_water_melee else {}),
+                            **({"under_attack": True} if urgent_water_melee or urgent_trident_shore else {}),
                             **({"sneak_on_magma": True} if underwater_hot_floor else {}),
                         ),
                         raise_on_http_error=False,

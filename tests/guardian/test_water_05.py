@@ -685,14 +685,19 @@ def test_boundary_switches_water_macro_to_lava_escape_on_contact(monkeypatch, la
     assert status["in_lava"] is not lava_escape_succeeds
 
 
-@pytest.mark.parametrize("health", [9.8, 10.0, 15.5])
+@pytest.mark.parametrize("health,submerged,urgent", [
+    (9.8, False, True), (10.0, False, False), (12.6, True, True), (15.5, True, False),
+])
 @pytest.mark.parametrize("shielded", [False, True])
-def test_trident_hit_directs_low_health_swimmer_to_shore_after_shield(monkeypatch, health, shielded):
+@pytest.mark.parametrize("entry", ["poll", "boundary", "tool"])
+def test_trident_hit_directs_low_health_swimmer_to_shore_after_shield(monkeypatch, health, submerged, urgent, shielded, entry):
     status = {
         "pos": [9264.9, 62.3, -11339.2], "health": health, "food": 20, "oxygen": 285,
-        "in_water": True, "on_ground": False, "ready": True, "alive": True, "blocking": False,
+        "in_water": True, "submerged": submerged, "on_ground": False, "ready": True, "alive": True, "blocking": False,
         "nearest_hostile": {"id": 44, "name": "drowned", "dist": 7.0, "pos": [9257.9, 62.3, -11339.2]},
     }
+    threat_pos = status["nearest_hostile"]["pos"]
+    events = []
 
     class RiverBot:
         def call(self, action, body=None, **kwargs):
@@ -707,23 +712,33 @@ def test_trident_hit_directs_low_health_swimmer_to_shore_after_shield(monkeypatc
                 status["blocking"] = body["shield"]
             return {"ok": True}
 
-    guard = GenerationGuard(RiverBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    guard = GenerationGuard(RiverBot(), EventSink(events.append), checkpoint=lambda: None)
 
     def reach_shore(pos, *, keep_shield, shield_target_id, under_attack=False):
         assert pos == [9257.9, 62.3, -11339.2]
         assert keep_shield is shielded and shield_target_id == 44 and status["blocking"] is shielded
-        assert under_attack is (health < 10.0)
-        status.update(in_water=False, on_ground=True)
+        assert under_attack is urgent
+        status.update(in_water=False, submerged=False, on_ground=True)
         return {"ok": True, "in_water": False}
 
     monkeypatch.setattr(guard.combat_env, "escape_deep_water_to_shore", reach_shore)
     monkeypatch.setattr(guard, "_escape_water", lambda *_args, **_kwargs: {"ok": False, "in_water": True})
-    incident = guard.poll()
+    if entry == "boundary":
+        receipt = json.dumps({"ok": True, "result": {"pos": status["pos"], "partial": True}})
+        guard.stabilize_after_tools([receipt])
+    elif entry == "tool":
+        guard.handle_preemption({
+            "source": "tool_interrupted_hurt", "hurt_source": "trident", "primary_type": "drowned",
+            "primary_entity_id": 44, "primary_pos": threat_pos,
+        }, interrupted_name="mc_skill_harvest_logs")
+    else:
+        guard.poll()
 
     actions = ["face_attacker", "raise_shield"] if shielded else []
-    if health >= 10:
+    if not urgent:
         actions.append("escape_water")
-    assert [action["action"] for action in incident["actions"]] == [*actions, "escape_to_shore"]
+    completed = [event["action"].removeprefix("boundary_") for event in events if event["type"] == "guardian.action.completed"]
+    assert completed == [*actions, "escape_to_shore"]
 
 
 @pytest.mark.parametrize("second_source", ["mob_attack", "arrow"])
