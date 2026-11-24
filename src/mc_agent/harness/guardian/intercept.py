@@ -175,10 +175,10 @@ class _InterceptMixin:
             drowned_threat_range = 6.0
 
         def terrain_damage_trigger(
-            status: dict[str, Any], call: Callable[..., dict[str, Any]], *, movement_lava: bool = False,
+            status: dict[str, Any], call: Callable[..., dict[str, Any]], *, movement_lava=False, check_hot_floor=False,
         ) -> ThreatTrigger | None:
             if (
-                not (watch_terrain_damage or movement_lava)
+                not (watch_terrain_damage or movement_lava or check_hot_floor)
                 or status.get("ready") is False or status.get("alive") is False or not status.get("pos")
                 or status.get("in_water") or (status.get("in_lava") and not movement_lava)
             ):
@@ -194,12 +194,16 @@ class _InterceptMixin:
                     "primary_entity_id": None, "distance": 0.0, "hurt_source": source,
                     "observed_life": (status.get("dimension"), status.get("last_death")),
                 }
-            if movement_lava or source not in IN_WALL_HURT_SOURCES:
+            hot_floor = check_hot_floor and source == "hot_floor" and not status.get("submerged")
+            if not hot_floor and (movement_lava or not watch_terrain_damage or source not in IN_WALL_HURT_SOURCES):
                 return None
+            life = (status.get("dimension"), status.get("last_death"))
+            if hot_floor and (warning := self._detect_pre_hurt_trigger(status)):
+                return {**warning, "observed_life": life}
             return {
-                "source": "tool_interrupted_hurt", "primary_type": "in_wall", "primary_pos": status["pos"],
-                "primary_entity_id": None, "distance": 0.0, "hurt_source": source,
-                "observed_life": (status.get("dimension"), status.get("last_death")),
+                "source": "tool_interrupted_hurt", "primary_type": "hot_floor" if hot_floor else "in_wall",
+                "primary_pos": status["pos"], "primary_entity_id": None, "distance": 0.0,
+                "hurt_source": source, "observed_life": life,
             }
 
         def observed_move_lava(
@@ -234,7 +238,7 @@ class _InterceptMixin:
                     "source": "boundary_threat", "primary_entity_id": None, "primary_type": "lava",
                     "primary_pos": None, "distance": 0.0,
                 }
-            terrain = terrain_damage_trigger(status, actor_call)
+            terrain = terrain_damage_trigger(status, actor_call, check_hot_floor=watch_hot_floor and not terrain_only)
             if terrain is not None or terrain_only:
                 return terrain
             name, dist, entity_id, pos = self._extract_hostile_info(status)
@@ -946,7 +950,6 @@ class _InterceptMixin:
                 watcher_thread.join(timeout=1.55 if pending_trigger else 0.05)
         if check_combat_step and pending_trigger:
             raise ReflexPreempted(pending_trigger[0])
-
 
     def _fresh_tool_hurt_event(
         self, call: Callable[..., dict[str, Any]], *, ignore_burn_ticks: bool = False,

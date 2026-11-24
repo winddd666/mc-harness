@@ -1,3 +1,5 @@
+import time
+
 from tests.guardian._common import *  # noqa: F401,F403
 from tests.guardian._common import _goal_bot
 
@@ -724,4 +726,72 @@ def test_magma_interrupts_active_tool_before_the_boundary(tool, endpoint, interr
     assert result["requires_replan"] is True
     assert status["sneaking"] is True
     assert actions == ["stop", "sneak"]
+
+
+@pytest.mark.parametrize(("hurt_source", "nearby", "floor", "stale", "error", "expected"), [
+    ("hot_floor", "zombified_piglin", "magma_block", False, False, "hot_floor"),
+    ("hot_floor", None, "magma_block", False, True, "hot_floor"),
+    ("hot_floor", "zombified_piglin", "netherrack", False, False, "hot_floor"),
+    ("hot_floor", "creeper", "magma_block", False, False, "combat"),
+    ("hot_floor", "zombified_piglin", "magma_block", True, False, "combat"),
+    ("mob_attack", "zombified_piglin", "magma_block", False, False, "combat"),
+])
+def test_bug057_stair_dig_routes_fresh_heat_and_close_threats(
+    monkeypatch, hurt_source, nearby, floor, stale, error, expected,
+):
+    status = {
+        "pos": [-3226.7, 34, -2003.5], "health": 18, "dimension": "the_nether",
+        "alive": True, "ready": True, "on_ground": True, "sneaking": False,
+    }
+    hostile = {"id": 5, "name": nearby, "dist": 2.4 if nearby == "creeper" else 7.6}
+    writes = []
+    hurt = {
+        "seq": 1, "type": "hurt", "source": hurt_source,
+        "t": (time.time() - (10 if stale else 0)) * 1000,
+    }
+
+    class BastionBot:
+        def call(self, action, body=None, **_options):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                return {"events": [hurt] if writes else []}
+            if action == "get_entities":
+                return {"entities": []}
+            if action == "get_block":
+                return {"name": floor if body["pos"] == [-3227, 33, -2004] else "air"}
+            if action == "dig":
+                assert not writes
+                writes.append("dig")
+                status.update(health=17.24, nearest_hostile=hostile if nearby else None)
+                if error:
+                    raise ApiError("interrupted", "hurt")
+                return {"interrupted_by": "hurt"}
+            if action == "posture":
+                assert body["sneak"] is True
+                writes.append("sneak")
+                status["sneaking"] = True
+                return {"sneaking": True}
+            raise AssertionError(action)
+
+    bot = BastionBot()
+    guard = GenerationGuard(bot, EventSink(lambda _: None), checkpoint=lambda: None)
+    threats = []
+
+    def handle(_env, trigger):
+        threats.append(dict(trigger))
+        return {"handled": True, "mode": "combat", "status_after": dict(status)}
+
+    monkeypatch.setattr(guard.combat_slot, "handle", handle)
+    dig = {"pos": [-3228, 34, -2004], "stop_on": ["hurt", "death"]}
+    receipt = json.loads(guard.run_tool_with_reflex("mc_skill_staircase", lambda: json.dumps(bot.call("dig", dig))))
+
+    assert receipt["requires_replan"] is True and receipt["reflex_mode"] == expected
+    if expected == "hot_floor":
+        assert not threats
+        assert writes == (["dig", "sneak"] if floor == "magma_block" else ["dig"])
+    else:
+        assert len(threats) == 1 and threats[0]["primary_entity_id"] == hostile["id"]
+        assert threats[0]["source"] == ("pre_hurt_creeper" if nearby == "creeper" else "tool_interrupted_hurt")
+        assert writes == ["dig"]
 
