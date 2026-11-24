@@ -332,8 +332,11 @@ def test_unshielded_arrow_knockback_retries_cover_if_landed_with_no_retreat(monk
                 return {"items": [{"name": "stone_pickaxe", "count": 1}, {"name": "cobblestone", "count": 43}]}
             if action == "get_block":
                 return {"name": "air"}
-            if action == "get_entities" and fallback:
-                return {"entities": [{"id": 42, "name": "skeleton", "dist": 7.0, "pos": [-7911.3, 44, 2790.6]}]}
+            if action == "get_entities":
+                return {"entities": (
+                    [{"id": 42, "name": "skeleton", "dist": 7.0, "pos": [-7911.3, 44, 2790.6]}]
+                    if fallback and status["on_ground"] else []
+                )}
             raise AssertionError(action)
 
     guard = GenerationGuard(CaveBot(), EventSink(lambda _: None), checkpoint=lambda: None)
@@ -369,6 +372,58 @@ def test_unshielded_arrow_knockback_retries_cover_if_landed_with_no_retreat(monk
     if fallback:
         assert [a["action"] for a in incident["actions"]] == ["combat_or_flee", "dig_cover", "natural_cover"]
         assert incident["actions"][-1]["ok"] is (landing != "no_cover")
+
+
+@pytest.mark.parametrize("respawned", [False, True])
+def test_unshielded_arrow_knockback_retreat_uses_observed_shooter(monkeypatch, respawned):
+    from mc_agent.skills.combat_env import yaw_to_unit_xz
+
+    status = {
+        "pos": [0.5, 64.4, 0.5], "yaw": 0.0, "health": 4.0, "food": 20, "alive": True, "ready": True,
+        "on_ground": False, "dimension": "overworld", "last_death": {"t": 1},
+        "nearest_hostile": {"name": "skeleton", "dist": 7.0},
+    }
+    shooter = [0.5, 64, 7.5]
+    scans = []
+    moves = []
+
+    def land(_delay):
+        status.update(pos=[0.5, 64, 0.5], on_ground=True, last_death={"t": 2 if respawned else 1})
+
+    class CaveBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                hurt = {"seq": 1, "type": "hurt", "source": "arrow"}
+                return {"events": [] if kwargs["params"]["since"] else [hurt], "last_seq": 1}
+            if action == "inventory":
+                return {"items": []}
+            if action == "get_entities":
+                scans.append(status["on_ground"])
+                return {"entities": [{"id": 42, "name": "skeleton", "pos": shooter}]}
+            if action == "get_block":
+                return {"name": "stone" if body["pos"][1] < 64 else "air"}
+            if action == "look":
+                status["yaw"] = body["yaw"]
+            if action == "control" and body.get("forward"):
+                assert status["on_ground"] and not body["jump"]
+                dx, dz = yaw_to_unit_xz(status["yaw"])
+                status["pos"] = [0.5 + 2.2 * dx, 64, 0.5 + 2.2 * dz]
+                moves.append(status["pos"])
+            return {"ok": True}
+
+    monkeypatch.setattr("mc_agent.skills.combat_env.time.sleep", land)
+    guard = GenerationGuard(CaveBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    incident = guard.poll()
+    retreat = next(a["result"] for a in incident["actions"] if a["action"] == "combat_or_flee")
+
+    assert scans[0] is False and scans.count(False) == 1
+    if respawned:
+        assert not moves and retreat["respawned"]
+    else:
+        assert retreat["ok"] and len(moves) == 1
+        assert moves[0][2] < 0.5
 
 
 @pytest.mark.parametrize("respawned", [False, True])

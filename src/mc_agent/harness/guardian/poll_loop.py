@@ -1082,6 +1082,8 @@ class _PollLoopMixin:
                                     or seek_cover_after_failed_dig or critical_shielded_arrows
                                 ),
                                 verify_live_shooters=surface_projectile_cover and hurt_src == "arrow" and not has_shield,
+                                **({"resolve_arrow_shooter": True}
+                                   if hurt_src == "arrow" and not has_shield and status.get("on_ground") is False else {}),
                                 **({"trident_attacker_id": trident_attacker_id} if trident_cover else {}),
                             ),
                         )

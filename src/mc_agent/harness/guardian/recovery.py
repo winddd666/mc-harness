@@ -701,7 +701,7 @@ class _RecoveryMixin:
         *, ranged: bool = False, prefer_cover: bool = False, allow_stationary_cover: bool = True, cover_only: bool = False,
         trident_attacker_id: int | None = None, verify_live_shooters: bool = False, require_safe_footing: bool = False,
         confirmed_blaze_cover: bool = False, confirm_trident_cover: bool = False,
-        require_same_life: bool = False,
+        require_same_life: bool = False, resolve_arrow_shooter: bool = False,
     ) -> dict[str, Any]:
         skills = self._skills()
         health = status.get("health")
@@ -778,6 +778,7 @@ class _RecoveryMixin:
                 pos = nh_pos
             if not pos and resolve_melee:
                 pos = self._find_hostile_position(melee_id, "", timeout_s=0.6)
+            scan_airborne_shooters = resolve_arrow_shooter and airborne_retreat and unshielded and low_health and not pos
             attacker_name = str(attacker.get("name") or "").removeprefix("minecraft:") if isinstance(attacker, dict) else ""
             shooter_unknown = scan_surface_shooters and attacker_name not in RANGED_MOBS and nh_name not in RANGED_MOBS
             fallback_pos = pos if shooter_unknown else None
@@ -787,7 +788,7 @@ class _RecoveryMixin:
             check_blaze_cover = False
             melee_clearance_confirmed = False
             if (
-                (mixed_hurt or scan_surface_shooters or scan_blaze_cover)
+                (mixed_hurt or scan_surface_shooters or scan_airborne_shooters or scan_blaze_cover)
                 and isinstance(retreat_pos, (tuple, list)) and len(retreat_pos) >= 3
             ):
                 try:
@@ -839,7 +840,7 @@ class _RecoveryMixin:
                         and all(name != "ghast" for _, name in names)
                         and melee_clear_for_projectile_cover(entities)
                     )
-                if (mixed_hurt or scan_surface_shooters) and not pos and other_shooters:
+                if (mixed_hurt or scan_surface_shooters or scan_airborne_shooters) and not pos and other_shooters:
                     pos = other_shooters.pop(0)
                 melee_clearance_confirmed = (
                     cover_requires_melee_clearance
@@ -860,7 +861,7 @@ class _RecoveryMixin:
             ) else []
             # A wall that blocks projectiles cannot protect us from a melee attacker already in reach.
             can_seek_cover = melee_clearance_confirmed if cover_requires_melee_clearance else not recent_melee
-            if pos and (prefer_cover or check_blaze_cover) and not close_contact and can_seek_cover:
+            if pos and (prefer_cover or check_blaze_cover) and not (close_contact or scan_airborne_shooters) and can_seek_cover:
                 cover_budget = 1.25 if check_blaze_cover else 2.25
                 allow_stationary = allow_stationary_cover and not (
                     "nether" in dimension and self._low_health_burning_after_ranged_hit(status, now)
