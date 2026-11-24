@@ -424,8 +424,8 @@ def test_guarded_shoot_requires_evidence_when_release_telemetry_is_available(fee
     result = json.loads(raw)
     assert result["ok"] is confirmed and result["result"] == shot
     if confirmed:
-        assert calls == ["shoot"]
+        assert calls == ["status", "shoot"]
     else:
-        assert calls == ["shoot", "status"] and result["requires_replan"]
+        assert calls == ["status", "shoot", "status"] and result["requires_replan"]
         assert result["error"]["code"] == "shoot_unconfirmed" and "举盾" in result["error"]["message"]
 

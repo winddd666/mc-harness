@@ -85,6 +85,7 @@ from mc_agent.harness.guardian._base import (
 
 from mc_agent.harness.guardian.freezing import _FreezingMixin
 from mc_agent.harness.guardian.spawn_handoff import _SpawnHandoffMixin
+from mc_agent.harness.guardian.shoot_guard import _ShootGuardMixin
 from mc_agent.harness.guardian.survival_fsm import _SurvivalEpisode, _SurvivalHandoffMixin
 from mc_agent.harness.guardian.recovery import _RecoveryMixin
 from mc_agent.harness.guardian.sensing import _SensingMixin
@@ -97,6 +98,7 @@ class GenerationGuard(
     _RecoveryMixin,
     _FreezingMixin,
     _SpawnHandoffMixin,
+    _ShootGuardMixin,
     _SurvivalHandoffMixin,
     _SensingMixin,
     _PollLoopMixin,

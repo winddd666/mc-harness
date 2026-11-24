@@ -107,6 +107,7 @@ class _InterceptMixin:
         check_move_safety: bool = False,
         check_flee_exit: bool = False,
         watch_attack_emergency: bool = False,
+        check_shoot_lane: bool = False,
         check_combat_step: bool = False,
         check_support_dig: bool = False,
         check_mining_landing: bool = False,
@@ -617,6 +618,8 @@ class _InterceptMixin:
             )
             if not is_actor_thread:
                 return orig_call(path, body, **kwargs)
+            if check_shoot_lane and clean_path == "shoot":
+                return self._guarded_shoot_call(actor_call, path, body, **kwargs)
             if watch_attack_emergency:
                 if clean_path != "attack":
                     return actor_call(path, body, **kwargs)
