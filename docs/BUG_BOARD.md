@@ -27,7 +27,31 @@
 
 ## 当前主线基线与验收摘要（2026-11-23 01:02 更新）
 
+- **W52 已收官，九裸装均有正式终档。** 15 槽完成，两场景参数被拒。正式覆盖 272 集、75 验证、610 分、135 明确死亡，硬 429／502 各零。九裸装 148 集、28 验证、300 分、53 死。与 W50 比，每工具分钟的铁向回执实收 0.44→0.71，补入独盘可证的四粗铁后为 0.77。钻向 0.16→0.23。四钻都制成 HY2 的靴，随后箭死清包。只 HY4、OB4 终包保铁镐。BUG-059 新确认一笔深返超时，BUG-047 工具 p99 84.879s。 [终档与门禁](../../s-triage/docs/D1-r11-triage.md#4vm-w52-收官铁钻产率升深返超时仍复现) · [148 条裸装原迹](../../s-triage/docs/D1-bare-w16-w17-review.md#w52-裸装全链--首铁兑现深返超时和失靴)
+
+- **W51 14/17 正式终档，三长槽已停写且无终档。** 正式覆盖为 7 正常收官、7 未入场，共 118 集、57 验证、610 分。GLM HY5、HY7、OB1 在 14:25:58–14:26:14 UTC 分别停在移动、DFS 爬升发起、模型限速阶段，三旧 PID 已退出，原迹没有退出码或 Python 崩溃栈。请 Integrator 核对 Fleet 父进程的子进程退出码并补可辨别的中断终态，保留 `BUG-020` 的无终档证据。三裸装完成的 22 集仅有课程索引，另 3 集只有截断原迹。九张整波验收票仍待完整覆盖。 [GLM HY5 末动](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_5_bare_50m/20261124-062550-723767.events.jsonl#L54) · [HY7 末爬](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-061849-171203.events.jsonl#L493) · [OB1 末条](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-061508-980003.events.jsonl#L518) · [Fleet 退出码记录](../scripts/v2_fleet.py#L462)
+
+- **BUG-059 W50 修正深回程超时归因。** OB5 EP07 从 Y−4 爬至 Y50，换普通楼梯到 Y62，回 `reached_surface` 并附脚位证据；此后重新下井才到 900s 截止。D1 按同命、同笔阶梯出洞排除一条超时候选。OB4 制靴后的后继集实升到 Y65，独盘仍带钻靴和一散钻，600s 超时发生在出洞后。DFS 出洞比率单列，等整波收官。 [OB5 出洞](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_5_bare_50m/20261124-052110-707090.events.jsonl#L663) · [再次下探](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_5_bare_50m/20261124-052110-707090.events.jsonl#L720) · [OB4 着地](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-051650-827227.events.jsonl#L263) · [穿靴实盘](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-051650-827227.events.jsonl#L290)
+
+- **BUG-059 W50 首个明确出洞回执已补入 D1 门禁。** HY2 EP02 从 Y59 沿旧路走到 Y70，规划高度 Y54，`stop_reason=surface_reached`、`surface_confirmed=true`。同集再从 Y59 到 Y70 时，回 `climb_target_reached`、`surface_confirmed=false`，只计规划高度。旧 D1 因起点高于规划线，漏计第一笔。已修评测并对两笔逐一回放。W49 的正式 8／0 结论仍成立，W50 等终档出整波比率。 [实证出洞](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-045956-302227.events.jsonl#L278) · [规划高度对照](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-045956-302227.events.jsonl#L325) · [D1 过滤门](../../s-triage/scripts/d1_ticket_gates.py#L368)
+
+- **W50 早段 BUG-058／060。** 裸装 GLM HY1 EP02 单集五笔无路，其中对同一树位 [14871,66,68012] 交替 `mc_dig` 与 `mc_move_to` 失败四次，历 72s。前两笔同起点，挖掘指定 Y66、移动省 Y。后两笔起点已变。脱困后部分移动回到上次失败脚位，仍距 6.71m。Harness 失败键含工具名，普通短距移动与原子挖掘各记。按实读同起点和可比接近条件验抑制，保实际离位后恢复。铁装 GLM HY8 EP07 两次扫描半径 64，分别取两个不同 ID 后约 6.5s 跟随均遇 `no_such_entity`，未复用旧 ID。两项等全波门禁。 [两类同点失败](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_1_bare_50m/20261124-050039-472596.events.jsonl#L145) · [脱困后的部分到达](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_1_bare_50m/20261124-050039-472596.events.jsonl#L265) · [工具失败键](../src/mc_agent/harness/agent.py#L505) · [首次新 ID 跟随消失](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_8_combat_iron_30m/20261124-050054-872486.events.jsonl#L85)
+
+- **BUG-057 W49 三次热伤抢占仍悬空。** HY9 EP03 三笔 `mc_move_to` 的末读为 Y32.4、`on_ground=false`，都在同一窄片。B `a8f0861` 在有界窗口内复读落地与实际支撑，保持换命、悬空、入水和忙时不续写，确认岩浆进入原逃生。D1 严格同夹具对比，集成 `c2881b9` 八形状均未复读，B 候选八形状和原四个热伤用例均通过。W50 首批仍为 `c4aeb8515248d50d`，候选待合与实载。 [三笔末读之一](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-041138-000479.events.jsonl#L344) · [实际末读](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-041138-000479.events.jsonl#L652) · [候选夹具](../../s-combat/tests/guardian/test_misc_02.py)
+
+- **SCENE-003 W50 要塞槽零集，转 D2／Integrator。** HY10 的正式终档是 `not_ready`。slot 92 在 [−5200,−7600] 对九个村庄筛选，七个村庄跨区、一个要塞跨区、一个距离不合，零对进入落地检查。过去 W38／40／42／44／46／48 同槽均由 [−7776,3648] 村庄与 [−7376,3968] 要塞开集。现有替补要塞查询限同一分区，耗尽即结束。可验由调度预留备用区、保同波隔离与 120–600m 实地距离门。 [W50 终档](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_10_stronghold_30m/wild-endurance-wild-20261124-045530.json#L29) · [W48 成功终档](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_10_stronghold_30m/wild-endurance-wild-20261123-225843.json) · [同区筛选](../scripts/l3_wild_endurance_runner.py#L732) · [耗尽即终档](../scripts/l3_wild_endurance_runner.py#L3523)
+
+- **W50 正式收官，17/17。** 含 HY10 未入场，272 集、74 验证、590 分、126 次明确死亡，硬 429／502 各零。九裸装 135 集、28 验证、250 分、37 死。W49→W50 铁向实收每工具分钟 0.98→0.44，钻向 0.18→0.16。终包只有 OB4 持铁镐，同时保钻靴和一散钻。HY3 曾在 Y−12 实收三钻，箭死后独盘清空。BUG-047 槽尾峰 13.2→2.0s 抵门，工具 p99 85.715s 仍超。BUG-058 一集对同矿坐标七次无路、49.684 工具秒。BUG-059 DFS 部分爬升 16／确认出洞 2，深返超时子门通过。 [九票和逐集原迹](../../s-triage/docs/D1-r11-triage.md#4uy-w50-正式收官铁向入包减半仅-ob4-带钻靴收尾) · [OB4 正式终档](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/wild-endurance-wild-20261124-045518.json) · [同矿首试](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-053122-117683.events.jsonl#L180) · [同矿末试](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-053122-117683.events.jsonl#L578) · [HY3 死后独盘](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-052052-125376.events.jsonl#L375)
+
+- **W49 正式收官，17/17。** 280 集、91 验证、870 分、124 次明确死亡，硬 429／502 各零。九路裸装 W48→W49 验证 30→31、分数 365→270、死亡 36→32。铁向每工具分钟实收 0.79→0.98 粗铁，钻向 0.48→0.18 钻，终包持铁镐 4→2 槽、钻靴 1→0。BUG-045 重试 14.61%、退避 13.35%–33.53%；BUG-047 p99 85.593s、HY3 独立槽尾超 13.2s；BUG-057 热伤峰 12；BUG-058 总数 107、峰 8；BUG-059 部分爬升 8／确认出洞 0。BUG-060 的目标消失 3 与超大扫描 0 两门通过。 [九票正式对账](../../s-triage/docs/D1-r11-triage.md#4uo-w49-正式收官铁向效率提高钻向和装备保留下滑) · [140 条裸装轨迹](../../s-triage/docs/D1-bare-w16-w17-review.md#w49-裸装全链--挖铁提效钻向遇阻和装备失带)
+
+- **W49 进行中，8/17 终档。** 第一轮审计见 198 个 actor 启动，源码指纹均为 `8ee6a05e10793276`，与 `9dc6f25` 当前包一致。BUG-057 堡垒 HY9 EP03 **12 次热地板伤**，重开单集伤害门，旧误归近战夹具仍通过。五笔蹲姿成功，一笔已蹲仍报 `no_safe_hot_floor_exit`。两次确认移动到同一小片坐标附近后仍在相邻目标的动作中受热伤，缺逐拍路径和每格实读。保留正确伤源及干地路线，下版验冷却内复走已证热伤近路能否及时改路。BUG-045 暂见 GLM **110/659＝16.69%**，110 笔重试均为限流 429，硬 429 仍零。退避墙钟和正式对照等九裸装终档。 [蹲而无安全出口](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-041138-000479.events.jsonl#L185) · [末次热伤](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-041138-000479.events.jsonl#L1127) · [动作入口](../src/mc_agent/harness/guardian/preemption.py#L1040) · [429 重试样本](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_1_bare_50m/20261124-040036-915966.events.jsonl#L26)
+
 - **W48 正式收官，与 W47 对照。** 17/17 终档，367 集、186 集目标验证、845 分、110 次确认死亡，硬 429 为零。九路裸装从 30 分钟延至 50 分钟，91→143 集、17→30 实证、225→365 分、25→36 死。每工具分钟铁 DFS 实收入包 0.50→0.79，钻 DFS 0.42→0.48。仍有 BUG-164 零破格回执误导、BUG-192 局部到达问题、BUG-098 低氧地表溺死。BUG-047 工具 p99 85.876s，BUG-058 单集无路 14 次，BUG-059 部分爬升 22 次／DFS 确认出洞 0，BUG-060 目标消失 12 次且全集中在弓装，均有失败子门。BUG-057 热伤峰 2、归因死亡 0，保持 FIXED。 [正式对账与九票](../../s-triage/docs/D1-r11-triage.md#4tr-w48-正式收官铁钻入包改善回撤与失装仍需复验) · [W48 裸装全轨迹](../../s-triage/docs/D1-bare-w16-w17-review.md#w48-裸装全链--五十分钟交付与失装)
+- **BUG-056 W52 唯一缺时样本已定位。** W47–W52 的 97 份正式终档有 119 笔配对浮水，最长 5.508s。W52 炼器 OB2 EP14 在移动超时后启动浮水，3.461s 后 actor 到截止，缺浮水终回执。该间隔无法确认动作完整耗时或是否上岸。W52 七笔配对最长 4.533s，缺时动作保留待验，D1 门禁已直链其启动行。 [启动](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_nju_ob_2_enchant_anvil_30m/20261124-070203-116408.events.jsonl#L65) · [集尾](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_nju_ob_2_enchant_anvil_30m/20261124-070203-116408.events.jsonl#L67) · [验收代码](../../s-triage/scripts/d1_ticket_gates.py#L433)
+
+- **BUG-045 门禁已使用首条流式响应。** W48／W50／W52 的自动退避上界分别由 16.35%／25.16%／32.63% 收窄到 15.48%／24.65%／30.69%，确认下界 3.75%／10.21%／12.00% 各保持。W52 GLM HY1 EP08 请求 22 在首次看到正文之后又运行 26.300s 才取消，首响应前同请求无 429。77 项 D1 测试通过，仍待逐次等待的实测秒数。 [首响应](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_1_bare_50m/20261124-065632-476484.events.jsonl#L1106) · [随后取消](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_1_bare_50m/20261124-065632-476484.events.jsonl#L1231) · [D1 门禁](../../s-triage/scripts/d1_ticket_gates.py#L157)
+
 - **BUG-045 待验。** W48 GLM 两个子门通过（重试 4.19%、硬 429 为零）。按流式先收到服务端输出、明确的前置取消冷却和通道排队扣出无法计为 429 的区间，保守复核为 **3.75%–11.81%**，仍跨过 5%。17 个原本会进入宽上界的请求在大于 3s 的前置等待内便取消，尚无逐次退避实际秒数。交 Integrator 补请求与重试尝试的入睡、醒来／取消秒数。 [请求 2 前置等待](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/glm_hy_5e_8_combat_iron_30m/20261123-230012-802379.events.jsonl#L17) · [冷却结束前取消](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/glm_hy_5e_8_combat_iron_30m/20261123-230012-802379.events.jsonl#L23) · [正式门禁与复核](../../s-triage/docs/D1-r11-triage.md#4ue-bug-045-前置等待与退避上界及短撤补末位)
 
 - **W48 寻路和弓装的回归分派。** BUG-058 交 Integrator／C。要塞 HY10 EP03 共 14 笔同类错误（10 移动、4 斥候），同一目的地共请求三次，前两次起点和途中航点一致。裸装 HY7 EP16 也有六笔错误，同坐标加减 Y 后仍失败。复验实际改路或同地形短路抑制，保留已移动到可信新脚位的再计划。BUG-060 在 W48 的 12 笔均为弓装射击，交 Integrator 按射击目标失效复查，并与 BUG-202 的归因分开验。 [工具 p99 样本](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_3_bare_50m/20261123-230308-271291.events.jsonl#L39) · [要塞首次去同目标](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_10_stronghold_30m/20261123-231710-726544.events.jsonl#L66) · [原站位再试](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_10_stronghold_30m/20261123-231710-726544.events.jsonl#L468) · [再变范围](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_10_stronghold_30m/20261123-231710-726544.events.jsonl#L750) · [裸装探村无路](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_7_bare_50m/20261123-234629-268043.events.jsonl#L56) · [坐标移动首次失败](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_7_bare_50m/20261123-234629-268043.events.jsonl#L122) · [同 XZ 再试](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_7_bare_50m/20261123-234629-268043.events.jsonl#L141) · [原地路径失败提示分支](../src/mc_agent/harness/mc_tools/actions.py#L331) · [射击目标不存在](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_11_combat_bow_30m/20261123-230234-782346.events.jsonl#L31)
@@ -142,6 +166,17 @@
 
 ## 一、本轮高优分发（基于 W22–W48 深度挖掘，请各 Slice 优先认领）
 
+### BUG-221 | P1 | W52 两个场景任务的 `--stage` 名称被 Runner 拒绝，零集且无终档 | Integrator / Slice D2（Fleet 开波）+ D1（验收） | 状态: OPEN
+
+- **D1 Fleet 与深挖候选补齐同槽重跑。** 旧终档有 25 分、1 集、1 死时，同槽新启动参数被拒，旧版两个报告仍读旧轮。候选 `fix/d1-p2-52` 的 `7bd3c86` 保留参数拒绝原因，当前分数空、集数和死亡为零。后写新的课程原迹或有效终档时，两处恢复读取新轮。三种按文件证据对照，10 项生命周期测试全过。W52 两个真实拒绝槽保持零集且无正式分。调度名称仍等实机。 [共享选择器](../../s-triage/.state/p2-52-candidate/scripts/fleet_lifecycle.py#L39) · [三组重跑](../../s-triage/.state/p2-52-candidate/tests/test_fleet_lifecycle.py#L151)
+
+- **W52 收官对账。** 九裸装与六短槽合计 15 份正式终档，两次已证 CLI 拒绝占剩余两槽，零 actor、零终档。Watcher 在空闲 40 秒后识别为有两处启动失败的收官；完赛验收仍要求后继波次两场景实际开集并写正式终档。 [正式覆盖与九票门禁](../../s-triage/docs/D1-r11-triage.md#4vm-w52-收官铁钻产率升深返超时仍复现)
+
+- **D1 已补启动验收和 watcher。** 同一 W52 从 `BUG-021 PASS 0` 变为 `FAIL 2`，按具体槽列出拒绝。watcher 识别两次明确终态，不将其纳入正式终档，也不读取拒绝前的旧成绩、课程或死亡。还有一笔新起集证据时不把旧 CLI 报错当成本轮终止。六组新增回归，全套 D1 统计 88 项通过。调度名修复与这两个场景的实载仍待。 [共用识别](../../s-triage/scripts/fleet_lifecycle.py) · [验收／终态回归](../../s-triage/tests/test_d1_overnight_watch.py)
+
+- **影响与实据。** W52 HY9 和 HY10 分别传 `day2_village` 和 `stronghold`，启动日志在 L12 明确记录非法 `--stage`。两个槽均无 actor、无课程索引和正式终档，进程已退出。Runner 合法场景名是 `day2_village_near`、`village_to_stronghold_end`。旧 D1 启动门只看 Python Traceback，将两槽记作零失败。 [HY9 启动日志](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_day2_village_30m/stdout.log#L12) · [HY10 启动日志](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_10_stronghold_30m/stdout.log#L12) · [Fleet 下发](../scripts/v2_fleet.py#L434) · [Runner 枚举](../scripts/l3_wild_endurance_runner.py#L3352)
+- **最小修复与验收。** 调度将别名在开波前映射到 Runner 正式场景名，按运行快照验证配置。无效参数在派发前显式拒绝。离线覆盖两个正式名、两个非法别名以及老轨迹后重跑，正式波次两个场景需实开 actor、有各自终档。D1 补识别已落盘的终止型 CLI 拒绝，整波库存与分数仍按实际终档覆盖。
+
 ### BUG-220 | P1 | `model.py` 默认 `max_tokens=1024` 导致 `nju` 思考模型 27 次在隐式推理阶段截断（`finish_reason=length`, `txt_len=0`），单次白等 32–52s | Integrator（`harness/model.py`） | 状态: OPEN
 
 - **W44–W48 实证**：`nju` 出现 **27 次**、`hy` 出现 **4 次** `OutputTruncatedError (finish_reason=length)`，抽样 5 笔中 4 笔 `model.text.delta` 输出字符数为 `0`（全部 token 耗在服务端隐式 `reasoning_content`），单次白等 **31.6–52.6s**（[`W48 hy_5e_2#L466`](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_2_bare_50m/20261123-232946-055638.events.jsonl#L466)、[`W48 nju_ob_4#L348`](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_4_bare_50m/20261123-233736-887882.events.jsonl#L348)）。
@@ -155,6 +190,8 @@
 - **最小修复与验收**：拆分 `pre_ensure` 过大目标包（按阶段最小必需件，避免 12 原木+8 板+2 台+2 镐一次塞入短切片必超时）；`craft_gear` 遇到熟食/熔炼产物时在 `no_recipe` 回执中显式提示改调 `mc_skill_smelt`。
 
 ### BUG-218 | P1 | `combat_wood` W47–W48 83.1%（422/508）LLM 请求被中途取消，整集 `tools=[]` 连死 77 次 | Slice B（`harness/guardian/`）+ Integrator | 状态: OPEN
+
+- **W49 同槽正式比较。** 木装 OB3 25 集、8 验证，actor 取消 **249/299＝83.28%**，W48 为 **204/273＝74.73%**。EP05 守卫确认木剑击杀，仍有 1.3m 同类敌，恢复模型 83ms 后再发请求，随后 HP16→8.33，原生记录明确近战死。B `f16985d` 一次补击保护待合，验减少无工具取消并保伤害、换命及预算门。 [木剑击杀与近敌](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_nju_ob_3_combat_wood_30m/20261124-040248-466503.events.jsonl#L8) · [下一模型请求](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_nju_ob_3_combat_wood_30m/20261124-040248-466503.events.jsonl#L15) · [近战死](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_nju_ob_3_combat_wood_30m/20261124-040248-466503.events.jsonl#L44)
 
 - **W44–W48 全库取消账本**：15,743 次模型请求中被中途取消 **4,343 次（27.6%）**；`combat_wood`（W47–W48）高达 **422/508（83.1%）**，46 集仅 14 达成（30.4%）、死亡 **77 次**，多集出现整集 **`tools=[]`**。
 - **逐行实证**：[`W47 combat_wood/20261123-222512-137522.events.jsonl#L4-L71`](../runs/l1_w47_beast_9bare_4combat_4scenarios_20261123/hy_nju_ob_3_combat_wood_30m/20261123-222512-137522.events.jsonl#L4-L71) 在 `0.1s`–`24.7s` 内连续 7 次 `model.request` 全被 `subcortical_combat(cover_or_flee)` 与 `combat_or_flee(fail: unsafe_landing)` 掐断，LLM 1 个工具都发不出即连死 3 次；W47–W48 `combat_wood` 中 `combat_or_flee` 仅 **74/217（34.1%）** 成功。
@@ -178,6 +215,8 @@
 
 ### BUG-215 | P1 | `mc_attack` 隔墙仍派发，W47 对同一地下敌人的 7 笔耗 119.975s | Slice C（`harness/mc_tools/actions.py`）+ Slice D2（战考清场） | 状态: OPEN
 
+- **W49 工具预派发子门现场通过。** HY11 弓装 EP05 首扫骷髅 2562055 时无遮挡；攻击请求后配对耗时 **0.0206s**，回 `target_blocked_by_wall`，基岩 [57030,86,-16021]、落差 8。后扫同 ID 已在 Y80。工具门捕捉了首扫与派发间的变化，场景中的生成来源仍需独立证据。 [首扫](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_11_combat_bow_30m/20261124-040317-329374.events.jsonl#L30) · [墙前拒派](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_11_combat_bow_30m/20261124-040317-329374.events.jsonl#L56) · [同目标后扫](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_11_combat_bow_30m/20261124-040317-329374.events.jsonl#L94)
+
 - **W47 正式原迹与 D2 `091ad93`。** 铁装槽五集向同一地下僵尸 `1832930` 实派 7 笔攻击，配对耗 119.975s，6 笔 `attack_zero_hits`、1 笔守卫抢占。轨迹有 11 个该僵尸被扫到的不同坐标。D1 离线复跑：D2 的上下界 Y17–35 覆盖这些坐标，Y37 台面不在盒内；三种地表战考的启动计划和模拟重置均在召怪之前生成局部清场，窄巷、裸装、洞穴和下界四组零新增。场景候选待合入和实载，工具侧继续验有明确隔墙时的限时早退。 [扫到同一地下敌人](../runs/l1_w47_beast_9bare_4combat_4scenarios_20261123/glm_hy_5e_8_combat_iron_30m/20261123-222116-583587.events.jsonl#L33) · [实际失败](../runs/l1_w47_beast_9bare_4combat_4scenarios_20261123/glm_hy_5e_8_combat_iron_30m/20261123-222116-583587.events.jsonl#L101) · [场景候选](../../s-scenarios/scripts/l3_wild_endurance_runner.py#L1109)
 - **源码定位**：[`src/mc_agent/harness/mc_tools/actions.py#L1032-L1110`](../src/mc_agent/harness/mc_tools/actions.py#L1032-L1110) 默认 `timeout_ms=20000` 且未在发起攻击前校验目标是否 `blocked_by_wall` 或垂直落差过大；同时战斗专项清场未覆盖地表下洞穴怪。
 - **最小修复与验收**：`mc_attack` 发现目标 `blocked_by_wall=True` 且距离/落差不可直达时，短时（如 3–5s 无挥击进展）早停并明确回报 `target_blocked_by_wall`；战斗专项 reset 时一并清理下方 20 格内洞穴敌怪。
@@ -190,13 +229,23 @@
 - **源码定位**：[`src/mc_agent/skills/macro/crafting.py#L157-L167`](../src/mc_agent/skills/macro/crafting.py#L157-L167) 仅当 `requested_item in _REUSABLE_CRAFT_ITEMS` 时走 `already_owned -> equip_slot` 分支，而铁甲/钻甲等护甲不在 `_REUSABLE_CRAFT_ITEMS` 中。
 - **最小修复与验收**：将护甲/装备（或所有 `equip_slot` 非空且背包已持有 `>=count` 的可装备物品）纳入 `already_owned` 兜底，直接执行装备并返回 `ok=True, already_owned=True, equipped_slot=...`；离线单测覆盖背包已有 `iron_helmet` 时 `craft_gear("iron_helmet", equip_slot="head")` 直接穿戴成功。
 
-### BUG-213 | P1 | `mc_skill_smelt` 批量熔炼（`count=5..11`）实收 3–4 铁锭后仍报 `ok=False (partial_smelt)`，阻断立刻合铁器 | Slice C（`skills/macro/smelting.py`） | 状态: OPEN
+### BUG-213 | P1 | `mc_skill_smelt` 批量熔炼（`count=5..11`）实收 3–4 铁锭后仍报 `ok=False (partial_smelt)`，阻断立刻合铁器 | Slice C（`skills/macro/smelting.py`） | 状态: FIXED（W49 三笔首批成功，实测接续合成及同炉收尾）
+
+- **W52 HY2 EP05 再验已修接力。** 七粗铁同炉，首批 `ok=true` 实取三，原炉继续出货。先多取一，独盘四锭后实制盾与铁剑，余货从同炉再取二和一，合计七锭。留存四锭与两件耗三对账一致，末次炉窗三槽均空。 [首批三锭](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-064219-661819.events.jsonl#L258) · [制盾](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-064219-661819.events.jsonl#L348) · [尾货](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-064219-661819.events.jsonl#L424)
+
+- **W50 OB5 同炉七锭接力。** Y16 的七料批首次取三锭、`ok=true`，当集立即成备用铁镐。随后同炉取三次一锭，集末炉窗仍有一粗铁，下一集同坐标先读到一锭，再实取并由独盘确认铁锭 1→2。首批就绪、跨集余料和最终实收均有原迹。 [首取三锭](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_5_bare_50m/20261124-051214-204222.events.jsonl#L359) · [集末余一粗铁](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_5_bare_50m/20261124-051214-204222.events.jsonl#L621) · [同炉续取](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_5_bare_50m/20261124-051643-011269.events.jsonl#L195) · [独盘两锭](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_5_bare_50m/20261124-051643-011269.events.jsonl#L226)
+
+- **正式 W49 同条件全量。** 三笔实收至少三锭且同炉还有余料均为 `ok=true,batch_complete=false`，OB4 EP14 一笔实收 3 留 3，下一集同炉取完。另有两笔 `partial_smelt` 均只收一锭。 [OB4 实收三锭、留三](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-043553-990811.events.jsonl#L630) · [下一集再取三](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-044320-944581.events.jsonl#L127) · [只收一锭的对照](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-041214-437314.events.jsonl#L177)
+
+- **W49 OB1 同炉取得首批并续收。** EP04 请求 11 粗铁，实收 3，回 `ok=true,batch_complete=false,remaining_count=8`，下一笔合铁镐，之后同炉取 6。EP05 同炉请求 5、实取 3、留 2，接着制盾和铁胸甲并分别实装。EP06 DFS 回同炉收尾 2 锭。三集合计实取 14 锭，炉位始终为 [32937,16,-20004]，多笔投取的总量与每笔剩料分别验。 [EP04 首三锭](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041015-620313.events.jsonl#L253) · [首批合镐](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041015-620313.events.jsonl#L281) · [同炉续取](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041015-620313.events.jsonl#L619) · [EP05 取三留二](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041635-577490.events.jsonl#L76) · [EP06 实收尾货](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041916-027408.events.jsonl#L81)
 
 - **W35–W48 量化与 W47–W48 实证**：全期 `mc_skill_smelt:partial_smelt` 占 **1,991s（57x，均 34.9s）**，W47–W48 仍有 **310s（8x，均 38.8s）**。
   - [`W47 hy_5e_2#L291`](../runs/l1_w47_beast_9bare_4combat_4scenarios_20261123/hy_5e_2_bare_30m/20261123-223104-879795.events.jsonl#L291)（`req=7, collected=3`）、[`W48 glm_hy_5e_1#L219`](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/glm_hy_5e_1_bare_50m/20261123-231532-223074.events.jsonl#L219)（`req=11, collected=3`）、[`W48 hy_5e_4#L149`](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_4_bare_50m/20261123-231636-973119.events.jsonl#L149)（`req=9, collected=3`）均在已实收 3–4 铁锭且炉内仍在持续烧制时返回 `ok=False (partial_smelt)`。
 - **最小修复与验收**：实收 `>=3` 铁锭且炉内仍在持续烧制时，避免一刀切判错阻断下游合成，明确回报已入包数量并提示可直接合铁镐/盾/剑、其余后台继续烧制。
 
 ### BUG-212 | P1 | 凑齐 4 钻后先跑 `return_collar` 连败 6 次丢掉 60 分 `shiny_gear`（10/45 槽终包滞留余钻/余铁） | Slice D2（课程）+ Slice A（DFS 停机回执） | 状态: OPEN
+
+- **W49 HY2 裸装 EP03 的四钻就地交付子门通过。** Y−12 实入 4 钻，独盘确认后，距入包 **14.2327s** 真成靴且装到脚槽。中间零回井。后续合法顺采入 2 钻，课后 `objective_verified=true`、`score_delta=75`。一次回撤暂缓和放台受阻再恢复分支仍待实机覆盖。 [入包四钻](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-040625-955941.events.jsonl#L84) · [独盘](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-040625-955941.events.jsonl#L101) · [实穿](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-040625-955941.events.jsonl#L122) · [随后继续探钻](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-040625-955941.events.jsonl#L145)
 
 - **D2 `580ad63` 的六组真工具调度通过。** 用 W47 的四钻回执及独盘，安全有台料的两组首次回撤返回 `shiny_gear_local_crafting_first` 和 `skipped=true`，实际零回撤写。合成入口由模拟回执替代，安全工位拒绝后第二次同参可回撤。近敌、泡水、缺台料或已达成四组仍直接派回撤。实载验四钻进包、回执引导、安全可用工位、实做与装备，以及应急回撤不被拦。 [原钻与台](../runs/l1_w47_beast_9bare_4combat_4scenarios_20261123/hy_5e_2_bare_30m/20261123-224637-081587.events.jsonl#L59) · [候选交接](../../s-scenarios/scripts/bare_iron_course.py#L271)
 
@@ -207,6 +256,10 @@
 - **最小修复与验收**：`mine_dfs(target='diamond')` 达成 `diamond >= 4`（且未完成 `story/shiny_gear`）时，回执强制引导立即就地 `mc_skill_craft_gear('diamond_boots')` 锁分，严禁先 `return_collar`。
 
 ### BUG-211 | P1 | 裸装矿道缺可确认的照明，新增自动制火把需保首镐燃料 | Slice A（`skills/mining/utility_niches.py`）+ Slice D2（首铁前置） | 状态: OPEN
+
+- **W50 HY3 EP04 出现确证照明。** 新 DFS 回执分三笔标注 1＋4＋2 个不同坐标的 `wall_torch`，首笔虽以不安全脚位中断，已确认的火把仍有回执。中段和末盘独立确认包有火把。本样本已持铁镐且煤充裕，首镐前稀缺燃料门仍单独验。 [首个确认](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L21) · [四个确认](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L129) · [两个确认](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L150) · [独盘](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L167)
+
+- **W49 OB1 EP05 照明材料首次可对账。** 首盘已持铁镐、4 煤、零棍与火把。下一片铁 DFS 回 `gained={raw_iron:5, stick:3, torch:3, …}`，近随独盘有 3 煤、3 棍、3 火把，EP06 两盘保三根。形状吻合内部制四棍与四火把后用一根，现有公开树省略 `torch_placed`，缺实际放置坐标和方块读回。A `2af78be` 已实载，尾煤和两棍保护的合入定向测试通过。`8030fea` 已合 `449a147`，追加实读确认的照明坐标回执。等新波实查方块和首镐材料。 [前盘](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041635-577490.events.jsonl#L14) · [DFS 火把包差](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041635-577490.events.jsonl#L42) · [独盘实存三根](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041635-577490.events.jsonl#L56) · [内部回读](../src/mc_agent/skills/mining/utility_niches.py#L50) · [公开树字段](../src/mc_agent/skills/mining/navigation.py#L199)
 
 - **D1 轨迹与 `1214698` 联验。** W44–W48 九槽每波，共 545 裸装集、830 笔配对 DFS，零显式火把合成或放置、无已确认的矿树火把回执。原迹没有持续光照和怪物生成因果。候选七组通过，能实制或放已有火把，复读方块再标记，保护地基、重伤与已攒三铁料时最后一煤。新增低库存试验以首铁下井前有效的一煤两棍为输入，当仍无粗铁或铁锭时照明真制四火把并放一根，煤 1→0、棍 2→1。它提前消耗了 BUG-196 燃料门已核准的备料。请 A／D2 联验首镐备料在首笔破铁前也保留，富余料和已持火把仍放，实机火把方块及净包差分别核。 [W47 一煤两棍的独盘](../runs/l1_w47_beast_9bare_4combat_4scenarios_20261123/nju_ob_4_bare_30m/20261123-222816-594738.events.jsonl#L16) · [照明耗料门](../../s-mining/src/mc_agent/skills/mining/utility_niches.py#L104) · [七形状夹具](../../s-mining/tests/mining/test_shaft_lighting.py#L11) · [首铁下井门](../../s-scenarios/scripts/bare_iron_course.py#L71)
 
@@ -287,6 +340,12 @@
 
 ### BUG-203 | P0 | 墙洞掩体 W44–W48 213 笔零确认完成，慢动作跨预算且阶段回执丢失 | Slice B（`harness/guardian/`）+ Slice C（`skills/macro/cover_pocket.py`） | 状态: OPEN
 
+- **W50 同洞格两次只确认下封口。** HY12 EP02／EP06 各有 `seal_unconfirmed`，均确认下格、未确认上格，后续同洞格干地着地、零撤、受箭伤。EP06 随后向内再挖一格才双封。原洞上格在前两次当时仍缺实读。B `9c32d00` 对这种回执复读双格、落脚和当前生命。D1 原集成四个新形状均无该读，候选十六项通过。真实缺口保后备，读时换命终止旧链，待合与实载。 [EP02 初封](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_12_combat_tunnel_30m/20261124-045723-370297.events.jsonl#L113) · [EP06 初封](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_12_combat_tunnel_30m/20261124-050258-859945.events.jsonl#L75) · [EP06 另挖才双封](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_12_combat_tunnel_30m/20261124-050258-859945.events.jsonl#L88) · [候选复读](../../s-combat/src/mc_agent/skills/combat_env/__init__.py#L223)
+
+- **W50 开波窄巷 EP01。** 新包已加载。先有另一条封井回执，记录放两格、后撤 2.9m，脚位未确认。后续独立墙洞约 6.3s 达预算，回 `time_budget/partial`，随后后备撤退零位移。本次回执没有双格封住或脚位复读的凭据，`af90cc2` 的双封末读子门仍待实际触发。 [前一条封井](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_12_combat_tunnel_30m/20261124-045543-205492.events.jsonl#L105) · [墙洞预算](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_12_combat_tunnel_30m/20261124-045543-205492.events.jsonl#L115) · [零撤回执](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_12_combat_tunnel_30m/20261124-045543-205492.events.jsonl#L118)
+
+- **W49 首个已验慢实封，同时暴露末读后的冗余后备。** HY12 窄巷 EP01 的 **4.570s** 墙洞两格确封、原洞格着地，过旧 3.5s 门。同集此前两笔 4.510／4.762s 保入洞位置，零格确封，随后有独立爆炸死亡。EP04 **5.963s** 超时仍带双格确认，脚位未知，后备撤退零位移，下一守卫实读确认同一洞格干地着地。原迹无法定超时发生在内层或外层，也缺该时点第二次封材读。B 的 `af90cc2` 只读复核已合 `449a147`，晚于 W49，待实载。 [EP01 实封](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_12_combat_tunnel_30m/20261124-035904-100684.events.jsonl#L88) · [EP01 独立爆炸死](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_12_combat_tunnel_30m/20261124-035904-100684.events.jsonl#L60) · [EP04 两格确封末读超时](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_12_combat_tunnel_30m/20261124-040311-214234.events.jsonl#L30) · [EP04 零撤后脚位实读](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_12_combat_tunnel_30m/20261124-040311-214234.events.jsonl#L33)
+
 - **C `822328a` 阶段回执过了内层，外层成功后的读超时仍复现。** D1 用 `716941f` Guardian（已含 B 的 6s）加载 C 宏，十组均通过。补丁在第二格复读超时时保第一格；末次脚位读超时仍报两格已验、入口和入洞位置，`footing_confirmed=false`、末位未知。原 D1 五时序下，3.5s 末读不足的两格已封回执已保留，纯读超时零 stop，移动超时仍一次 stop。另把期限推到宏已报成功里的下一次 Guardian 状态读，3.5s 和 6s 均实际两格已封，外层仍只回 `time_budget/partial` 且触发 stop。C 内部可合，B 继续处理外层已确认阶段；现场需按回执与落脚分验。 [C 十组](../../s-skills/tests/skills/test_cover_pocket_receipt.py#L16) · [D1 时序夹具](../../s-triage/scripts/d1_bug203_cover_budget_repro.py#L13) · [Guardian 二次状态读与预算分支](../src/mc_agent/harness/guardian/recovery.py#L500)
 
 - **B e803b69 墙洞独立预算的 D1 复验。** 墙洞轮询 6s，紧急掩体维持 3.5s。基线五个真轮询对照中，慢实封、过限止动、末状态迟到三形状与候选期望不同，快封与无墙通过。候选轮询加宏七项均过。待集成和实载。仍需 C 保留两格已写、最终同命脚位未复读的部分状态回执。 [真轮询与时序对照](../../s-combat/tests/guardian/test_cover_pocket_budget.py#L10)
@@ -350,6 +409,12 @@
 
 ### BUG-198 | P1 | 极端复活点被围时小脑仍陷入“放行 LLM → 秒 cancel”死循环（W46 `nju_ob_4` 29 确认死 / 0 分 / 169 次 Guardian 事件）| Slice B（`harness/guardian/survival_fsm.py`、`poll_loop.py`）| 状态: OPEN
 
+- **W51 HY9 堡垒同锚连死，优先级按 P0 处理，交 B、D2 与 Integrator。** 续集原迹在 265.638s 内明确记 113 死、113 重生，全部重生到 [1792.5,64.1,−399.5]。不计泛 `death_or_connection_changed`。首笔守卫报同锚重生、撤离零位移，随后八批连死期间 Guardian 主接管列表为空，actor 掩体准备八次都未保住新命；Runner 又有 `death_return` 回相同锚点的记录。先验同锚连续两次死亡后的有界救援，不依赖模型取消自己完成恢复；保证新命能离开或从有独立安全证据的备用点继续，无可用点时有明确恢复失败和退出条件。运行态与最终分母其后补齐。 [首笔同锚零撤](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-055635-697298.events.jsonl#L41) · [首批 11 死](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-055635-697298.events.jsonl#L44) · [接管空列表](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-055635-697298.events.jsonl#L50) · [第 113 死](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-055635-697298.events.jsonl#L116) · [Runner 同锚回返](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/stdout.log#L248) · [备用点作用域](../scripts/l3_wild_endurance_runner.py#L3547)
+
+- **W51 关键链已离线复现。** 八次新一轮 `model.request` 随后均被未就绪事件打断，八个掩体准备均未成功。七个取消点至下一批实读相隔 30.017–30.059s，对应 actor 的 30 秒就绪等待。D1 真实 actor 离线模拟同锚未就绪，在 0／30／60 秒仍发起尝试并取消，底层替身模型调用零；2 秒恢复的对照能完成。验失败掩体后暂缓生成尝试，先在预算内完成同命安全交接，确认恢复后继续，且无位移时禁止盲写。 [掩体未确认](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-055635-697298.events.jsonl#L55) · [下一次取消](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-055635-697298.events.jsonl#L60) · [第一个确认恢复动作](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-055635-697298.events.jsonl#L130) · [actor 等待分支](../src/mc_agent/harness/agent.py#L1435) · [D1 真入口夹具](../../s-triage/scripts/d1_w51_respawn_repro.py)
+
+- **W51 堡垒复测场景回锚，第二集已有结束回执。** 113 死仍是本集最终明确次数。死亡窗后累计 321.446s 无新增死亡，楼梯实升 Y66→75；整集 45 次模型尝试后限轮，目标未验证。D1 用真实 `SceneWatchdog._tick` 模拟两次锚点近死和随后就绪，堡垒在 4s 与 25s 两次回原点。沿用同形状的裸装对照有已确认安全备用点时转去备用点，备用点受威胁时不转。请 D2 单独验同锚重生反馈后有界止损，并在日志记录目标位置和换锚理由。 [四级真升](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-055635-697298.events.jsonl#L622) · [到 Y75](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-055635-697298.events.jsonl#L753) · [结束](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_nether_bastion_30m/20261124-055635-697298.events.jsonl#L869) · [场景回锚门](../scripts/l3_wild_endurance_runner.py#L2132) · [三组真入口夹具](../../s-triage/scripts/d1_w51_respawn_repro.py#L106)
+
 - **W48 HY2 EP04–08 同锚反复受伤。** 五个已结束的夜间避险集共有 70 次模型请求，43 次有明确取消回执，实派 30 笔工具，7 次确认死和 7 次重生均回同一主锚。EP07 的第二次重生与再受击同批，下一批仍持续掉血。常驻交接验实际压住生成到干燥、有支撑且周围威胁解除，并保留高危时的手动中止。 [首次取消](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_2_bare_50m/20261123-231412-566699.events.jsonl#L9) · [第一次确认死](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_2_bare_50m/20261123-231412-566699.events.jsonl#L43) · [第二次死前取消](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_2_bare_50m/20261123-231412-566699.events.jsonl#L180) · [重生同批再伤](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_2_bare_50m/20261123-231412-566699.events.jsonl#L182) · [复活后继续失血](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_2_bare_50m/20261123-231412-566699.events.jsonl#L193) · [交接接口](../src/mc_agent/harness/guardian/survival_fsm.py#L253)
 
 - **B `f849da7` 晚预警修订通过 D1 顺序夹具。** 相同 8.4m 开阔地预警，首到和接管后到都实扫 16m；无可用撤退时均报未安全。此修订晚于 W47 的 `d9d696d` 开波基线，实际请求前接线继续按 BUG-188 联验。 [独立顺序门](../../s-triage/scripts/d1_bug198_repro.py) · [候选顺序与换命测试](../../s-combat/tests/guardian/test_survival_fsm.py#L156)
@@ -390,6 +455,8 @@
 
 ### BUG-195 | P1 | `mc_skill_unstick`（×66）与 `mc_skill_flee`（×32）高频报 `unsafe_landing`（W45+W46 合计 98 笔明确回执）| Slice C（`skills/macro/escape_unstick.py`、`combat_portal.py`）+ Slice B（`harness/guardian/retreat_guard.py`）| 状态: OPEN（W48 脱困短步验过，逃跑仍失败）
 
+- **W52 首集仍见着地拒绝。** HY2、HY7、OB5 受击时的 Guardian 撤退均报 `unsafe_landing` 且 `on_ground=false`，分别在 EP01 第 18.029、24.031、30.934 秒见明确死亡。HY2 中间已有 7.37m 实撤，之后仍在落点死亡；HY7 死后同集真做石镐并验证，结局成功会盖住前半段失败。OB5 有三次实撤，末两笔因脚位不稳结束，压至 0.3 HP 后箭死。保留连续落脚实证，再复查受击瞬态时的接续。 [HY2 实撤](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-063253-368806.events.jsonl#L60) · [HY7 悬空](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-063312-391736.events.jsonl#L67) · [OB5 悬空](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_5_bare_50m/20261124-063250-571335.events.jsonl#L59)
+
 - **B `8493a6c` 补足逃跑失败末脚位。** 仍按 W48 OB4 EP07 同层短撤后拒绝原样例，下一写工具的位置不能归因给短撤。D1 独立跑五个实际工具边界形状，W48 基线在无近敌、回撤无路但有末脚位两组都缺 `pos_after`，三组不可信脚位保护通过。候选五组过、两模块共 108 项通过。返回实读末脚位和着地时保留 `unsafe_landing`、重规划和零回撤的语义。请 Integrator 合入，后波用同命脚位及实际落地分别验，原下阶通行子项继续开放。 [原迹失末位](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_4_bare_50m/20261123-231620-836378.events.jsonl#L176) · [五组夹具](../../s-combat/tests/guardian/test_retreat_handoff.py#L16)
 
 - **D1 正式前后对照。** W47 `d9d696d` 无 `a92ada7`／`cea6303`，W48 `df4b679` 已实载两者。按正式终档引用原迹及调用 ID，W47→W48 脱困的 `unsafe_landing` 从 26/56 降到 12/84，逃跑从 15/43 升到 34/60。脱困有 15 次报出短目标，其中 14 次确认落脚（7 同层、6 下移一格、1 上移一格）。OB5 EP12 从 Y35 实到 Y34，零破格；HY4 EP07 到达目标附近却未验证落脚，正确回 `movement_not_confirmed`。OB4 的两笔紧急逃跑只报同层短脉冲，随后均 `flee_exit_blocked`、工具末位缺失。EP07 下一写工具实读已偏北约 1.1m，期间有近战伤，移动与短撤无法归因。脱困短步子项通过，逃跑下阶和第二段实际到达继续验。集成两个相关模块 92 项通过。 [OB5 实到下阶](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_5_bare_50m/20261123-233246-449732.events.jsonl#L230) · [HY4 近目标仍拒确认](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_4_bare_50m/20261123-232448-324333.events.jsonl#L362) · [OB4 同层短步](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_4_bare_50m/20261123-231620-836378.events.jsonl#L174) · [后续同层脚位](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_4_bare_50m/20261123-231620-836378.events.jsonl#L199) · [短撤阶段](../src/mc_agent/harness/guardian/retreat_guard.py#L573)
@@ -416,6 +483,18 @@
 - **源码和最小验收。** 注册描述为箱／桶，参数却接受 `block=furnace` 或任意明坐标，单批始终生成 `from="container"`，清单的 `section` 不改变派发槽。D1 真 McToolset 复现显式炉名与仅坐标两组均派错槽、转移 0，改走专用工具同位置实取、独盘五锭，箱和桶对照通过。请按已确认目标类型拒炉与错误声明，提示专用 `mc_window_act` 的 `from="output"`。验显式炉名、仅 XYZ 实炉、炉名与实箱冲突及正常箱／桶存取；保留同炉正常读和显式取货的实物转移。 [公开工具](../src/mc_agent/harness/mc_tools/registry.py#L297) · [固定槽转换](../src/mc_agent/skills/macro/mining_container.py#L659) · [D1 离线复现](../../s-triage/scripts/d1_bug193_repro.py)
 
 ### BUG-192 | P1（性能）| `return_collar` / `climb_out` 耗时与批量回撤超时后的续行 | Slice A（`skills/mining/retreat.py`）| 状态: OPEN
+
+- **A `08aac37`，D1 复核截止和井口忙态。** 以 Y36 开爬，集成 `691dd2f` 在截止时把仍忙的 Y39 报可续、把仍忙的计划高 Y54 报到达。近井口仍忙会再派移动，已在井口但动作未释放会报到达。候选四个忙态均回 `action_busy`，无续令或额外移动，两个已释放的爬升正例保持有效。六组对照、四个相关模块共 180 项通过。当前集成尚未实载，W52 HY4 EP18 继续用于深返时间验收。 [截止四格夹具](../../s-mining/tests/mining/test_recorded_walk_batch.py#L248) · [井口两格夹具](../../s-mining/tests/mining/test_return_collar_footing.py#L17) · [截止分支](../../s-mining/src/mc_agent/skills/mining/runner.py#L292) · [井口终判](../../s-mining/src/mc_agent/skills/mining/retreat.py#L30)
+
+- **W52 HY4 EP18，BUG-059 确认一次集尾深返未完成。** 开集有铁镐。探钻回 `needs_surface_climb`，随后 85.5 秒实升 Y23→44，规划 Y82。剩余不足 6s 时拦住续爬，随后超时。前一集已实取三锭并制铁镐，优先保留正常炉镐链，验在剩余时限内可继续的回撤与真实出洞。 [爬升要求](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_4_bare_50m/20261124-072051-042296.events.jsonl#L38) · [最后实升](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_4_bare_50m/20261124-072051-042296.events.jsonl#L62) · [末笔截止](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_4_bare_50m/20261124-072051-042296.events.jsonl#L83) · [深返门禁](../../s-triage/scripts/d1_ticket_gates.py#L764)
+
+- **W52 GLM HY1 EP09 卡在回撤后半段，A 已备忙态候选。** 七笔从 Y9 到计划 Y52，共 283.455 工具秒，距登记井口 Y70 仍 18 格。粗铁独盘前后各一，最终只补石镐。A `8c312c5` 的六组离线覆盖走至半格路径、原地忙及到计划高仍忙，各测爬升、回井。旧版两组爬升继续挖，一组提前报到达。候选均停止后续写入，保持到达未确认，三个相关模块 171 项通过。W52 实载早于候选，现场仍待验。 [首段](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_1_bare_50m/20261124-070634-175984.events.jsonl#L741) · [计划高](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_1_bare_50m/20261124-070634-175984.events.jsonl#L877) · [六组忙态](../../s-mining/tests/mining/test_recorded_walk_batch.py#L164) · [忙态返回](../../s-mining/src/mc_agent/skills/mining/climb_drops.py#L424)
+
+- **W52 OB5 EP07 六次爬升后达到计划高，随后靠普通楼梯出洞。** 第一条回程从 Y2→80 需要七笔合 311.699s，六笔 `climb_progress`、第七笔仅到计划容差；原地随后重复一次也是计划高度。另一路下探后 DFS 回升至 Y90，再走普通阶梯才在 Y107 回 `reached_surface`。确认出洞之后重启钻向，苦力怕爆炸死亡，不能归作回撤超时。 [首段](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_5_bare_50m/20261124-065222-890792.events.jsonl#L89) · [计划高](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_5_bare_50m/20261124-065222-890792.events.jsonl#L309) · [普通阶梯出洞](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_5_bare_50m/20261124-065222-890792.events.jsonl#L889) · [新一趟明确死亡](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_5_bare_50m/20261124-065222-890792.events.jsonl#L971)
+
+- **A `3d823a5`，D1 独立验迟落脚。** 两种短梯上，已登记落点晚一拍落稳后可继续回井，始终浮空只等待后拒绝，未登记、偏落、忙和入水继续拒绝。十六例均保持零额外挖放和中途格不报井口。W52 实载仍早于候选，待同条件验证。 [十六组复放](../../s-mining/tests/mining/test_recorded_walk_batch.py#L375) · [等落地源码](../../s-mining/src/mc_agent/skills/mining/retreat.py#L85)
+
+- **A `d566f35` 扩充已记中途格，D1 离线通过。** 旧集成对全阶梯下降、混合平步上升的已记安全落点均回 `not_grounded`。候选两组都给 `return_collar_progress`，未把中途点当井口。离线八组中，未登记、悬空、含水各在两种路线保持拒绝，零挖放。三个回井与爬升模块 153 项通过，待合；W52 尚无该提交的实载。 [八组对照](../../s-mining/tests/mining/test_recorded_walk_batch.py#L363) · [路线状态](../../s-mining/src/mc_agent/skills/mining/retreat.py#L154)
 
 - **A `7a58603`，D1 独立复跑回井截止九组。** W48 基线把安全井口、悬空、浸没、偏路线、忙、受伤及运输超时都报可续回撤，并缺 `collar_reached`。候选明确确认到井口、两种已记录的中途站点可继续回撤，其余六种风险或未确认形状保留 `time_slice` 和无旧续派指令。现场 HY2 EP02 的 Y42→57 只有前后坐标，暂不认定为安全可续。待实载分开验实际回井、继续路线、无证重规划和 BUG-059 真出洞。 [W48 从 Y42 实升但未到](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_2_bare_50m/20261123-230012-870065.events.jsonl#L73) · [九组确证](../../s-mining/tests/mining/test_recorded_walk_batch.py#L233) · [截止确认逻辑](../../s-mining/src/mc_agent/skills/mining/runner.py#L311)
 
@@ -520,6 +599,28 @@
 
 ### BUG-184 | P1 | 井下 1×2 矿道无现成侧龛时高频 `no_safe_utility_position`（W40–W43 47 次，单局连卡 10 次）| Slice A（`skills/mining/`）+ Slice C（`skills/macro/workbench.py`）| 状态: OPEN
 
+- **W52 终档 OB1 共 28 次拒绝摆位。** EP17 仍能取一锭，独盘来到铁锭二、粗铁零；后续 EP17/18 各新增一次拒摆，终包停在两锭。最终九槽累计 35 次拒摆。 [实取一锭](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-071749-852933.events.jsonl#L57) · [再次拒摆](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-071749-852933.events.jsonl#L438) · [OB1 终档](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/wild-endurance-wild-20261124-063235.json)
+
+- **W52 OB1 首铁断在摆台。** 45 分钟时，OB1 六集共 26 次 `no_safe_utility_position`，EP13 独占 9 次，随后 EP14 又四次。该集开包仍有一粗铁和一铁锭，并未拿到首铁镐。沿已有 BUG-184 验收侧龛候选，连续失败后须能走到已确认的侧向工位，并实取下一锭。 [EP14 首拒](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-071016-131003.events.jsonl#L111) · [EP14 第四拒](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-071016-131003.events.jsonl#L591) · [A 六组侧龛夹具](../../s-mining/tests/mining/test_utility_niche.py#L14)
+
+- **A `3c06c90` 的横巷工位移交通过 D1 离线复验。** 一粗铁、煤和台料，安全确认步进后，报告具体侧龛坐标及要清的两格，已有侧龛给空清单。依提示在替身世界分别真熔一锭、煤减一、保两台与回程；旧版两个形状均无工位提示。湿底、无燃料、无确认站位和探测超时不报候选，已有挖掘结果保留。两个候选关联的四模块合计 225 项通过，候选待合及实载。 [六组回放](../../s-mining/tests/mining/test_utility_niche.py#L14) · [站位和侧龛读取](../../s-mining/src/mc_agent/skills/tunnel.py#L25)
+
+- **`691dd2f` 已合侧龛提示，待新实载。** 真同步熔炼离线四形状比较，旧版与新版都只在同层一格、两格净高、干燥有支撑的侧龛放炉，可投一粗铁、用一煤、实取一锭，七格回程保持原样。闭巷、只开脚格、侧龛湿底均零放炉、零投料。新版在三拒绝形状统一给两格侧挖提示，未单列湿底，实载验能否从延长直巷改为安全侧龛或回已知工位。相关模块 41 项通过，W52 实载早于此次提示。 [四组公开入口](../../s-triage/scripts/d1_workbench_side_recess_repro.py) · [文本回执](../src/mc_agent/skills/macro/workbench.py#L212)
+
+- **W52 OB1 一粗铁跨两集拒炉 11 次。** EP04 从 Y21 实爬到 Y54，六处均 `recorded_stands=[]`。EP06 在 Y54 真开水平巷、实收煤后再拒五次，拒因仍是 `no_recorded_stand_in_range`。两个已结束集都未产铁锭。首铁验收补「一粗铁已在包、现有矿巷多次延伸」的接续，沿已验证路线回已知工位或准备侧龛后实投实取。保持窄路拒放。 [初次拒炉](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-064451-898585.events.jsonl#L68) · [Y54 六拒末笔](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-064451-898585.events.jsonl#L561) · [EP06 实收煤](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-064858-631392.events.jsonl#L270) · [再拒炉](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-064858-631392.events.jsonl#L323) · [工位搜索](../src/mc_agent/skills/macro/workbench.py#L367)
+
+- **A `bcdd4e4` 侧龛候选离线通过，待合。** D1 在 `2137531` 上独立复跑含候选的三个模块，115 项通过。三钻加一钻且备台或一木时准备侧龛，备台组实际耗四钻制靴，原回程保持净空。三钻加一钻但无台料、到三钻、开片已有四钻的三组保持零侧向开挖。W51、W52 的实载均早于候选，仍需验真实穿靴及回井。 [五组钻石接力](../../s-mining/tests/mining/test_utility_niche.py#L92)
+
+- **W51 OB1 EP06 在 Y−54 实收四钻，原地拒制靴。** 第 10 片钻向真破 5 个钻矿格，独立于破格的目标库存字段明确 4 钻，另有一钻实体留在 Y−55 且无安全路线。片末指示可制靴后，公开合成回 `no_recorded_stand_in_range`，工位表空。回井实升 Y−54→−29→−23，离记录井口 Y51 仍远，随后该槽停写、无终档。验收补同一低位的矿后安全侧龛或已证可达工位，及矿到靴和穿靴的连续证据。 [五格四钻](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-061508-980003.events.jsonl#L443) · [制靴拒绝](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-061508-980003.events.jsonl#L477) · [第二段回井](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-061508-980003.events.jsonl#L513) · [工位判定](../src/mc_agent/skills/macro/workbench.py#L368)
+
+- **W51 两条已有铁料的炉位拒绝。** HY7 EP05 在 Y21 四格五料实收，站位表为空。上到 Y65 后安全开炉、实取三锭，EP06 前置实成首镐。GLM HY5 EP05 在 Y11 实收三料，同样无登记站位拒炉，后继独盘仍三料、零锭，再至 Y77 箭死。请继续验 A 新侧龛实载后能否兼顾走道和同站成炉。 [HY7 首拒](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-060428-798448.events.jsonl#L180) · [实取](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-060428-798448.events.jsonl#L510) · [GLM 阶段拒炉](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_5_bare_50m/20261124-060522-490344.events.jsonl#L109) · [未熔后箭死](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_5_bare_50m/20261124-060522-490344.events.jsonl#L259)
+
+- **W50 HY3 EP04 七料齐仍首炉拒绝；A 两个候选离线通过。** Y15 包七粗铁，首炉 `recorded_stands=[]`，向西实开两格后首次取三锭、同炉后续四锭取齐。井中有七个确认火把，首炉拒因未提供逐格候选证据。A `c4c3ef8` 与 `c2467e3` 分别补干燥的登记阶梯中段及带墙炬矿道。D1 在 W50 基线复放两组都无侧龛；候选验成功后可用于炉位、保原路和墙炬，积水／缺支撑仍拒。A 相关三模块 117 项通过，两项均晚于 W50 启动。 [实包](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L167) · [首拒](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L186) · [实开两格](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L224) · [炉首批](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L243) · [同组夹具](../../s-mining/tests/mining/test_utility_niche.py#L17)
+
+- **W49 尾段正式复发。** 同样九个 50m 裸装槽，熔炼拒工位 W48→W49 **18→31**、合成 5→5。HY7 EP09 独盘五粗铁后拒熔六次，EP10 保五粗铁又拒四次，EP11 死后独盘空。验从已知侧龛及手持燃料到真炉实取。 [EP09 五粗铁实收](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-043534-767366.events.jsonl#L81) · [EP10 末次失败](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-043827-313127.events.jsonl#L451) · [EP11 死后空包](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-044102-408205.events.jsonl#L847)
+
+- **W49 HY7 三集保三粗铁却未转锭。** EP02 三料齐，回井近点失败、熔炼拒绝，从 Y17 爬至 Y27。EP04 再拒，真爬到 Y39 仍未找到能落台／炉的位置。EP05 备料及 actor 同类失败，爬升因浸水抢占，第二次熔炼仍无安全工位。三集的 actor 四笔拒绝，独盘确认三料仍在，未见投炉。验已知可用侧龛或回到安全工位的导航链，保留窄道拒放。 [EP02 三粗铁](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-040031-944353.events.jsonl#L386) · [EP02 首拒](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-040031-944353.events.jsonl#L412) · [EP04 真爬到 Y39](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-041052-619912.events.jsonl#L107) · [EP05 水抢占](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-041459-458152.events.jsonl#L103) · [EP05 末拒](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-041459-458152.events.jsonl#L442)
+
 - **W48 OB5 EP13 持三粗铁跨脚位六拒。** 起包三粗铁、两台、零锭。首拒后从 Y40 爬至 Y50、再至 Y52，两次短巷真移动、同时重复熔炼，六笔都 `no_safe_utility_position`，合计 1.506s。整集阶梯和隧道合计 87.714s，末盘仍三粗铁和两台、零锭。实据确认换位与连续拒绝，缺候选格和台／炉阶段记录。验明确脚位上可用侧位从何证实，拒绝时给出阶段与候选原因，通路保护继续生效。 [首盘](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_5_bare_50m/20261123-233725-750535.events.jsonl#L17) · [首次拒绝](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_5_bare_50m/20261123-233725-750535.events.jsonl#L83) · [实升十格](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_5_bare_50m/20261123-233725-750535.events.jsonl#L124) · [到Y52](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_5_bare_50m/20261123-233725-750535.events.jsonl#L219) · [东向三格](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_5_bare_50m/20261123-233725-750535.events.jsonl#L260) · [北向六格](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_5_bare_50m/20261123-233725-750535.events.jsonl#L319) · [第六拒](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_5_bare_50m/20261123-233725-750535.events.jsonl#L422) · [末盘未炼](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_5_bare_50m/20261123-233725-750535.events.jsonl#L435)
 
 - **W48 HY3 EP04 同一侧台真拆回两次，炉仍未制。** 井下有三粗铁和 42 圆石；同步熔炼和显式制炉各一次返回 `server_recipe_rejected`（服务端合成无结果），两次都记临时台 `[-5244,41,7980]` 已拆且实收一张。之后另一处改为拒绝侧格，末盘仍三粗铁、零锭。两笔不是炉已产出未取，也没有证据表明这张台留在通道。验造炉窗口、成功／拒绝阶段与工位回收各自可追。 [第一次备炉失败且回台](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_3_bare_50m/20261123-231021-193700.events.jsonl#L116) · [第二次制炉失败且回台](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_3_bare_50m/20261123-231021-193700.events.jsonl#L129) · [后来拒侧格](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_3_bare_50m/20261123-231021-193700.events.jsonl#L358) · [末盘材料](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_3_bare_50m/20261123-231021-193700.events.jsonl#L457) · [工作台清理分支](../src/mc_agent/skills/macro/crafting.py#L190)
@@ -603,6 +704,8 @@
 
 ### BUG-179 | P1 | 炉窗写入已获确认后若被 Guardian 抢占，熔炼交接丢失炉位和装料批次 | Slice B（`harness/guardian/`）+ Slice C（`skills/macro/smelting.py`） | 状态: OPEN
 
+- **W51 HY7 EP05，未确认投炉对照。** 同步开炉遇近敌抢占，`furnace_transfer` 带炉位 [55757,65,50778]、`confirmation=unconfirmed`、`done=[]`。随即独盘仍五粗铁，炉三槽皆空。随后向同炉实投再实取三锭，输出清零，下一集前置实成铁镐。此例验证未确认时先读炉再继续，已确认的写入被截断另验。 [抢占与炉位](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-060428-798448.events.jsonl#L414) · [五料未扣](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-060428-798448.events.jsonl#L445) · [空炉确认](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-060428-798448.events.jsonl#L447) · [同炉真取](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-060428-798448.events.jsonl#L510)
+
 - **W35 HY7 同集复读取齐三锭。** EP04 独盘三粗铁，请求熔炼遇守卫接管，公开回执无转移确认。扫得原炉 [17385,64,30387]，窗口实读输入一、输出二、仍燃。显式取三，独立包确认三锭，随后制成铁镐。底层写入确认先后未见，换命补丁 `3759885` 仍未实载。 [起包](../runs/l1_w35_beast_9bare_4combat_4scenarios_20261123/hy_5e_7_bare_30m/20261123-103143-282393.events.jsonl#L176) · [原炉](../runs/l1_w35_beast_9bare_4combat_4scenarios_20261123/hy_5e_7_bare_30m/20261123-103143-282393.events.jsonl#L330) · [实取](../runs/l1_w35_beast_9bare_4combat_4scenarios_20261123/hy_5e_7_bare_30m/20261123-103143-282393.events.jsonl#L351) · [独盘](../runs/l1_w35_beast_9bare_4combat_4scenarios_20261123/hy_5e_7_bare_30m/20261123-103143-282393.events.jsonl#L369)
 
 - **B `3759885` 待 Integrator 合入，D1 独立离线验收通过。** 公开回执和炉账都等接管结束时复核同维同命。接管前换命和接管中换命两例都零入账，公开只交炉位、待读和未确认，省略旧 `done`。同命的已确认两料和两次实取通过，未知仍零入账。D1 的六组真实入口与 B 模块 12 项通过。 [补丁接续点](../../s-combat/src/mc_agent/harness/guardian/preemption.py#L649) · [复现与验收](../../s-triage/scripts/d1_bug179_repro.py)
@@ -625,6 +728,10 @@
 
 ### BUG-098 | P1 | 深矿道连续上岸未脱险，仍反复尝试高岸沿 | Slice B（守卫与水域撤离）+ Slice A（DFS 湿路入口）| 状态: REOPENED（W33）
 
+- **W49 后集成候选齐备。** OB4 EP03 两笔同为五格氧，一笔近岸确实登岸，一笔追约 14m 远岸后开始溺伤。B `892d207` 在深处、沉头且至多五氧时只选 3.5m 内实读岸位，保上浮和可达气穴；A `b04a572` 停止已经接液的上行施工。两件已进 `449a147`，实载验零远岸和近岸实登。 [五氧近岸组](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-040319-144838.events.jsonl#L305) · [五氧远岸组](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-040319-144838.events.jsonl#L531) · [候选水域回归](../tests/guardian/test_deep_shore.py) · [停止施工对照](../tests/mining/test_climb_footing.py)
+
+- **W49 OB1 EP06 低位湿井仍溺死。** 先是爬升施工途中窒息，`unstick_in_wall` 6.517s 过限；浮水再耗 4.030s，接两条距当前位置约 22m 的岸沿，5.962s／4.086s 都未到岸。第二条后停在 [32959.3,16.2,−20008.1]、12 HP，后四次确认原位 `deep_shore_unconfirmed`，HP 9→7→5→3。第五次续派中重生，原生明确溺死，独盘空。集成已含 `27bfd7f` 的上方气穴探测。公开回执未区分气穴未探、无可达格和读预算，缺现场头脚格和氧量，验下一次受阻是否确实改策略并保正例。 [窒息脱困超时](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041916-027408.events.jsonl#L192) · [两段岸沿](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041916-027408.events.jsonl#L198) · [第二段后 12HP](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041916-027408.events.jsonl#L206) · [第四次原位](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041916-027408.events.jsonl#L246) · [明确死因](../runs/l1_w49_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-041916-027408.events.jsonl#L259) · [气穴入口](../src/mc_agent/skills/combat_env/water_shore.py#L486)
+
 - **W48 裸装 OB4 EP21 地表低氧脱险，B 27bfd7f 待合入。** 首次上浮后追 Y64 岸沿，4.023s 后仍湿、Y61.2、HP0.17，随后明确溺死。现场缺逐格水下地形。D1 复跑生产入口，W48 df4b679 的 Y61 零氧和四气泡对照均错过一格外更高的已验证气腔，18 个对照中 8 个未出现候选应有的动作序列。候选模块 24 项通过，覆盖实水柱先横移再上浮、石顶／岩浆拒绝及漂移／换命后不继续上浮。交 Integrator 合入后按同型低氧路线和独立可呼吸状态复验。 [4.023s 仍湿](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_4_bare_50m/20261123-234306-828827.events.jsonl#L9) · [末拍状态](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_4_bare_50m/20261123-234306-828827.events.jsonl#L10) · [原生连续溺伤](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_4_bare_50m/20261123-234306-828827.events.jsonl#L13) · [明确溺死](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_4_bare_50m/20261123-234306-828827.events.jsonl#L23) · [候选气腔探测](../../s-combat/src/mc_agent/skills/combat_env/water_shore.py#L492) · [Y61 与换命对照](../../s-combat/tests/guardian/test_water_02.py#L571)
 
 - **W33 HY4 bare EP06 `090057-103080`。** DFS 湿位被安全门拦，随后低氧抢占。从首次显式上岸到死亡回执约 43.9s，8 次同命离水均未确认干地，第 9 次结束时已经换命。多次目标 Y19，实际多停在 Y16.1–16.2，出现 `shore_lip_stalled`、`move_to_shore_failed`，临死前 HP14.83→4.83，随后在 [381028.4,16.2,373974.7] 溺死。L178 库存还保两粗铁。原迹缺完整局部流场和脚头支撑，无法预断安全出路。验前一次高岸实试失败后有界更换确证出口或保可呼吸层，剩氧与 HP 继续下降时不可只回到同类岸沿。保换命停止和无安全路线零盲写。 [水险拦截](../runs/l1_w33_8bare_4combat_4scenarios_20261123/hy_5e_4_bare_30m/20261123-090057-103080.events.jsonl#L114) · [高岸仍湿](../runs/l1_w33_8bare_4combat_4scenarios_20261123/hy_5e_4_bare_30m/20261123-090057-103080.events.jsonl#L139) · [最后一次前只余 4.83HP](../runs/l1_w33_8bare_4combat_4scenarios_20261123/hy_5e_4_bare_30m/20261123-090057-103080.events.jsonl#L198) · [溺死](../runs/l1_w33_8bare_4combat_4scenarios_20261123/hy_5e_4_bare_30m/20261123-090057-103080.events.jsonl#L211) · [岸沿动作选择](../src/mc_agent/skills/combat_env/water_shore.py#L604) · [历史票](archive/BUG_BOARD_ARCHIVE.md#bug-098--p1--地下矿道遇水引发-water_surface-小脑连环抢占11-次--状态-fixed2026-11-2260s内连续2次地下遇水强撤离指令--mine_blocks-隔墙封水)
@@ -640,6 +747,12 @@
 - **B `a58212b` 已合 `20101e7`，W34 待同类暴露。** 两个真实入口读新鲜冻伤与粉雪接触，短撤前复核同命和危险，落脚后再独立验离格与支撑。D1 独立跑粉雪模块 25 项过。W33 起跑早于候选，保持 OPEN 等同类现场停伤。 [粉雪测试](../../s-combat/tests/guardian/test_powder_snow.py)
 
 ### BUG-093 | P0 | 临时工位占同层撤退格，炉账已结仍挡路 | Slice C（工位选位、回收）+ Slice A（矿道回返）| 状态: OPEN（W48 低层实载复发）
+
+- **W52 HY2 EP07 有正常回收对照。** 在 Y27 进入探钻时，DFS 明确回收前集 `[-5059,27,-7653]` 的空炉，回执 `removed=true/recovered=1`。同集在 Y−27 制钻靴，临时台 `[-5108,-27,-7662]` 也回已移除、实取一，制靴前后独盘均持一台。P0 继续等同路实际回撤以及前集失回执的对照。 [炉回收](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-065158-297355.events.jsonl#L43) · [临时台回收](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-065158-297355.events.jsonl#L177) · [后盘](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-065158-297355.events.jsonl#L224)
+
+- **D1 四组真实炉回收入口复放。** 设置同坐标空炉、实拆实入包但回复超时，原码返回 `cleanup_unconfirmed`；第二笔读到空气，只从临时炉集合丢坐标，记忆仍有一个已不存在的炉。正常拆收清记忆，超时且首笔没拆时第二笔正常拆，并保炉中仍有成品时零拆。最小验收要求同命确认原格为空后清旧炉记忆，保留其他方块及未确认态，不从消失推定拾取。 [四组夹具](../../s-triage/scripts/d1_furnace_reclaim_repro.py) · [二次读块分支](../src/mc_agent/skills/macro/smelting.py#L574)
+
+- **W52 HY2 EP05 同炉取齐，清理回执与下一盘分离。** Y22 的炉 `[-5032,22,-7647]` 实取 3＋1＋2＋1 锭，末炉三槽空。L451 下一笔 DFS 的空炉清理回 `cleanup_unconfirmed/removed=false/recovered=0`，L469 独立背包新增一炉，两笔之间无其他写工具。当前原迹没有该格的后续实块读，无法确认炉方块移除时点或判断堵路。请 C 核清理已生效但回复超时时的同命块／包复读，保留活炉、未确定态和真实阻塞的区分。 [末次取货](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-064219-661819.events.jsonl#L424) · [清理未确认](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-064219-661819.events.jsonl#L451) · [独盘一炉](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-064219-661819.events.jsonl#L469) · [超时分支](../src/mc_agent/skills/macro/smelting.py#L593)
 
 - **集成进度与 C 的独立复验。** A `8472f80` 已进入 `1f57054` 所在集成线，晚于 W48。C `ce5887c` 仍在 Slice C，D1 复跑临时台、已记侧龛和摆位三个模块 44 项过。C 用方块与包差确认临台，后续安全回收；单出口无安全位时零放，现成台、换命换维、忙、炉与站在台上均保护。请 Integrator 同验两个后续回收入口在同一坐标的写入有界及一次实际回包。 [C 确认及回收](../../s-skills/src/mc_agent/skills/macro/workbench.py#L565) · [C 十一组夹具](../../s-skills/tests/skills/test_mining_workbench_cleanup.py#L17)
 
@@ -755,6 +868,14 @@
 
 - **最小修复与验收。** 采石仍选石镐，保住已有盾副手，钻石等硬矿按矿种用实读的主手高阶镐。另覆盖历史库存中铁镐已卡副手时的显式换回。用盾副手＋两把镐复放 W29 槽态，核两片交还后槽位、防护能力、主手选镐、同命及装备失败读取，再验副手空的已有正例。 [DFS 副手写入](../src/mc_agent/skills/mining/navigation.py#L370) · [通用装备入口](../src/mc_agent/harness/mc_tools/actions.py#L701)
 ### BUG-164 | P0 | `mine_dfs` 0 矿切片占 62.7%（8,008s），其中 67.1% 耗在下井过慢（86s 仅降 23 格）与卡在目标层上方 10+ 格下不去 | Slice A（`skills/mining/`）| 状态: OPEN（W22–W24 32 份 `bare` 量化实证）
+
+- **W52 HY2 EP07 四钻、制靴、独盘实穿。** 从 Y27 下到 Y−27，前三片合计 175.615 工具秒，第三片实破四钻格、同片净入四；随后的独盘确认四散钻，真做并穿钻靴，课获 75 分。1.37 钻／工具分钟对应这次到首四钻的链。顺采两片 127.469 工具秒，零追加钻，末盘仍穿靴，末次脚位 Y−46，未确认出洞。起包两把铁镐，到第一次 Y<0 的独盘旧镐已用 238 耐久、只余 12，不能用此轨迹验深层“双足耐久铁镐”提速。 [首次下到负层](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-065158-297355.events.jsonl#L57) · [实入四钻](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-065158-297355.events.jsonl#L139) · [实制靴](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-065158-297355.events.jsonl#L177) · [末盘实穿](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-065158-297355.events.jsonl#L263)
+
+- **A `2137531` 独立复跑 D1 十组全过，待合。** 两把足耐久铁镐时，纯深板岩的有／无木镐两组及首钻矿后岩格，都实际用铁镐并保副手盾；单铁镐、备镐恰余 30、正 Y 保原石镐。四组近层续探对照也通过。W52 尚未加载此候选，提速仍待真负深度加双铁镐的实载。 [D1 十组](../../s-triage/scripts/d1_deep_diamond_repro.py) · [A 候选备镐测试](../../s-mining/tests/mining/test_corridor_pickaxe.py)
+
+- **D1 离线夹具和 W52 实载。** 6 组阶梯验实际破格用镐，3 组在两把足耐久铁镐齐备时未用铁镐破岩。另 4 组续探确认，Y−49 干燥侧邻钻矿能原地实入 1 钻，水路已放弃、过多停滞或距离目标层太远均零破格。W52 已包含该代码，等实际深层和两铁镐库存同现再量速度。 [十组回放](../../s-triage/scripts/d1_deep_diamond_repro.py) · [W52 actor 指纹](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-063250-850079.events.jsonl#L1)
+
+- **`80dd1c6` 深层快镐需复核。** Y−49，盾在副手，两把各 200 耐久的铁镐加石镐，三块纯深板岩仍走石镐。有木镐时，期望提速的路径改为三块皆用木镐；同型关闭 `prefer_fast` 则选石镐。若首块是钻矿，实用铁镐采矿，但后两块岩石仍换回石镐。源码快镐参数只关闭优先石镐，通用排序仍按低档先行，矿后的岩石复选缺同一档位策略。请 A／Integrator 验真正高速镐、备镐耐久和保盾，继续保护单铁镐或备用仅剩 30 耐久时的原优先级。W51 实载早于此。 [快镐入参](../src/mc_agent/skills/mining/navigation.py#L336) · [低档排序](../src/mc_agent/skills/mining/_base.py#L810) · [矿后复选](../src/mc_agent/skills/mining/vein_extract.py#L596)
 
 - **A 664966f 候选已独立复跑，待合及实载。** 本命相同落脚的反复首 dig 超时在第二片开始回 time_slice、显式重规划，首片真实换位、落点继续降深、真实破格及目标拾取保留进展。剩余足够时间时补有界同命库存读，拾取对照实收一粗铁，无初盘／余时不足／复读失败标净增未知，换命停止。基线十组相关对照八个不符、两个通过，候选高层下降模块 23 项通过。实载需对照 W48 OB5 的同四片、以及 HY7 真降深后原参出钻。 [同落点与换落点](../../s-mining/tests/mining/test_high_layer_descent.py#L67) · [库存及换命](../../s-mining/tests/mining/test_high_layer_descent.py#L108)
 
@@ -921,6 +1042,14 @@
 
 ### BUG-141 | P0 | `shiny_gear` 下潜 `mc_skill_mine_dfs` 86s 切片内静默死亡（`sr=not_ready`），Guardian `acts=[]` 未出手 | Slice B（Guardian）+ Slice A（采矿）| 状态: OPEN
 
+- **W52 HY7 EP07 深层箭伤正例为抢占触发，装备仍损失。** 六片钻向明确无钻，顺路先后实入三及九粗铁。第六片在 Y−32.4 因骷髅 `combat_timeout` 停住，随后 Y−33 两笔实读 HP6、2，两次退路均 `no_safe_retreat`，掩体动作失败，最后箭死，重生包空并触发丢镐门。请 B 继续验片内抢占后的落脚、防护和零重复失败，低血量开挖门另验。 [九份粗铁](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-065612-547666.events.jsonl#L136) · [骷髅抢占](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-065612-547666.events.jsonl#L289) · [2 HP 防护失败](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-065612-547666.events.jsonl#L316) · [明确死亡](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-065612-547666.events.jsonl#L329)
+
+- **A `ef13266` 低血量探矿门，D1 独立复验。** Y23 原入口回放中，旧集成在 3.667 HP 持盾与 4.0 HP 两组仍实收一钻。候选按当拍读数返回 `critical_health`，只发状态读，零挖放移动，保副手盾。4.1 HP 仍实收一钻、3.667 HP 仍可走已记路线回井。三个相关模块 136 项通过，待合。该门拦开挖，OB4 的真实开钻血量与挖矿中箭伤抢占仍待实载复验。 [四组真入口](../../s-mining/tests/mining/test_step_confirmation.py#L12) · [保护门](../../s-mining/src/mc_agent/skills/mining/runner.py#L826)
+
+- **W52 OB4 EP07 已持盾、铁镐，首个探钻片仍箭死。** 进集时 Guardian 已举盾、实退 2.26m 和 7.17m，天然掩体未达。末条开钻前已确认箭伤血量 3.7，之后没有更新的血量样本。35.719s 从 Y23 派 DFS，7.188s 回 `life_changed`、零破格，确认箭死于 Y19。L157 重生后实盘空，L158 `lost_iron_pickaxe` 门触发。请 B／A 核同一箭线、末拍血量和开钻前复读，以及采矿中是否保住举盾或触发抢占。 [末拍箭伤](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-064902-748589.events.jsonl#L36) · [首钻片换命](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-064902-748589.events.jsonl#L111) · [明确箭死](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-064902-748589.events.jsonl#L112) · [丢镐门](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-064902-748589.events.jsonl#L158)
+
+- **A `6403e86` 落砂候选离线过，待合。** 相同四组回放，集成旧版在持续悬空或被推离后仍再发一次挖掘和移动，稳定、短跳也没有预期的脚位复查。候选在持续悬空与偏位两组零后续写入，稳定和短跳落稳两组完成一阶。D1 独立复跑脚位及矿脉三模块 141 项通过。此候选覆盖落砂续破，W52 报告的箭伤链仍待单验。 [四组候选](../../s-mining/tests/mining/test_step_confirmation.py#L258) · [派发前复查](../../s-mining/src/mc_agent/skills/mining/vein_extract.py#L668)
+
 - **W48 HY3 EP06 丢镐门的实机正例。** 这次探钻走到约 Y−19 后触发守卫，回撤后明确箭死。重生后只读盘点已经无铁镐，紧随 `episode.gate` 的 `lost_iron_pickaxe` 明确结束旧钻课。原迹验证找钻的旧门能触发；BUG-201 的夜间备铁仍要单独验空包装备前提与工具派发前时序。 [回撤时受击抢占](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_3_bare_50m/20261123-232245-281989.events.jsonl#L453) · [原生箭死](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_3_bare_50m/20261123-232245-281989.events.jsonl#L499) · [独盘无铁镐](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_3_bare_50m/20261123-232245-281989.events.jsonl#L518) · [丢镐终止](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_3_bare_50m/20261123-232245-281989.events.jsonl#L519) · [已有钻课程门](../src/mc_agent/harness/curriculum.py#L2802)
 
 - **A `aa46e0c` 上行开挖守位离线对照。** 模拟 Y26 干燥回撤，`88be28b` 在起步悬空和第一阶后失稳均继续发 `dig`、`move_to`。候选两组零悬空写入，分别回 `not_grounded` 与施工尝试 0／1；短暂浮空组落稳后完成两格，基线该正例也通过。D1 回撤、掉落与新守位四模块共 191 项通过。等待实载。该子项覆盖 `climb_out` 的新开挖，原 W16 下潜死因及实际出地表继续单验。 [真实爬出夹具](../../s-mining/tests/mining/test_climb_footing.py#L11) · [派发前守位](../../s-mining/src/mc_agent/skills/mining/climb_drops.py#L521) · [有界等落](../../s-mining/src/mc_agent/skills/mining/climb_drops.py#L550)
@@ -968,6 +1097,10 @@
 ---
 
 ### BUG-152 | P0 | W19 裸装临死前多次生成请求无工具派发，撤退与掩体重复失败 | Slice B（Guardian）+ Integrator | 状态: OPEN
+
+- **W50 木装 OB3 两次预警零撤后落地。** EP10 近骷髅与 EP12 近僵尸都在悬空时 `unsafe_landing`、零位移。下一守卫读分别晚 14.9／16.5ms，已干地着地、无举盾。B `7f2d640` 在确认同命、同一近敌和着地后有界重探一次。D1 原集成的七组当前夹具有六组未匹配，候选模块 42 过。候选晚于 W50 启动，待实载确认近退。 [EP10](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_nju_ob_3_combat_wood_30m/20261124-050806-821775.events.jsonl#L49) · [EP12](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_nju_ob_3_combat_wood_30m/20261124-051051-412008.events.jsonl#L49) · [候选模块](../../s-combat/tests/guardian/test_retreat_handoff.py)
+
+- **W50 GLM HY8 EP03，短撤后着地仍低血。** 第一腿实撤 2.25m 后因脚位变化中止，再读为同处、干地着地、2.38 HP、盾仍举。后续另一腿实撤 8.42m，再读 0.62 HP，最终确认近战死。原迹缺第一腿末拍追兵距离和视线。B `3e9b6f2` 对已确认位移的中止复用回面对准，只在同命干地、仍举盾且可确认近敌时派发。D1 原集成同组 11 过／2 未触发回面，候选模块 87 过。候选晚于 W50 开波，待实载。 [实撤中止](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_8_combat_iron_30m/20261124-045752-438665.events.jsonl#L132) · [着地仍举盾](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_8_combat_iron_30m/20261124-045752-438665.events.jsonl#L133) · [后续真撤](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_8_combat_iron_30m/20261124-045752-438665.events.jsonl#L143) · [明确死亡](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_8_combat_iron_30m/20261124-045752-438665.events.jsonl#L157) · [回归模块](../../s-combat/tests/guardian/test_retreat_cover_03.py)
 
 - **W48 OB1 EP05，低血近箭接管候选 `58ed090`。** Y13 撤回拒绝后，骷髅距约 0.7m、HP1.67，无盾、主手 62 圆石。守卫只做了零位移撤退，49ms 后派模型，约 2.24s 后守卫已见死亡，原生明确箭死。D1 以相同八组真边界和控制器对照，W48 基线三种低血新箭伤未进入掩体复核，五个保护对照过。候选八组全过，只在有可靠当前射手可供复核时补入箭伤语义。原迹缺射手逐格地形，能否找到和完成掩体待实载验。 [撤回拒绝](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_1_bare_50m/20261123-231541-050535.events.jsonl#L147) · [零撤](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_1_bare_50m/20261123-231541-050535.events.jsonl#L149) · [真实箭死](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/nju_ob_1_bare_50m/20261123-231541-050535.events.jsonl#L161) · [八组回放](../../s-combat/tests/guardian/test_combat_04.py#L9)
 
@@ -1044,6 +1177,26 @@
 - **W28。** 弓箭和窄巷训练都公布最多 99 集，EP01 的 `kill_a_mob` 均真实达成。弓箭 EP02 切到 `bootstrap_stone_age`，窄巷 EP02 切到 `bootstrap_iron_age`。当前重置挂在 episode 结束事件，实机两槽未见轮次重置；选课先读旧已完成成就便把 focus 余量置零。将补给、撤成就、近锚安全实读置于下一轮读 frontier 前。验 EP02 仍是专项、上一轮成就已撤销、本轮才重新实杀；不能纠正时有界退出，不计训练成功。 [弓首轮](../runs/l1_w28_11bare_4combat_20261123/hy_5e_11_combat_bow_30m/curriculum-20261123-055542-845778.json#L24) · [弓次轮](../runs/l1_w28_11bare_4combat_20261123/hy_5e_11_combat_bow_30m/curriculum-20261123-055542-845778.json#L39) · [窄巷次轮](../runs/l1_w28_11bare_4combat_20261123/hy_5e_12_combat_tunnel_30m/curriculum-20261123-055542-596490.json#L41) · [焦点选课](../scripts/l3_wild_endurance_runner.py#L3244) · [旧重置入口](../scripts/l3_wild_endurance_runner.py#L3820)
 
 ### BUG-029 | P1 | 清包抛弃的圆石在原位短窗内回到库存 | Slice C（`skills/macro/inventory_station.py`）| 状态: REOPENED（W48 实测清包回涨）
+
+- **C `009b5ac`，D1 独立回放 4/4 通过。** 14 空位时，有／无过滤均零丢弃、一笔接近、一煤净入、圆石仍 262。只剩 0.1s 时两组均在派动或丢弃前拒绝。候选本身的满包、回吸及预算夹具另验 5/5。候选待合，已核 W51 与 W52 实载均无此改动。 [D1 四组](../../s-triage/scripts/d1_w51_collect_repro.py) · [C 五组](../../s-skills/tests/skills/test_collect_drops_retention.py)
+
+- **W51 HY7 拾取前丢七十，工具又记七十入包。** EP07 前一笔矿后有 14 空位，因无安全离位未丢。紧接无物品过滤的公开拾取，真实 23.838s，记 `auto_dropped` 64＋6 圆石，`gained` 一煤和 70 圆石，回执总包 262。三次显式接近都只针对煤；缺落地丢弃实体 ID，无法将被吸的圆石逐堆连回先前丢弃。C 检查拾取通用入口的容量前置，有空位时勿为留存上限原地丢，拾取按前后实包核新增，并补无过滤入口的 actor 截止保护。 [前一笔有空位](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-061143-895202.events.jsonl#L63) · [丢弃和包差同笔](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-061143-895202.events.jsonl#L86) · [拾取前清包源码](../src/mc_agent/skills/macro/gather.py#L463) · [公开入口预算](../src/mc_agent/harness/mc_tools/skills_bridge.py#L563)
+
+- **D1 同入口四组回放及终包门修正。** 有／无物品过滤，两种在 14 空位时都实派丢弃 64＋6，模拟随接近煤被动吸回。无过滤把 70 计作新拾取，两组前后实际圆石总量均为 262。只余 0.1s 时，有过滤零移动，未过滤仍丢弃和实移动。W51 早段七份未入场终档没有库存证据，D1 超储量显示 `PENDING (0/10)`；W50 16 个有效库存仍有两槽超储量。 [实机一笔拾取](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-061143-895202.events.jsonl#L86) · [四组真入口夹具](../../s-triage/scripts/d1_w51_collect_repro.py) · [库存覆盖门](../../s-triage/scripts/d1_acceptance.py#L264)
+
+- **W51 OB1 有超储量但未达铁配额的对照。** EP04 本片目标六粗铁、明确只入五，仍丢 21 圆石并实移出 3.8m；独盘 192 圆石、16 空位。后三笔阶梯合计另破 24 格，再独盘 214 圆石、15 空位。两笔阶梯另各放一圆石，三笔回井均零破格。新增 22 与新破 24 格皆产一圆石、扣掉两块放置的上界一致。原迹没有逐格材质与拾取，暂无法把任何一份确认为该批回吸。铁配额达成后的留包门只在 `quota_reached` 启用，仍待同配额＋超储量实测。 [丢弃和实离](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-060738-447762.events.jsonl#L70) · [离位独盘](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-060738-447762.events.jsonl#L83) · [续工独盘](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-060738-447762.events.jsonl#L234)
+
+- **W51 OB1 首个同炉对照。** EP02 铁向真收三粗铁，井下首炉因无登记站位拒绝。EP03 前置记零取锭，actor 实见炉出三锭，取齐后制成铁镐。取前独盘及制后回执的圆石均为 131，18 空位，取货链无新增丢弃回执。这组确认接续可取、取货后包量稳定；铁配额后超储量和安全箱仍待实载。 [真收三粗铁](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-055835-456833.events.jsonl#L226) · [炉窗三锭](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-060639-921667.events.jsonl#L88) · [取货](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-060639-921667.events.jsonl#L136) · [制镐回执](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_1_bare_50m/20261124-060639-921667.events.jsonl#L154)
+
+- **C `797e57c` 已合入 `6402eb6`。** W51 已见该指纹的 actor 启动，待同工具链实测。 铁配额实达时先尝试安全箱存，有空位且无安全箱则不落地。同步开炉／取货与分批开炉／取货只为容量清理。D1 在 W50 基线跑候选原夹具，铁达配额、同步、分批开炉、分批取货四组均因多余丢弃失败。C 三个模块 14 项通过，七铁继续实收。新波验，同一工具链保留实盘、炉位及清理前后箱增包减。 [三炉入口夹具](../../s-skills/tests/skills/test_smelt_retention.py) · [铁配额清包入口](../../s-skills/src/mc_agent/harness/mc_tools/skills_bridge.py) · [同步与分批熔炼](../../s-skills/src/mc_agent/skills/macro/smelting.py)
+
+- **W50 HY3 EP04，确认离位后回炉仍涨包。** 三次 DFS 各确认清出 47／108／134 圆石，末次从 [67030.5,15,28603.6] 实离约 3.9m。之后独盘主包 128＋副手 64＝192，西挖四石后为 196。余下只派熔炼与炉窗，熔炼回执另列 `auto_dropped` 64＋2，末独盘主包 258＋副手 64＝322，开巷后无新破格却涨 126。炉位 [67031,15,28603] 距最近丢弃起点约 0.78m，缺逐拍站位和掉落实体，无法分配回涨来源。请 C 验清理点及炉位／回程的回吸风险，续工独盘仍腾位；有可达安全箱时对账箱增和包减。 [最后一次离位](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L150) · [挖前独盘](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L167) · [四格后的总库存](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L224) · [炉位及丢弃回执](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L243) · [末独盘](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/20261124-051105-191906.events.jsonl#L436)
+
+- **W50 村庄 HY9 EP05 直接采块入口有空位对照。** 三笔 `mc_skill_mine_blocks` 真破 2／2／1 格、目标包差空。清包前的圆石与深板岩圆石合计 422／423／424、空位均 10，三笔均 `cleanup_space_available`，无丢弃或已清回执。与 DFS 清包分别记；续笔的包量未降到旧上限，同集缺外层独盘。仍待近满离位和安全箱实证。 [首笔](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_day2_village_30m/20261124-051352-885534.events.jsonl#L124) · [后两笔之一](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_9_day2_village_30m/20261124-051352-885534.events.jsonl#L302)
+
+- **W50 HY2 EP03 无安全离位的对照。** 五笔探查或回撤的清包回执均有 22 空位、`cleanup_no_safe_departure`，无已证丢弃或箱存。部分工具仍真挖或向上移位。此组验证了有空位且无可确认离位时不声称清包；近满、有安全箱和有安全离位仍待样本。 [首次](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-050541-370688.events.jsonl#L71) · [末次](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-050541-370688.events.jsonl#L227)
+
+- **C `0a3d674` 已合 `449a147`，旧 Harness 夹具由 `c2881b9` 一并对齐。** 采矿前去掉原地抛弃，矿后只记录经离位或容器对账的清包，单煤回涨只计一煤目标增量。D1 复跑七个新夹具及当前 Harness 单项均过，新 Harness 保留同组杂物／目标判定与 B 组跳拾实收。W50 已加载新包，待实盘。 [新夹具](../../s-skills/tests/skills/test_mine_blocks_retention.py#L20) · [当前 Harness 夹具](../tests/harness/test_agent_core_03.py#L109)
 
 - **六波箱存路径核对。** W43–W48 裸装 252 笔带 method 的清包回执，204 笔 `no_safe_storage`，47 笔 `drop_fallback`（15 笔标未确认），1 笔清包预算截止，无明确箱存成功。包含 20 笔回程禁止抛弃，W48 其中六笔仍有 12–27 空位。现成安全箱存已经可以跳过通路格、对账包减和箱增；合成清包走不同入口。D1 对箱存、挡路拒绝、首击回执丢失共 22 项通过。给 C 先复用合适箱位，验放箱不挡回撤、续工复盘、保工位材料，仍无安全箱位且有空格时按实际需求保留。 [W48 回程例](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/glm_hy_5e_1_bare_50m/20261123-233859-635792.events.jsonl#L106) · [双侧转移对账](../src/mc_agent/skills/macro/inventory_station.py#L429) · [合成独立清理入口](../src/mc_agent/skills/macro/crafting.py#L458) · [仓位对照](../tests/skills/test_gather_inventory_02.py#L505)
 
@@ -1293,6 +1446,8 @@
 
 ### BUG-103 | P1 | 包中已齐首 4 钻仍继续挖，未切到穿钻石靴 | Slice D2（课程）+ Slice A（DFS 回执）| 状态: OPEN
 
+- **W50 OB4 EP05 井下真穿与回收工作台。** 独盘三钻。旧站位两次补最后一颗都因脚位中断，朝南挖零格无安全地板，改走东向六格净入一钻、到四颗。11.088s 后在 Y−46 实耗四钻并穿脚槽，临时台移除且回收一个。顺采再实入一钻。随后两段真升 Y−49→−30 仍要求续爬，故课程 +75 与出洞分别计。 [三钻独盘](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-050619-007158.events.jsonl#L250) · [最后一钻](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-050619-007158.events.jsonl#L424) · [实穿与回台](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-050619-007158.events.jsonl#L456) · [末段仍地下](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-050619-007158.events.jsonl#L590)
+
 - **W48 GLM HY1 EP06 先装靴，再实入五钻。** 两片深探从 Y64 下到 Y8，合计约 172.5s，零钻。下一笔零派提示镐档不足，独盘无铁镐、六锭，用三锭换镐且实拆回备镐的台。之后在 Y−3／−4 破五钻矿、实入四钻，一颗有同实体路线拒绝回执。独盘四钻后在 Y−4 实穿，间隔 14.748s。后两片顺采实入 2＋3 钻，本集共九钻入包。制靴回执的另一个台位坐标有 `removed=true,recovered=0`，应分开验物品回包与格位是否清除。 [镐档拒绝](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/glm_hy_5e_1_bare_50m/20261123-232128-483752.events.jsonl#L168) · [新镐与首台回收](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/glm_hy_5e_1_bare_50m/20261123-232128-483752.events.jsonl#L199) · [五矿四入](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/glm_hy_5e_1_bare_50m/20261123-232128-483752.events.jsonl#L214) · [独盘四钻](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/glm_hy_5e_1_bare_50m/20261123-232128-483752.events.jsonl#L231) · [实装与第二张台](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/glm_hy_5e_1_bare_50m/20261123-232128-483752.events.jsonl#L248) · [顺采二](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/glm_hy_5e_1_bare_50m/20261123-232128-483752.events.jsonl#L281) · [再入三](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/glm_hy_5e_1_bare_50m/20261123-232128-483752.events.jsonl#L298) · [达标收尾](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/glm_hy_5e_1_bare_50m/20261123-232128-483752.events.jsonl#L301)
 
 - **W48 HY7 铁甲、盾、钻靴均留到 EP05 末盘，EP06 死后失装。** 下一课 `lava_bucket`，地下移动两次找路失败。隧道被近战抢占，守卫有多笔有效撤位与举盾，最终 Y−9 仍明确近战死。EP07 首个独立库存的副手、胸槽和脚槽全空，包内也无这三件。补记已验钻装的存续时段，后继课清空与 EP05 的课程达成分别保留。 [达标集末盘](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_7_bare_50m/20261123-231149-865336.events.jsonl#L394) · [下一课备桶](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_7_bare_50m/20261123-231842-777298.events.jsonl#L3) · [施工抢占](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_7_bare_50m/20261123-231842-777298.events.jsonl#L124) · [实举盾](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_7_bare_50m/20261123-231842-777298.events.jsonl#L181) · [最后实撤](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_7_bare_50m/20261123-231842-777298.events.jsonl#L203) · [原生死亡](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_7_bare_50m/20261123-231842-777298.events.jsonl#L218) · [下一集实盘失装](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_7_bare_50m/20261123-232032-337988.events.jsonl#L22)
@@ -1403,6 +1558,10 @@
 
 ### BUG-117 | P1 | 野外非 Day 1 主选址无安全林地时整槽无备用区域 | Slice D2（场景）+ Integrator（Runner／开波）| 状态: OPEN
 
+- **W52 九裸装均实入场，补验 `6136888` 的落地门。** W51 裸装 3/9 入场，六个未入场槽共 131 条未确认落地日志。W52 换了分区与锚点，九路均有 `entry verified` 和 actor 原迹，早段九槽未确认日志为 0，actor 指纹 `69b6da33fe6da7d0`。D1 取 W51 HY2 实际记录的末坐标，在模拟连续稳 Y 和脚下实石时，新门第 4 样本确认；空气及偏离整数 0.2 格均保持拒绝。脚位 Y70.98 已通过近整数判定，探针却读 Y69。离线对照一空一石时会放行应拒组、拒绝应放行组。请 D2／Integrator 将探针与近整数判定对齐层位并复验。旧选址夹具仍复现未确认归非干地，初选全拒后接备用区仍待。 [W52 HY2 入场](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/stdout.log#L3) · [W52 HY3 入场](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_3_bare_50m/stdout.log#L10) · [W51 HY2 末读](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/stdout.log#L1) · [探针源码](../scripts/l3_wild_endurance_runner.py#L268) · [五组离线](../../s-triage/scripts/d1_stationary_landing_repro.py)
+
+- **W51 六个裸装槽已有零集终档。** HY1、HY2、HY3、HY4、OB4、OB5 各耗尽 39 点，合计 234 拒。97 笔确认湿落点、131 笔归 `not_dry_overworld_ground`、4 笔无木、2 笔不稳。逐条对齐 131 笔 `Scene Survey`，最后读数均 `on_ground=false`、在服务半径内，spread 均回成功字样且状态读异常计零。不能把 131 笔判为地形已拒。当前先做干地判断才检查 `confirmed is None`；初次选择失败直接记零集，已勘验备用点逻辑在其后。请 D2 分开记落地未确认和确认后拒绝，并验初选耗尽时使用调度预留区。D1 真选择器离线复放 HY2 的 27 湿／12 未确认，并保同一模拟备用点干地准入、湿地拒绝。 [HY2 零集终档](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/wild-endurance-wild-20261124-054931.json) · [HY2 悬空回执](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/stdout.log#L1) · [OB5 末条拒绝](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_5_bare_50m/stdout.log#L27) · [确认与分桶](../scripts/l3_wild_endurance_runner.py#L466) · [三组离线回放](../../s-triage/scripts/d1_bug117_repro.py)
+
 - **W28 初次选址。** 已有 9 个裸装槽各耗尽 39 候选，351 次拒绝中 `not_dry_overworld_ground` 267、`wet_landing` 80、无木 2、地板不稳 2。另铁／木战斗训练槽各 39 全拒，弓和隧道训练实际用对角候补入场。早退槽按 0 集记，等活跃槽终档再作分母。 [HY5 裸装](../runs/l1_w28_11bare_4combat_20261123/glm_hy_5e_5_bare_30m/stdout.log#L2) · [HY3 裸装](../runs/l1_w28_11bare_4combat_20261123/hy_5e_3_bare_30m/stdout.log#L1) · [HY2 裸装](../runs/l1_w28_11bare_4combat_20261123/hy_5e_2_bare_30m/stdout.log#L1)
 
 - **W25 新边界。** 12 裸装槽里 6 槽耗尽 39 个候选。234 个拒绝中 `not_dry_overworld_ground` 135、`wet_landing` 88，合计 223。另 HY3 找到对角安全候选，但连续两次同 XZ 仍在预期 Y94 上方约 1.2 格且 `on_ground=false`，无候补、零集退出。4 个对角落点顺利开集，HY2 主点开集。另两个非裸装主世界课程仍限制 27 点，D2 正另补该范围。 [HY9 耗尽](../runs/l1_w25_bare_focus_20261123/hy_5e_9_bare_30m/stdout.log#L1) · [HY3 对角入点与验证](../runs/l1_w25_bare_focus_20261123/hy_5e_3_bare_30m/stdout.log#L3) · [HY3 终档](../runs/l1_w25_bare_focus_20261123/hy_5e_3_bare_30m/wild-endurance-wild-20261123-035424.json#L17) · [候选筛选](../scripts/l3_wild_endurance_runner.py#L442)
@@ -1440,6 +1599,8 @@
 ---
 
 ### BUG-120 | P1 | `bare` 选址接受红树林沼泽 + `harvest_logs`/`mine_blocks` 20 次 `no_drops_collected` 白挖 | Slice D2（选址）+ Slice C（采集）| 状态: OPEN
+
+- **W51 HY7 EP01，干地开局后采石掉进低层。** 先实收三木、实装木镐。首笔采石 33.4s、实破两格、零圆石；扫到下方两堆，拾取以高差约 5.2 格安全拒绝，尝试与位移均零。接着换南、北、东三阶，最低 Y60，含明确水下踏面和两次挖掘未确认，独盘仅一圆石，集末零石镐。原迹未将这一份圆石与先前任一掉落实体关联。保高差拒绝，验采石选点在动手前优先保可拾取落区。 [破两格零入](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-055017-159454.events.jsonl#L108) · [高差拒绝](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-055017-159454.events.jsonl#L150) · [低层水碍](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-055017-159454.events.jsonl#L229) · [独盘一圆石](../runs/l1_w51_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_7_bare_50m/20261124-055017-159454.events.jsonl#L269)
 
 - **C `35e5feb` 与 Integrator `341a39d` 已齐。** 原地寻路回执不进入 `moved_to`；无位移仍保留尝试、实体目标和失败字段，包差独立核对。D1 在最新合入分支定向 170 项通过，含旧夹具的两个参数；新波核原地、真位移和真实物品入包。 [旧夹具修订](../tests/test_pickup_outcomes.py#L44)
 
@@ -1517,6 +1678,8 @@
 
 ### BUG-157 | P1 | 裸装从找钻切到 Y16 找铁，旧待挖楼梯仍向钻层施工 | Slice A（DFS）+ Slice D2（课程）| 状态: OPEN
 
+- **W52 HY2 钻靴后换磁石课，同井找铁有正确的向上切层拒绝。** EP08 课前备磁石和指南针缺料，脚位 Y−48 的副线铁 DFS 目标有效值为 Y16，零破格，显式指示先回撤。同地重试被防重保护拦住。第一回井 `movement_not_confirmed` 但实际升到 Y−21，第二笔爬到 Y24 遇箭抢占；此时实盘仍穿钻靴，之后在 Y22 箭死，重生失靴，磁石未验证。请 D2／Integrator 核对这一交接阶段的已记回程与防护，保留 A 深层向上切换的拒派门。 [换层拒绝](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-065817-976409.events.jsonl#L126) · [回井实升](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-065817-976409.events.jsonl#L167) · [临死前实穿](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-065817-976409.events.jsonl#L206) · [原生箭死](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-065817-976409.events.jsonl#L242)
+
 - **A `017c96c` 候选复验，待实载。** D1 的 W48 基线同层两组复现 `layer_switch_upward_refused`，有高些的同层矿线也没有续；其余四组缺表征旧分支层位的回执。候选七组通过。Y7 同一 Y16 铁层的实读矿路可在原层续挖，存盘重载同样实收；旧矿、坏脚位、忙和实际从钻层切铁分别保留拒绝，并保旧回程边。A 的 `e6226b4` 另外通过干燥同高旁支实收铁的对照，水、缺支撑、移动后受伤或忙不再破放。三个矿模块共 73 项过，两候选均尚未进入 W48。 [W48 同参拒绝](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_2_bare_50m/20261123-230236-435490.events.jsonl#L106) · [七组同层与切层](../../s-mining/tests/mining/test_layer_switch_side_step.py#L13) · [同层旁支](../../s-mining/tests/mining/test_high_layer_descent.py#L170)
 
 - **W48 HY2 EP03 同一铁层继续请求被当作向上换层。** 两片铁 DFS 同为 Y16，共 171.911s，Y42→18→7，实入一粗铁。第二片回执仍提示继续 `explore`，原参重发却零破格回 `layer_switch_upward_refused`。公开树仍是 Y16，Y7 节点有待挖，矿簇代表从 Y11 更新到 Y10。源码同层请求也会经过待挖层和最新雷达的交叉检查，实际待挖目标层未写入原迹，具体淘汰分支尚需补字段。验同层续派能区分真实换层、路线重评和必须回撤，保留不安全回程保护。 [续挖提示](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_2_bare_50m/20261123-230236-435490.events.jsonl#L65) · [相同实参](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_2_bare_50m/20261123-230236-435490.events.jsonl#L105) · [拒绝回执](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_2_bare_50m/20261123-230236-435490.events.jsonl#L106) · [最终回井](../runs/l1_w48_beast_9bare50m_4combat_4scenarios_20261123/hy_5e_2_bare_50m/20261123-230236-435490.events.jsonl#L165) · [同层待挖复核](../src/mc_agent/skills/mining/runner.py#L884) · [待挖层筛选](../src/mc_agent/skills/mining/edges_branches.py#L849)
@@ -1542,7 +1705,13 @@
 - **机制、修复与验收。** `equip` 回 `missing_item` 时，换镐候选筛选覆盖了初始 `before`，随后仍用它计算包差。D1 用真实 `dig_level_tunnel`、替身库存始终铁镐／石镐各一，铁镐装备拒绝、石镐成功、前方砂砾零破格，得到 `gained.iron_pickaxe=1`；直接装备铁镐对照包差空。保留初始库存作为包差基线，另用过滤库存选替代镐。验收保留拒绝与回退，零破格和数量不变回空差额，真正拾取仍计入。 [初始快照](../src/mc_agent/skills/tunnel.py#L43) · [写错基线](../src/mc_agent/skills/tunnel.py#L114) · [包差回执](../src/mc_agent/skills/tunnel.py#L270)
 - **A `f275b74` 已合入 `f275b18`。** D1 独立跑隧道定向 **45 项全过**，含固定库存、旧镐装备拒绝和零破格的复现。W25 实载早于该合入，待下一波确认。 [回归夹具](../../s-mining/tests/mining/test_shaft_tunnel_02.py)
 
-### P2-52 | P2 | 深挖诊断把过门和重生再计为死亡 | Integrator（`scripts/analyze_wave_deep.py`）+ D1 验收 | 状态: D1 修复已提交，待合入
+### P2-52 | P2 | 深挖诊断把过门和重生再计为死亡 | Integrator（`scripts/analyze_wave_deep.py`）+ D1 验收 | 状态: D1 修复和离线验收完成，待 Integrator 合入
+
+- **W52 新增对账及重跑候选。** 17 槽旧深挖列 175 死，候选 135 明确死、135 重生、0 改连、175 条另列混合告警，四项与 Fleet 逐槽一致。补丁 `7bd3c86` 遇当前 Runner 参数拒绝时同时排除两个报告的旧成绩和旧轨迹，后续有效重跑恢复。三波回放 38 槽，10 项离线测试通过，对当前集成 `691dd2f` 合入预演无冲突，仍待 Integrator 合入。 [共享选择器](../../s-triage/.state/p2-52-candidate/scripts/fleet_lifecycle.py#L39) · [三组重跑](../../s-triage/.state/p2-52-candidate/tests/test_fleet_lifecycle.py#L151)
+
+- **D1 `fix/d1-p2-52` 更新至 `8d9b3f1`。** 深挖以当前终档关联的回放为准，重跑时排除旧集。W46 HY11 弓装在上一版修复后仍混读 20 集、5 死、5 重生、6 条混合告警。现按正式终档取 15 集、2 死、2 重生、2 条混合告警、0 改连，与 Fleet 一致。复放 r26、W17b、W21、W22、W24、W46、W48、W50 共 107 槽，四项生命周期逐槽一致。7 项专项通过，对当前 `6136888` 合入预演无冲突。 [W46 正式终档](../runs/l1_w46_beast_9bare_4combat_4scenarios_20261123/hy_5e_11_combat_bow_30m/wild-endurance-wild-20261123-211453.json) · [旧轮死亡](../runs/l1_w46_beast_9bare_4combat_4scenarios_20261123/hy_5e_11_combat_bow_30m/20261123-210835-896090.events.jsonl#L31) · [重跑 EP01 明确死亡](../runs/l1_w46_beast_9bare_4combat_4scenarios_20261123/hy_5e_11_combat_bow_30m/20261123-211507-210684.events.jsonl#L166) · [D1 复验](../../s-triage/docs/D1-r11-triage.md#4vd-p2-52-深挖按重跑终档取轨迹)
+
+- **W50 再验 `9c7c7bb`。** 17 份终档逐槽核对，集成深挖原版列 176 笔死亡，候选按 Fleet 口径为 126 死、126 重生、0 连接变化、176 条另列混合告警。四项均与 D1 原迹计数逐槽一致。集成 `6402eb6` 仍待合入此候选。 [D1 正式对账](../../s-triage/docs/D1-r11-triage.md#4uy-w50-正式收官铁向入包减半仅-ob4-带钻靴收尾)
 
 - **D1 `fix/d1-p2-52` 的 `9c7c7bb`。** 深挖直接复用 Fleet 的 BUG-063 计数器，保留明确死亡的原迹行、坐标和动作上下文。W24 **65→47**、W48 **134→110**、r26 **54→38**，三波 36 槽的死亡、重生、连接变化和混合告警逐槽与 Fleet 对齐。W24 HY12 L23 零死，GLM OB3 L70 留一笔、L75 零笔，L227 的另一次明确死亡仍保留。五项离线通过，可由 Integrator 合入。 [BUG-063 原夹具](../tests/fixtures/fleet_lifecycle_bug063.events.jsonl) · [第二次明确死亡](../runs/l1_w24_bare_focus_20261123/glm_nju_ob_3_bare_30m/20261123-033212-292177.events.jsonl#L227) · [D1 合入记录](../../s-triage/docs/D1-r11-triage.md#4um-d1-工单收尾深挖死亡口径分维账和回撤拾取)
 
@@ -1554,6 +1723,10 @@
 - 复查完整回执发现失败位于备炉的工作台阶段，原回执已有路径起止与清理坐标。阶段提示、台料及回收验收合并入 BUG-173。
 
 ### P2-54 | P2 | DFS 回撤丢掉拾取材料的所在切片，工具回执低估真产出 | Slice A（`skills/mining/`）+ D1 | 状态: OPEN
+
+- **W52 HY2 EP05 再证四份粗铁缺包差。** 起盘零粗铁，DFS 破四个铁矿格后回 `unsafe_stance`，无 `gained`，5.060s 后独盘四粗铁，期间无其他写工具。第二片再实入三，起炉前独盘七，后续同炉七锭全取，盾和剑用三锭、末盘四锭。中断片的入包缺口留在 P2-54，七份铁料闭环有独立实物验证。 [起盘](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-064219-661819.events.jsonl#L48) · [中断四格](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-064219-661819.events.jsonl#L73) · [独盘四粗铁](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-064219-661819.events.jsonl#L91) · [守位中断回执](../src/mc_agent/skills/mining/runner.py#L165)
+
+- **W50 OB4 EP05，成功课仍少报三钻。** 独盘零钻后，前四笔钻向均报目标净增零。第五笔实破四钻格后报 `unsafe_stance`，省掉包差和目标掉落字段，4.2824s 后独盘三钻，间隔无其他写工具。此窗可证共进三钻，不能按矿格或累计内部拾取数再加一次。第四颗由普通隧道的明确净增证明，顺采的一颗由下一笔 DFS 证明。D1 三组新回放验入包一、真零和换命，集成与 A 当前头均缺字段。 [三组新夹具](../../s-triage/scripts/d1_p2_54_repro.py#L88) · [挖前独盘](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-050619-007158.events.jsonl#L14) · [四格中断](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-050619-007158.events.jsonl#L237) · [三钻独盘](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/nju_ob_4_bare_50m/20261124-050619-007158.events.jsonl#L250) · [守位中断回执](../src/mc_agent/skills/mining/runner.py#L165)
 
 - **D1 交付可重复的六组验收。** 集成 `716941f` 用公开 `mine_dfs` 实跑爬升 Y26→28、回井 Y48→51，分别在路上模拟拾取一钻。独盘均从 0 到 1，无钻矿破格，两个回执都缺 `gained`。无掉落对照独盘仍为 0，末盘接口失败对照覆盖真实持有但本笔不可确认。请 A 按同命、同维前后实盘给净增，缺任一盘时明确未知，取得的沿途物资单列供验收。默认夹具要求修复后的回执，`--expect-current-gap` 可复现集成现状。 [六组夹具](../../s-triage/scripts/d1_p2_54_repro.py#L17) · [集成库存汇总入口](../src/mc_agent/skills/mining/runner.py#L134)
 
@@ -1591,3 +1764,153 @@
 - **C `851f5a8` 已合 `3e72da6`，晚于 W34 启动。** D1 同坐标独立重放，基线只给真破零包差，候选公开 `height_difference=3`、目标实体和安全复查提示，同样零移动、零材料变化。独立跑拾取与单块工具 79 项通过，待新的实载及同类场景。 [候选回归](../../s-skills/tests/skills/test_providers_misc_03.py#L383)
 - **W34 NJU OB4 EP02。** 从 Y69 挖 Y72 橡木，3.63s 后 `ok=true`、真破一格、`gained={}`、无拾取明细。接着制木板缺原木，独盘也只有旧一板；重复挖同格报空气。距第一次破木 124.46s，改用批量采木才确认 7 破／4 根入包，再用一根制成四板。本波没记录该次落物实体与去向。 [真破零入](../runs/l1_w34_9bare_4combat_4scenarios_20261123/nju_ob_4_bare_30m/20261123-093019-543991.events.jsonl#L233) · [独盘](../runs/l1_w34_9bare_4combat_4scenarios_20261123/nju_ob_4_bare_30m/20261123-093019-543991.events.jsonl#L277) · [后来实入四根](../runs/l1_w34_9bare_4combat_4scenarios_20261123/nju_ob_4_bare_30m/20261123-093019-543991.events.jsonl#L548)
 - **离线机制和验收。** 真实 `mc_dig` 用现场坐标和替身实体模拟同列高三格原木掉落。内部明确记录 `skipped.height_difference`、零挪步，公开只给真破与空包差。入口只保留有实际尝试或 error 的拾取回执。保留真破成功、实包差及安全门，对已识别的未入包目标给原因和有界改位提示。验高差、无安全路、着地实收、完全未见目标及明确不拾取。 [过滤条件](../src/mc_agent/harness/mc_tools/actions.py#L588) · [高差门](../src/mc_agent/skills/macro/gather.py#L352) · [D1 离线夹具](../../s-triage/scripts/d1_p2_55_repro.py)
+
+### P2-56 | P2 | 把木板当炉内原料时仍投料并等待无产出炉 | Slice C（`skills/macro/_base.py`、`smelting.py`） | 状态: OPEN
+
+- **W50 裸装 HY2 EP03。** `mc_skill_smelt(input_item="oak_planks",count=3,fuel_item="oak_planks")` 投入原料槽 3、燃料槽 2，48.09s 后成品 0、未燃。返回的下一步仍提示取 output。两次复读后取货返回 `no_output`，最后从原料与燃料槽取回五板。W43–W50 截点观察的 343 笔配对熔炼中，一笔木板作原料。 [投料阻断](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-050541-370688.events.jsonl#L390) · [实读炉窗停火](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-050541-370688.events.jsonl#L417) · [成品空](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-050541-370688.events.jsonl#L477) · [取回两槽](../runs/l1_w50_beast_9bare50m_4combat_4scenarios_20261124/hy_5e_2_bare_50m/20261124-050541-370688.events.jsonl#L538)
+- **定位与验收。** 同步和分批启动共用输入验证，当前只快速拒 `coal`。输入名缺于有限配方表仍会透传。D1 真实公开同步工具在离线炉中复现原料 3／燃料 2／零输出；同一槽用木板烧粗铁仍实取三锭。对已知基础游戏仅当燃料的木板自投料前返回 `not_smeltable`，保合法燃料和原木制木炭流程，也保现有配方扩展。验同步和异步均零投料、原木真实回货、木板作铁矿燃料仍可用。 [共用验证](../src/mc_agent/skills/macro/_base.py#L1160) · [同步投料](../src/mc_agent/skills/macro/smelting.py#L1027) · [D1 公开工具夹具](../../s-triage/scripts/d1_smelt_plank_input_repro.py#L14)
+
+### P2-57 | P2 | 异步熔炼启动把计划投料当已入炉，加燃料失败还丢已投明细 | Slice C（`skills/macro/smelting.py`）+ Integrator（课程炉务） | 状态: OPEN
+
+- **现场触发。** W52 GLM HY6 磁石 EP07 登记 `fjob-1`，单炉计划 12 圆石、预计 125s，暂停时零 actor。约 99s 后整槽截止，正式终包无石头及石砖，未见本单取炉。现场只存登记摘要，缺炉窗投取回执，实际入炉数未知。 [开炉摘要](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_6_midgame_30m/20261124-070121-581905.json#L24) · [正式终档](../runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/glm_hy_5e_6_midgame_30m/wild-endurance-wild-20261124-063248.json#L48)
+- **离线已复现。** 真实异步技能与真实炉务账本在 `done=[]`、省略 `done` 且零转移时都登记 12 石在途；实投 6 圆石和一煤也登记 12，预计 125s。另一路投入 12 圆石后煤槽拒绝，有 `error.done` 明确第一步已实投，技能仅留计划量及错误，接续方收不到已投明细。 [六组夹具](../../s-triage/scripts/d1_smelt_start_transfer_repro.py#L15) · [窗口派发与异常](../src/mc_agent/skills/macro/smelting.py#L176) · [入账](../src/mc_agent/skills/macro/smelting.py#L197) · [课程使用计划量](../src/mc_agent/skills/ensure.py#L1138)
+- **验收。** 按每炉已确认原料、燃料和真实就绪估算登记；无投料证据时核炉窗或同窗实包，零实投没有在途产物。保留上一笔已投但尚未点燃的炉位和完成步，续拿或补燃料可核对且不重复投料。验零实投、实投一半、足量、缺 `done` 但独立炉窗证明足量、燃料槽拒绝。集间登记的数量取确认量，收官时在途与实收分列。
+
+
+### BUG-222 | P0 | `bare` 未完成 `iron_tools`/`shiny_gear` 时被强行拉去 `island_recon_sweep` 与 `husbandry/*`，地上地下反复拉扯 | Slice D2（`harness/curriculum.py`） | 状态: OPEN
+
+- **W52 实机证据（8/9 槽中招，唯一未中招的 `hy_5e_2` 拿 120 分）**：
+  - `runs/l1_w52_beast_9bare50m_4combat_4scenarios_20261124/` 全部 148 集中，`island_recon_sweep` 占 **8 集（8/8 `limit_reached`）**、`husbandry/breed_an_animal` 占 **4 集（4/4 `limit_reached`）**、`husbandry/ride_a_boat_with_a_goat` 占 **3 集（0 分）**。
+  - 典型灾难：`nju_ob_1_bare_50m` 在铁镐尚未做出且身处地下 `y=53..63` 时，Ep 9 被派去造船找山羊、Ep 10 被派去繁殖动物、Ep 15 被派去 `island_recon_sweep`（地下反复 `mc_move_to` `path_not_found`）、Ep 16 再次被派去 `breed_an_animal`（地下隔着泥土找地表动物，5 次 `path_not_found` + `tunnel` + `staircase` 耗光配额）。
+- **定位与验收**：当 `bootstrap_iron_age` 失败进入冷却后，兜底选课放行了地表巡岛和畜牧目标。验收：在 `iron_tools` / `shiny_gear` 完成前硬禁 `island_recon_sweep` 与全部 `husbandry/*`；且在地下（`y < 55` 或未确认地表）严禁派发地表动物/巡岛目标。
+
+### BUG-223 | P0 | 1×2 矿道 `no_safe_utility_position` 形成熔炉/工作台双死锁，单槽连续 4 集烧光配额 | Slice C（`skills/macro/workbench.py`、`smelting.py`） | 状态: OPEN（提示文案已于 `691dd2f` 初步缓解，需根治）
+
+- **W52 实机证据（`nju_ob_1_bare_50m` Ep 6 / Ep 13 / Ep 14 / Ep 18）**：
+  - Ep 6：被“请到带侧龛的拓宽处放置”误导，连续 14 轮调用 `mc_skill_tunnel` 瞎扩路找不存在的侧龛，最终对着实心石头 `mc_place` 触发 `limit_reached`。
+  - Ep 13：背包已有足够粗铁+铁锭（`raw_iron=2, iron_ingot=1`），在 `y=53` 单集连调 7 次 `mc_skill_smelt` 全部报 `no_safe_utility_position`，反复 `staircase up` / `pillar` / `tunnel` 仍死锁。
+  - Ep 14：模型手动 `mc_dig([-2985, 53, 10103])` 挖出 1 格高墙龛后，仍因 `_corridor_side_recesses` 要求 `dy=0` 与 `dy=1` 两格全空而继续报 `no_safe_utility_position`；再调 `mc_skill_craft_gear('furnace')` 需先放工作台，又因同一限制报 `no_safe_utility_position`，彻底死锁。
+- **定位与验收**：`_corridor_side_recesses` 要求 2 格高全空侧龛且拒绝在 1×2 矿道自动开 1 格侧龛。验收：1 格高带实心底面的墙龛应允许直接放工作台/熔炉（不阻塞通道），或提供原子“挖 1 格侧龛+放置”路径打破死锁。
+
+### BUG-224 | P1 | 背包已有 `iron_ingot` 时课程仍连续派发 `minecraft:story/smelt_iron` 空转集 | Slice D2（`harness/curriculum.py`） | 状态: OPEN
+
+- **W52 实机证据**：`nju_ob_1_bare_50m` Ep 7、Ep 8 连续两集派发 `minecraft:story/smelt_iron`，两集均因背包已有 `iron_ingot x1` 被模型首轮直接回答“已解锁无需操作”空转结束（W52 全波 `story/smelt_iron` 共派 5 集）。
+- **定位与验收**：派发 `minecraft:story/smelt_iron` 前未同时核验背包已有 `iron_ingot` / 已达成就态，需在选课门控中直接跳过已持有铁锭的场景。
+
+### BUG-225 | P1 | W52 `bare_50m` 总死亡飙升至 53 次（均 6 次/槽），频繁掉镐退回 `bootstrap_stone_age`（39 集） | Slice B（防御）+ Slice D2（课程） | 状态: OPEN
+
+- **W52 实机证据**：W52 9×`bare_50m` 总死亡 **53 次**（对比 W48 36 / W49 31 / W50 37 明显恶化），其中 `hy_5e_2` 10 死、`hy_5e_7` 10 死、`nju_ob_5` 9 死、`hy_5e_4` 8 死；频繁死亡丢工具导致全波 `bootstrap_stone_age` 返工高达 **39 集（占总集数 26%）**。
+- **定位与验收**：需按地表/地下、昼夜、死因拆解这 53 次死亡，定位退化原因并压回单波 ≤15 死以下。
+
+### BUG-226 | P1 | `mine_dfs(return_collar)` 地下拐角持续 `movement_not_confirmed` + `unstick` 失效，且无 `raw_iron` 时反复空烧 `smelt`/`craft` | Slice A（`skills/mining/`）+ Slice C（`unstick`） | 状态: OPEN
+
+- **W52 实机证据（`nju_ob_1_bare_50m` Ep 11–12、Ep 17–18）**：
+  - Ep 11–12：在 `(-2999.5, 32, 10116.9)` 连续两集调用 `mc_skill_mine_dfs(return_collar)` 全部报 `movement_not_confirmed`，`mc_skill_unstick` 返回 `ok=false`，随后反复对空气 `mc_dig([-3000, 32, 10117])` 报 `nothing_to_dig`。
+  - Ep 12 / Ep 17–18：背包 `raw_iron=0, iron_ingot=1..2` 时反复调用 `mc_skill_smelt(raw_iron)`（报 `背包没有 raw_iron`）与 `mc_skill_craft_gear(iron_pickaxe)`（报 `missing_ingredients`），甚至在 Ep 18 去烧 `raw_copper`。
+- **定位与验收**：修复阶梯拐角半格卡位导致 `return_collar` 持续 `movement_not_confirmed` 与 `unstick` 脱困失败，并在 `raw_iron=0` 报错中直接引导进入 `mine_dfs(iron, target_y=16)` 补矿。
+
+
+### ARCH-001 | P1 | 从 LLM 工具集移除 `mc_skill_flee`，突发危险撤退全权收归小脑（并修复山地/树林 `unsafe_landing` 短步降级） | Slice B（小脑/防御）+ Slice D2（`harness/mc_tools/`） | 状态: OPEN
+
+- **W52 实机证据（`nju_ob_1_bare_50m` Block #1、`hy_nju_ob_3_combat_wood_30m`）**：
+  - `nju_ob_1` Block #1 落地 3 秒遭遇僵尸/苦力怕已由小脑接管一轮，随后 LLM 接手在 RPM 限速（3–11s）下仍连续 4 次调用 `mc_skill_flee(distance=30/40)`，4 次全部报 `unsafe_landing`，空手一根木头未砍烧光整集配额后暴毙。
+  - `combat_wood` 亦反复因 `mc_skill_flee` 报 `unsafe_landing`（8 次）原地罚站。
+- **架构决策与验收**：
+  1. 从 LLM 可见工具集（`compact` / 默认 profile）移除 `mc_skill_flee`，保留内部实现专供小脑反射（`Subcortical Reflex`）毫秒级调用；大脑只负责目标推进与 `mc_move_to` 战略换点。
+  2. 小脑内部撤退增加**短步降级**（远距撤退选点 `unsafe_landing` 时自动降级到 6–8m 安全短步或就地掩体/反打，不原地放弃）。
+  3. 同一区域短时间内小脑连续多次抢占时，在回执中明确建议大脑换向远离，避免反复在怪堆原位重试原任务。
+
+
+### BUG-227 | P1 | 无前置门控的 `make_a_sign_glow` / `silk_touch_nest` / `ride_a_boat_with_a_goat` 强行派发，甚至把地表满装 bot 逼入地下 `y=28` | Slice D2（`harness/curriculum.py`） | 状态: OPEN
+
+- **W52 实机证据（`hy_nju_ob_2_enchant_anvil_30m` Ep 03/08/13/14）**：
+  - Ep 03 & Ep 13：背包无 `glow_ink_sac`、周围无发光鱿鱼，仍两度派发 `make_a_sign_glow`；Ep 03 为找发光鱿鱼连调 6 次 `staircase(down)` 钻进 `y=28` 洞穴，导致后续 Ep 04–08 全部卡死在地下。
+  - Ep 08：身处地下 `y=30` 仍被派发 `ride_a_boat_with_a_goat`（21 次调用 `limit_reached`）。
+  - Ep 14：无精准采集工具且 128 格内无蜂巢，仍派发 `silk_touch_nest` 到超时。
+- **验收**：`make_a_sign_glow` 必须门控包内已有 `glow_ink_sac` 或附近已实测见 `glow_squid`；`silk_touch_nest` 必须门控已持有带 Silk Touch 工具且附近实测见蜂巢；`ride_a_boat_with_a_goat` 必须门控地表且附近实测见山羊。
+
+### BUG-228 | P1 | `adventure/trade` 对移动村民反复 `mc_move_to(旧静态坐标)` + `mc_window_view(entity_id)`，连撞 8 次 `out_of_reach` 0 成交 | Slice C（`skills/` / `mc_tools/`） | 状态: OPEN
+
+- **W52 实机证据（`hy_nju_ob_2_enchant_anvil_30m` Ep 11–12，27 次工具调用 0 成交）**：
+  - 村民 `entity_id=2940923` 持续移动，模型每次先 `mc_move_to(x, z, range=2)` 走到几秒前的旧坐标，再调 `mc_window_view(entity_id=2940923)` 连续 8 次报 `out_of_reach`。
+- **验收**：`mc_window_view(entity_id=...)` 或交易宏在目标实体距离略超交互半径（如 3–8m）时自动近身追步再打开窗口，且报错提示明确引导 `mc_move_to(entity_id=...)` 追踪实体而非静态 `x/z`。
+
+### BUG-229 | P2 | `breed_an_animal` 无繁殖食物仍强派，且空手 `mc_interact` 两次后模型假宣布完成 | Slice D2（`harness/curriculum.py`） | 状态: OPEN
+
+- **W52 实机证据（`hy_nju_ob_2_enchant_anvil_30m` Ep 09–10）**：
+  - Ep 09 背包无对应食物导致 `mc_interact` 连报 `missing_item`，模型转而 `mc_attack` 砍动物；Ep 10 仍空手对两只动物各 `mc_interact` 一次（0 繁殖、+0 分）直接宣布 `[MC Agent 任务完成]`。
+- **验收**：`breed_an_animal` 派发前须门控包内已有对应繁殖食物（如小麦/种子/胡萝卜等 ≥2）且附近存在 ≥2 只同类动物。
+
+
+### ARCH-002 | P0 | 被困判定与两层脱困状态机重构：自家已挖矿道不得误判为被困/`unsafe_landing` | Slice A（`skills/mining/`）+ Slice C（`escape_unstick.py`）+ Slice D2（`curriculum.py`） | 状态: OPEN
+
+- **W52 实机根因（`nju_ob_1` Block #3/#4/#11/#12、`nju_ob_2` Ep 03–08）**：
+  - Bot 站在**自己刚挖出来的矿道阶梯内**（本应是最安全、最确定的已知走廊），仅因回撤时半格台阶蹭边（如 `z=10116.9` / `y=35.7`）即触发 `return_collar: movement_not_confirmed / not_grounded`；
+  - 随后 `mc_skill_unstick` 拿地表 2.2 格纯平地标准（`CombatEnv.probe_retreat(..., 2.2)`）去校验 1 格宽矿道阶梯，直接报 `unsafe_landing` 彻底失效，导致 bot 在自家矿道内被判“卡死”并烧光多集配额；
+  - 宏观上，人困在地下洞穴/矿道时课程仍派发地表目标（巡岛、动物、山羊），导致反复对地表坐标 `mc_move_to` 连报 `path_not_found`。
+- **架构原则与验收**：
+  1. **自家矿道最高信任原则**：处于 `known_corridor_positions` 及其 1 格邻域内时，半格蹭边/台阶过渡属于正常行走抖动，由底层自动归格心 `(bx+0.5, bz+0.5)` 或短步上阶恢复，**严禁判为“被困 / `unsafe_landing`”把烂摊子甩给 LLM**。
+  2. **局部卡位（Micro-stuck）确定性脱困梯级**：连续 ≥2 次移动未确认且位移 `< 1.0m` 时，按「清碰撞箱+归格心 → 1–2 格已知安全邻格 → 矿道/坑洞 1 步 `staircase(up, 1)` 或挖 1×2 前进格」顺序确定性脱困，不再因缺少 2.2 格平地而直接失败。
+  3. **宏观被困（Macro-stuck）隔离**：人在地下（未露天 / `y < 55`）时课程层禁止派发地表目标；真需上地表时强制走 `climb_out` / `staircase(up)` 至露天，禁止对地表坐标循环 `mc_move_to`。
+
+
+### BUG-230 | P0 | `mc_skill_harvest_logs` 全波 58 次 `unreachable_targets`（7/9 槽中招，第一大自我绊死源），地表反复砍不到树 | Slice C（`skills/macro/gather.py`） | 状态: OPEN
+
+- **W52 实机证据（9×`bare_50m` 共 58 次，7/9 槽中招）**：
+  - `hy_5e_3` 22 次、`nju_ob_4` 11 次（直接导致 Ep 13–16 连续 4 集卡死地表下不去矿）、`glm_hy_5e_5` 9 次、`hy_5e_2` 5 次、`hy_5e_4` 5 次、`glm_hy_5e_1` 4 次、`nju_ob_5` 2 次。
+- **定位与验收**：砍树是最基础开局动作，需排查 `harvest_logs` 是否误选树冠高处原木/树叶遮挡/陡坡树干导致寻路拒收，优先选择同高或 `|dy|<=2` 可直达树干并在首格遇树叶阻挡时自动清叶靠近，确保有林地表砍树成功率 ≥95%。
+
+### BUG-231 | P1 | `mc_skill_craft_gear` 全波 52 次 `missing_ingredients` 空烧轮次，且 53 次死亡中 28 次发生在 `mc_inventory`/`mc_status`/`mc_get_entities` 静态查包空窗期 | Slice C（`skills/macro/crafting.py`）+ Slice B（小脑/守护） | 状态: OPEN
+
+- **W52 实机证据**：
+  - `craft_gear: missing_ingredients` 8/9 槽共 52 次（`nju_ob_4` 20 次、`nju_ob_1/5` 各 8 次、`glm_hy_5e_5` 7 次），模型在缺料时反复闭眼重调合成消耗整集配额。
+  - 53 次死亡中 **48 次（91%）在地表**，且 **28/53（53%）** 死前最后一个工具是 `mc_inventory`（18）、`mc_status`（6）、`mc_get_entities`（4）——即集间切换/LLM 思考查包期间原地挨打；另有 `hy_5e_2` 在 `(-5004, 64, -7607)` 同坐标连死 4 次。
+- **定位与验收**：
+  1. `missing_ingredients` 回执精简明了地标出**确切缺口原料 + 下一步采集工具**，并在连续 2 次缺同原料时阻断无效重试；
+  2. 集间切换与 LLM 思考等待期间保持小脑主动防护，严禁复活后在夜间/怪堆原地罚站或反复跑回同一死亡坐标送死。
+
+
+### BUG-232 | P1 | `night_shelter_no_surface_logs` 14/14（100%）全部 `limit_reached`；多槽并发启动竞态导致 `--keep-time` 槽位先于首槽 `time set 1000` 出生在黑夜 | Slice D2（`curriculum.py`）+ Integrator（开波脚本） | 状态: OPEN
+
+- **W52 实机证据**：
+  - `night_shelter_no_surface_logs` 全波派发 14 集，**14/14 全部 `limit_reached`** 且逢派必连烧两集（因为躲到天亮远超单集时长，缺少“已入安全掩体/洞内封口即 `goal_satisfied`”的达成判定）。
+  - `nju_ob_4` / `nju_ob_5` 于 `14:32:50` 先于首槽 `nju_ob_1`（`14:33:00`）落地，在 `time set 1000` 执行前直接出生在黑夜怪堆中，落地 0.15s 即遭骷髅射击并触发 Ep 01 `night_shelter`。
+- **验收**：
+  1. 多槽开波前由启动脚本统一 RCON 执行 `time set 1000` + `weather clear`，不依赖 1 号槽位选址速度；
+  2. `night_shelter_no_surface_logs` 增加明确达成门（如已封入无怪 1×2 掩体或已下到安全矿道 `y<=50` 即判定完成，不再白烧两集 `limit_reached`）。
+
+
+### BUG-233 | P0 | `combat_wood` 0/24 通过、30 分钟死 42 次，陷入 `water_escape_failed` + 重生循环全程 0 挥剑 | Slice B（战斗）+ Slice C（`escape_water`） | 状态: OPEN
+
+- **W52 实机证据（`hy_nju_ob_3_combat_wood_30m`）**：24 集 `limit_reached=23, timeout=1`（**0/24 通过**），死亡 **42 次**；整场 30 分钟仅发出 6 次 LLM 工具调用（`mc_skill_unstick × 4`、`staircase × 1`、`find_blocks × 1`），`water_escape_failed × 2`。
+- **验收**：核查落水脱困与战斗选址/小脑抢占死循环，确保 `combat_wood` 恢复正常出剑与稳定通过率。
+
+### BUG-234 | P0 | `combat_bow` 0/16 通过：`mc_shoot` 58 箭中 32 次 `out_of_range` + 10 次 `shoot_target_occluded` + 8 次 `shoot_unconfirmed` | Slice B（远程战斗） | 状态: OPEN
+
+- **W52 实机证据（`hy_5e_11_combat_bow_30m`）**：16 集 **0/16 通过**（0 死），`mc_shoot × 58` 几乎全被 `out_of_range (32)`、`shoot_target_occluded (10)`、`shoot_unconfirmed (8)` 拒绝/打空，伴随 `path_not_found (14)`、`on_tree_canopy (3)`。
+- **验收**：射程/遮挡拒射时自动拉近到可射距离或侧移清视线，或放宽合法射程上限，避免远程槽位 30 分钟 0 击杀。
+
+### BUG-235 | P1 | `midgame_30m` 8 集 0 达成（全吃初始装备分）：`enter_the_nether` 撞 `obsidian_cast_requires_exposed_source` + `mc_get_block × 45` | Slice C（`combat_portal.py`）+ Slice D2（课程） | 状态: OPEN
+
+- **W52 实机证据（`glm_hy_5e_6_midgame_30m`）**：8 集 `limit_reached=5, answered=1, paused=1, timeout=1`（0 达成，总分 115 全来自开局初始装备），`mc_get_block × 45`，`cast_obsidian` 报 `obsidian_cast_requires_exposed_source × 2` + `missing_water_bucket × 1`。
+- **验收**：排查浇筑黑曜石源头检测与水桶前置校验，避免模型逐格调 `mc_get_block` 45 次空耗整集。
+
+### BUG-236 | P1 | `bare` 裸装未出铁镐竟被 `breed_an_animal` 诱导出 `wooden_hoe`（木锄），50 分钟仅 10 分 | Slice D2（`curriculum.py`） | 状态: OPEN
+
+- **W52 实机证据（`glm_hy_5e_1_bare_50m`）**：全波仅拿 10 分，收尾背包 `wooden_hoe: 1, raw_iron: 1`，因 `breed_an_animal` 被派发而消耗木料合成木锄种地。
+- **验收**：随 `BUG-222` 一起彻底门控，铁装/钻装前禁派畜牧/农业，禁止无关农具合成。
+
+### BUG-237 | P1 | `mc_skill_smelt` 在地下连续报 `workbench_placement_unconfirmed`（`reported_pos: null`） | Slice C（`skills/macro/workbench.py`） | 状态: OPEN
+
+- **W52 实机证据（`hy_5e_2_bare_50m`）**：`mc_skill_smelt(raw_iron, 7)` 在 `[-5032, 22, -7647]` 连续 2 次报 `workbench_placement_unconfirmed`（`reported_pos: null`）。
+- **验收**：核对工作台放置后方块复读/时序确认逻辑，避免已放置或可重试位点连续误报未确认。
+
+### BUG-238 | P1 | `mc_skill_mine_blocks(stone)` 13 次 `no_drops_collected`（`dug_count=1, gained={}`）卡死前期凑圆石 | Slice C（`skills/macro/gather.py`） | 状态: OPEN
+
+- **W52 实机证据**：`hy_5e_3` 7 次、`glm_hy_5e_5` 6 次，`mc_skill_mine_blocks(["stone", "cobblestone"])` 真破了方块（`dug_count=1`）却 `gained={}` 零入包，导致反复挖石却凑不齐石镐材料。
+- **验收**：排查破石后掉落物拾取时机与地形遮挡，确保平地/浅坑破石稳定入包。
+
+### BUG-239 | P2 | 模型对 `furnace` 调用 `mc_skill_container(action='store')` 存泥土/圆石，报 `unsupported_container_target` | Slice C（`skills/macro/mining_container.py`） | 状态: OPEN
+
+- **W52 实机证据（`nju_ob_4_bare_50m`）**：对 `[-11043, 70, -10960]` 处 `furnace` 调用 `mc_skill_container(store, dirt×19, cobblestone×5)` 失败。
+- **验收**：容器目标筛选/提示明确区分 `chest/barrel` 与 `furnace`，避免把熔炉当储物箱。
