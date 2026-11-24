@@ -599,6 +599,14 @@ class _SensingMixin:
                     pass
         if action == "place" and exc.code in {"no_support", "blocked_by_self", "place_failed", "occupied"}:
             target = params.get("pos")
+            item = str(params.get("item") or "").removeprefix("minecraft:")
+            if (
+                exc.code == "occupied" and isinstance(target, list) and len(target) == 3 and item
+                and exc.message.removeprefix("minecraft:") == f"{item} already at target"
+            ):
+                return json.dumps({"ok": True, "result": {
+                    "pos": target, "block": item, "already_present": True, "placed": False, "placed_count": 0,
+                }}, ensure_ascii=False)
             if exc.code == "blocked_by_self":
                 err_obj["recovery_hint"] = "先用 mc_move_to 到至少 3 格外，设 range=0.5，让出目标格，再放置；也可省略 x/y/z 自动选落点。"
             elif exc.code == "no_support":
