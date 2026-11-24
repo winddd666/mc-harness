@@ -536,7 +536,7 @@ def test_arrow_cover_deadline_stops_pending_dig_before_retreat(monkeypatch, died
     assert cover["result"]["reason"] == "time_budget"
     assert cover["result"].get("respawned", False) is died_while_digging
     assert [a["action"] for a in other_actions] == ([] if died_while_digging else ["combat_or_flee"])
-    assert calls[:2] == [("dig", 3.5), ("stop", 1.5)]
+    assert calls[:2] == [("dig", 6.0), ("stop", 1.5)]
 
 
 @pytest.mark.parametrize("end", ["dead", "zero_health", "not_ready", "respawned", "same_life"])

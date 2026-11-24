@@ -152,6 +152,7 @@ class GenerationGuard(
 
 
     COMBAT_COVER_BUDGET_S = 3.5
+    COMBAT_COVER_POCKET_BUDGET_S = 6.0
 
 
     COVER_PLACEMENT_BUDGET_S = 2.1

@@ -966,7 +966,7 @@ class _PollLoopMixin:
 
                     def checked_cover() -> dict[str, Any]:
                         result = self._run_recovery_macro(
-                            status, self.combat_env.dig_cover_pocket, budget_s=self.COMBAT_COVER_BUDGET_S,
+                            status, self.combat_env.dig_cover_pocket, budget_s=self.COMBAT_COVER_POCKET_BUDGET_S,
                         )
                         if result.get("ok") or result.get("respawned"):
                             return result
