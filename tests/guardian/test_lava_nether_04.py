@@ -1,6 +1,75 @@
 from tests.guardian._common import *  # noqa: F401,F403
 from tests.guardian._common import _goal_bot
 
+
+@pytest.mark.parametrize("landing", ["dry", "still_airborne", "lava", "new_life"])
+def test_nether_brute_retreat_rechecks_a_hit_after_grounded_entry(monkeypatch, landing):
+    from mc_agent.skills.combat_env import CombatEnv, SubcorticalInstinctController
+
+    target = {"id": 163013, "name": "piglin_brute", "pos": [-3561.0, 34, 1432.6], "dist": 2.6}
+    shield = {"name": "shield", "count": 1}
+    sword = {"name": "iron_sword", "count": 1}
+    status = {
+        "pos": [-3562.5, 34, 1430.5], "dimension": "the_nether", "last_death": {"t": 1},
+        "health": 20, "food": 20, "ready": True, "alive": True, "on_ground": True,
+        "in_lava": False, "blocking": False, "offhand": shield, "nearest_hostile": target,
+    }
+    operations = []
+    got_hit = False
+
+    class BastionBot:
+        def status(self):
+            return dict(status)
+
+        def call(self, endpoint, body=None, **kwargs):
+            nonlocal got_hit
+            if endpoint == "status":
+                return self.status()
+            if endpoint == "inventory":
+                return {"items": [sword], "held": sword, "offhand": shield}
+            if endpoint == "get_entities":
+                return {"entities": [target]}
+            if endpoint == "posture":
+                status["blocking"] = body.get("shield", False)
+                if status["blocking"] and not got_hit:
+                    got_hit = True
+                    status.update(pos=[-3561.8, 34.4, 1430.5], health=15.2, on_ground=False)
+            if endpoint == "control" and body.get("forward"):
+                operations.append("retreat")
+                assert landing == "dry" and status["on_ground"] is True and status["blocking"] is True
+                status["pos"] = [-3561.8, 34, 1423]
+            return {"ok": True}
+
+    def physics_tick(seconds):
+        assert seconds == 0.1
+        operations.append("sample")
+        if landing == "dry":
+            status.update(pos=[-3561.8, 34, 1430.5], on_ground=True)
+        elif landing == "lava":
+            status["in_lava"] = True
+        elif landing == "new_life":
+            status.update(last_death={"t": 2}, ready=False, pos=[-3583.5, 64.1, 1408.5])
+
+    env = CombatEnv(BastionBot())
+    monkeypatch.setattr("mc_agent.skills.combat_env.time.sleep", physics_tick)
+    monkeypatch.setattr(env, "arena_snapshot", lambda *_: {"enclosure": "open_cave"})
+    monkeypatch.setattr(env, "probe_retreat", lambda pos, *_args, **_kwargs: (math.floor(pos[1]), False))
+    result = SubcorticalInstinctController().on_encounter(env, {
+        "source": "pre_hurt_melee", "primary_entity_id": target["id"], "primary_type": target["name"],
+    })
+
+    retreat = next(action for action in result["actions"] if action["action"] == "flee")
+    if landing == "dry":
+        assert operations == ["sample", "retreat"]
+        assert retreat["ok"] and retreat["moved"] == 7.5
+    else:
+        assert operations == ["sample"] * (3 if landing == "still_airborne" else 1)
+        assert not retreat["ok"] and retreat["moved"] == 0.0
+        if landing == "new_life":
+            assert retreat["respawned"] and result["mode"] == "life_unavailable"
+        else:
+            assert retreat["reason"] == "unsafe_landing"
+
 @pytest.mark.parametrize(
     "health, shooter_dist, fireball_age, shield_after_fireball, defer",
     [

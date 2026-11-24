@@ -1397,10 +1397,10 @@ class SubcorticalInstinctController:
                                 pos, shooters, max_distance=12.0,
                             )
                         ]
-                    unsettled_under_attack = st.get("on_ground") is False and (
-                        exposed_melee or trigger.get("source") == "tool_interrupted_hurt"
-                    )
                     nether_life = (st["dimension"], st.get("last_death")) if _clean_block_name(st.get("dimension")) == "the_nether" else None
+                    unsettled_under_attack = (nether_life is not None and exposed_melee) or (
+                        st.get("on_ground") is False and (exposed_melee or trigger.get("source") == "tool_interrupted_hurt")
+                    )
                     fl = env.flee(
                         mob_pos, distance=14.0, urgent=True,
                         wait_for_ground=mob_name in RANGED_MOBS or hp <= 10.0 or not has_weapon or unsettled_under_attack,
