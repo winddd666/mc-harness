@@ -709,8 +709,7 @@ class _ActionsMixin:
                             return self._call_json("craft", {"item": item, "count": cnt})
                     elif err_code in {"no_window", "path_not_found"} and isinstance(err_obj.get("table"), list) and len(err_obj["table"]) >= 3:
                         tpos = [int(err_obj["table"][0]), int(err_obj["table"][1]), int(err_obj["table"][2])]
-                        self.skills._record_utility_in_ledger("crafting_table", tpos)
-                        if self.skills._navigate_to_distant_table(tpos):
+                        if self.skills._navigate_to_distant_table(tpos, verify_and_record=True):
                             return self._call_json("craft", {"item": item, "count": cnt})
         return raw
 

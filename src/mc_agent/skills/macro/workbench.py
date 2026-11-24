@@ -50,6 +50,78 @@ class _WorkbenchPlacement:
 
 
 class _WorkbenchMixin:
+    def _mining_in_dimension(self, status: dict[str, Any]) -> Any | None:
+        engine = self._mining_dfs
+        return engine if engine is not None and engine.matches_dimension(status) else None
+
+    def _confirmed_mining_in_dimension(self, before: dict[str, Any]) -> Any | None:
+        engine = self._mining_in_dimension(before)
+        if engine is None:
+            return None
+        try:
+            after = self.bot.call("status", method="GET", timeout_s=1.0)
+        except (ApiError, httpx.HTTPError, _SkillDeadline):
+            return None
+        return engine if self._mining_in_dimension(after) is engine else None
+
+    def _record_utility_in_ledger(self, block_name: str, pos: Any, status: dict[str, Any]) -> None:
+        if isinstance(pos, (list, tuple)) and len(pos) >= 3 and (engine := self._confirmed_mining_in_dimension(status)):
+            engine.ledger.record_utility(block_name, [int(v) for v in pos[:3]])
+
+    def _navigate_to_distant_table(
+        self, table_pos: list[int], *, cur_hp: float = 20.0,
+        expected_dimension: str | None = None, verify_and_record: bool = False,
+    ) -> bool:
+        tx, ty, tz = table_pos
+        center = (tx + 0.5, ty + 0.5, tz + 0.5)
+        try:
+            status = self.bot.status()
+        except ApiError:
+            status = {}
+        dimension = expected_dimension or status.get("dimension")
+
+        def in_dimension(observation: dict[str, Any]) -> bool:
+            raw = observation.get("dimension")
+            return not dimension or bool(raw and normalize_dimension(raw) == normalize_dimension(dimension))
+
+        def near(observation: dict[str, Any], radius: float) -> bool:
+            pos = observation.get("pos")
+            return bool(pos and math.dist(pos[:3], center) <= radius)
+
+        if not in_dimension(status):
+            return False
+        engine = self._mining_in_dimension(status)
+        if engine is not None:
+            if verify_and_record and _cached_block_name(self.bot, tx, ty, tz) == "crafting_table":
+                if self._confirmed_mining_in_dimension(status) is not engine:
+                    return False
+                engine.ledger.record_utility("crafting_table", table_pos)
+            nearest = min(engine.nodes.values(), key=lambda node: math.dist(node.anchor, table_pos), default=None)
+            if nearest is not None and math.dist(nearest.anchor, table_pos) <= 16.0 and not near(status, 3.8):
+                try:
+                    _, reason = engine._navigate_to_node(nearest.node_id, min_hp_ref=[cur_hp])
+                    if reason == "shaft_dimension_changed":
+                        return False
+                    status = self.bot.status()
+                except ApiError:
+                    status = {}
+                if not in_dimension(status):
+                    return False
+        if near(status, 3.8):
+            return True
+        try:
+            self.bot.call("move_to", {"x": center[0], "y": ty, "z": center[2], "range": 2.2})
+        except ApiError:
+            try:
+                self.bot.call("move_to", {"x": center[0], "z": center[2], "range": 2.2})
+            except ApiError:
+                pass
+        try:
+            after = self.bot.status()
+        except ApiError:
+            return False
+        return in_dimension(after) and near(after, 4.8)
+
     def _corridor_side_recess(self, origin: list[float]) -> tuple[list[int] | None, bool]:
         """Locate an enclosed recess beside a through corridor, or identify a closed narrow lane."""
         x, y, z = (math.floor(v) for v in origin[:3])
@@ -130,10 +202,13 @@ class _WorkbenchMixin:
                 owner._local_workbench_placements = pending
         return pending
 
-    def _furnace_blocks_passage(self, cell: tuple[int, int, int], cache: dict[tuple[int, int, int], str]) -> bool:
+    def _furnace_blocks_passage(
+        self, cell: tuple[int, int, int], cache: dict[tuple[int, int, int], str], status: dict[str, Any],
+    ) -> bool:
         # Match the candidate's layout. The bot can be standing at a bend or a dead end.
         x, y, z = cell
-        if self._mining_dfs is not None and cell in self._mining_dfs.ledger.known_corridor_positions:
+        engine = self._mining_in_dimension(status)
+        if engine is not None and cell in engine.ledger.known_corridor_positions:
             return True
 
         def walkable(dx: int, dz: int, *, confirmed: bool) -> bool:
@@ -205,7 +280,7 @@ class _WorkbenchMixin:
                 continue
             if block not in _AIR and (narrow or block not in _POCKET_TERRAIN or floor not in _POCKET_TERRAIN):
                 continue
-            if furnace and self._furnace_blocks_passage((tx, ty, tz), cache):
+            if furnace and self._furnace_blocks_passage((tx, ty, tz), cache, status):
                 continue
             if not terrain.has_los(origin, (tx + 0.5, ty, tz + 0.5), dst_height=0.85)["clear"]:
                 continue
@@ -282,13 +357,14 @@ class _WorkbenchMixin:
             return attempt.retry_required()
         attempt.observed_block = _cached_block_name(self.bot, *pos)
         attempt.after = _inventory_counts(self.bot).get("crafting_table", 0)
-        if self._workbench_stance(self.bot.status()) != stance:
+        status = self.bot.status()
+        if self._workbench_stance(status) != stance:
             return attempt.retry_required()
         if (
             attempt.reported_pos in (None, pos) and attempt.observed_block == "crafting_table"
             and attempt.before - attempt.after == 1
         ):
-            self._remember_crafting_table_placement(pos, temporary_tables)
+            self._remember_crafting_table_placement(pos, temporary_tables, status)
             return {"ok": True, "reused": False, "pos": pos, "verified_temporary": True}
         if attempt.reported_pos in (None, pos) and attempt.observed_block in _AIR and attempt.after == attempt.before:
             del records[stance]
