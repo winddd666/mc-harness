@@ -15,6 +15,7 @@ import httpx
 from mc_agent.errors import ApiError
 from mc_agent.harness.guardian._base import (
     MELEE_WEAPON_ORDER,
+    RANGED_MOBS,
     SAFE_FOOD_PRIORITY,
     SUBCORTICAL_COMBAT_BUDGET_S,
     _RecoveryBudgetExceeded,
@@ -40,6 +41,7 @@ class _SurvivalEpisode:
     last_hurt: float
     health: float
     next_action: float
+    watch_ranged: bool
     last_exposed: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -50,7 +52,8 @@ _EVADE_MODES = {
     "move_to_shore", "falling",
 }
 _ENGAGE_MODES = {"counter_kill", "counter_killed", "shield_rush_ranged"}
-_SURVIVAL_REASONS = {"fresh_hurt", "pre_hurt_creeper", "in_lava", "water_float", "water_avoid_cooldown"}
+_SURVIVAL_REASONS = {"fresh_hurt", "pre_hurt_creeper", "pre_hurt_ranged", "in_lava", "water_float", "water_avoid_cooldown"}
+_PROJECTILE_HOSTILES = RANGED_MOBS | {"drowned", "ghast", "wither"}
 _LIFE_BREAKS = {"death", "disconnected", "death_loop", "spawn"}
 
 
@@ -74,8 +77,9 @@ class _SurvivalHandoffMixin:
     SURVIVAL_HOLD_S = 20.0
     SURVIVAL_QUIET_S = 4.0
     SURVIVAL_CLEARANCE = 8
+    SURVIVAL_RANGED_CLEARANCE = 16
 
-    def _track_survival_handoff(self, status: dict[str, Any], *, mode: str | None = None) -> None:
+    def _track_survival_handoff(self, status: dict[str, Any], *, mode: str | None = None, watch_ranged: bool = False) -> None:
         if not self._survival_handoff_enabled or self._survival_episode is not None:
             return
         hp = status.get("health")
@@ -88,7 +92,7 @@ class _SurvivalHandoffMixin:
         now = time.monotonic()
         self._survival_episode = _SurvivalEpisode(
             (status["dimension"], deepcopy(status.get("last_death"))), phase, now + self.SURVIVAL_HOLD_S,
-            now, float(hp), now,
+            now, float(hp), now, watch_ranged or now - self._last_ranged_hurt_at <= self.SURVIVAL_QUIET_S,
         )
         self.events.emit("guardian.survival_phase", phase=phase)
 
@@ -98,7 +102,7 @@ class _SurvivalHandoffMixin:
         modes = [action["result"].get("mode") for action in actions if isinstance(action.get("result"), dict)]
         mode = next((mode for mode in modes if isinstance(mode, str) and mode in _EVADE_MODES | _ENGAGE_MODES), None)
         if mode is not None or _SURVIVAL_REASONS.intersection(reasons):
-            self._track_survival_handoff(status, mode=mode)
+            self._track_survival_handoff(status, mode=mode, watch_ranged="pre_hurt_ranged" in reasons)
 
     def _track_survival_tool(self, status: dict[str, Any], mode: str | None) -> None:
         if isinstance(mode, str) and (mode in _EVADE_MODES or mode in _ENGAGE_MODES):
@@ -109,8 +113,8 @@ class _SurvivalHandoffMixin:
             episode.phase = phase
             self.events.emit("guardian.survival_phase", phase=phase)
 
-    def _survival_threats(self, status: dict[str, Any]) -> list[dict[str, Any]] | None:
-        radius = self.SURVIVAL_CLEARANCE
+    def _survival_threats(self, status: dict[str, Any], *, watch_ranged: bool) -> list[dict[str, Any]] | None:
+        radius = self.SURVIVAL_RANGED_CLEARANCE if watch_ranged else self.SURVIVAL_CLEARANCE
         scan = self.bot.call("get_entities", {"radius": radius, "types": ["hostile"]}, timeout_s=0.35)
         if not isinstance(scan, dict) or scan.get("partial") or scan.get("truncated") or scan.get("complete") is False:
             return None
@@ -122,21 +126,25 @@ class _SurvivalHandoffMixin:
         if isinstance(nearest, dict) and nearest.get("name") and nearest.get("alive") is not False:
             nearest_id = nearest.get("id")
             if nearest_id is None or not any(row.get("id") == nearest_id for row in rows):
-                if _point(nearest.get("pos")):
-                    rows = [*rows, nearest]
-                elif not isinstance(nearest.get("dist"), (int, float)) or nearest["dist"] <= radius:
-                    return None
+                rows = [*rows, nearest]
         threats = []
         for row in rows:
             if row.get("alive") is False:
                 continue
             pos = row.get("pos")
-            if not _point(pos) or not row.get("name"):
+            name = str(row.get("name") or "").removeprefix("minecraft:")
+            clearance = radius if name in _PROJECTILE_HOSTILES else self.SURVIVAL_CLEARANCE
+            if not name:
+                return None
+            if not _point(pos):
+                distance = row.get("dist")
+                if isinstance(distance, (int, float)) and math.isfinite(distance) and distance > clearance:
+                    continue
                 return None
             distance = math.dist(origin[:3], pos[:3])
-            if distance <= radius:
+            if distance <= clearance:
                 threats.append({
-                    **row, "name": str(row["name"]).removeprefix("minecraft:"),
+                    **row, "name": name,
                     "dist": distance, "bearing": cardinal_bearing(pos[0] - origin[0], pos[2] - origin[2]),
                 })
         return sorted(threats, key=lambda threat: threat["dist"])
@@ -276,6 +284,7 @@ class _SurvivalHandoffMixin:
                     ):
                         reason = "life_changed"
                         break
+                    episode.watch_ranged |= time.monotonic() - self._last_ranged_hurt_at <= self.SURVIVAL_QUIET_S
                     hp = status.get("health")
                     if any(event.get("type") == "hurt" for event in fresh) or (
                         isinstance(hp, (int, float)) and hp < episode.health
@@ -295,12 +304,16 @@ class _SurvivalHandoffMixin:
                         self.combat_env.invalidate_block_cache()
                         hot_floor = self.combat_env.is_on_hot_floor(status["pos"])
                     if dry_ground and not hot_floor:
-                        threats = self._survival_threats(status)
+                        threats = self._survival_threats(status, watch_ranged=episode.watch_ranged)
                         shelter = self._survival_shelter(status)
                         if threats is not None:
                             exposed = [
                                 threat for threat in threats if threat.get("name") == "warden"
-                                or ray_wall_blocker(self.bot, status["pos"], threat["pos"]) is None
+                                or not (
+                                    self.combat_env._blocks_shot_across_hitbox(status["pos"], threat["pos"])
+                                    if threat["name"] in _PROJECTILE_HOSTILES
+                                    else ray_wall_blocker(self.bot, status["pos"], threat["pos"]) is not None
+                                )
                             ]
                             if exposed:
                                 episode.last_exposed = _hostile_summary(exposed)
