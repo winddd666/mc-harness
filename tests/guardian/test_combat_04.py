@@ -3,6 +3,67 @@ from tests.guardian._common import _goal_bot
 
 
 @pytest.mark.parametrize("scene", [
+    "arrow", "unattributed_arrow", "pre_hurt_arrow", "other_shooter", "player_arrow",
+    "changed_life", "melee_hurt", "higher_health",
+])
+def test_bug152_boundary_carries_fresh_arrow_damage_into_stalled_retreat_cover(monkeypatch, scene):
+    pos = [-3108.3, 13, 10080.7]
+    shooter = {"id": 1969705, "name": "skeleton", "dist": 0.7, "pos": [-3107.6, 13, 10080.7]}
+    status = {
+        "pos": pos, "health": 8.0 if scene == "higher_health" else 1.666667,
+        "ready": True, "alive": True, "on_ground": True, "in_water": False, "in_lava": False,
+        "dimension": "overworld", "food": 20, "nearest_hostile": shooter, "last_death": {"t": 1},
+    }
+    last_hit = {"seq": 1, "type": "hurt", "source": "mob_attack" if scene == "melee_hurt" else "arrow"}
+    if scene != "unattributed_arrow":
+        last_hit["source_entity"] = {
+            **shooter, "id": 42 if scene in {"other_shooter", "player_arrow"} else shooter["id"],
+            "name": "player" if scene == "player_arrow" else shooter["name"],
+        }
+    hits = [last_hit]
+    if scene == "changed_life":
+        hits.append({"seq": 2, "type": "spawn"})
+    cover_checks = []
+    events = []
+
+    class CaveBot:
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return dict(status)
+            if action == "events":
+                return {"events": [hit for hit in hits if hit["seq"] > kwargs["params"]["since"]]}
+            if action == "inventory":
+                return {"items": [{"name": "cobblestone", "count": 62}], "offhand": {"name": "iron_pickaxe"}}
+            if action == "get_entities":
+                return {"entities": [shooter]}
+            assert action not in {"dig", "attack", "place", "move_to"}
+            return {"ok": True}
+
+    def check_cover(threat_pos, **options):
+        cover_checks.append((threat_pos, options["verify_live_shooters"]))
+        return {"ok": False, "mode": "natural_cover", "reason": "no_safe_natural_cover"}
+
+    guard = GenerationGuard(CaveBot(), EventSink(events.append), checkpoint=lambda: None)
+    warning = {
+        "source": "pre_hurt_ranged", "primary_entity_id": shooter["id"], "primary_type": shooter["name"],
+        "primary_pos": shooter["pos"], "distance": shooter["dist"],
+    } if scene == "pre_hurt_arrow" else None
+    monkeypatch.setattr(guard, "_detect_pre_hurt_trigger", lambda _status: warning)
+    monkeypatch.setattr(guard.combat_env, "arena_snapshot", lambda _pos: {"enclosure": "open_cave"})
+    monkeypatch.setattr(guard.combat_env, "flee", lambda *_args, **_kwargs: {
+        "ok": False, "mode": "flee", "reason": "no_safe_retreat", "moved_dist": 0.0,
+    })
+    monkeypatch.setattr(guard.combat_env, "seek_natural_cover", check_cover)
+    guard.stabilize_after_tools()
+
+    result, = [e["result"] for e in events if e["type"] == "guardian.action.completed"
+               and e["action"] == "boundary_subcortical_combat"]
+    expect_cover = scene in {"arrow", "unattributed_arrow", "pre_hurt_arrow"}
+    assert cover_checks == ([(shooter["pos"], True)] if expect_cover else [])
+    assert [a["action"] for a in result["actions"]] == (["flee", "natural_cover"] if expect_cover else ["flee"])
+
+
+@pytest.mark.parametrize("scene", [
     "iron", "diamond", "axe_available", "no_shield", "low_health", "airborne",
     "other_hostile", "out_of_reach", "stale_scan", "shield_breaks", "target_retreats", "equip_refused",
 ])

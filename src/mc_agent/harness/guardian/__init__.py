@@ -333,3 +333,21 @@ class GenerationGuard(
             return None
         return risk
 
+    def _note_boundary_arrow_hurt(
+        self, trigger: ThreatTrigger, hit: dict[str, Any], fresh: Sequence[dict[str, Any]],
+    ) -> None:
+        shooter_id, shooter_name = trigger.get("primary_entity_id"), trigger.get("primary_type")
+        if (
+            trigger.get("source") not in {"boundary_threat", "pre_hurt_ranged"}
+            or shooter_name not in {"skeleton", "stray", "bogged", "pillager"}
+            or not isinstance(shooter_id, int)
+            or hit.get("source") != "arrow"
+            or any(e.get("type") in {"death", "death_loop", "spawn", "disconnected"} for e in fresh)
+        ):
+            return
+        attribution = hit.get("source_entity") or hit.get("likely_attacker")
+        if attribution is not None and not isinstance(attribution, dict):
+            return
+        name, _, target_id, _ = self._extract_hostile_info({"nearest_hostile": attribution})
+        if name in {"", shooter_name} and target_id in {None, shooter_id}:
+            trigger["hurt_source"] = "arrow"

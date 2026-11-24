@@ -1398,8 +1398,9 @@ class _PreemptionMixin:
                     event.get("type") in {"death", "death_loop", "spawn", "disconnected"} for event in fresh
                 ):
                     boundary_trigger["hurt_source"] = "mob_attack"
-
         hp = float(status.get("health") or 20.0)
+        if boundary_trigger and other_hurts and 0 < hp <= 4.0:
+            self._note_boundary_arrow_hurt(boundary_trigger, other_hurts[-1], fresh)
         food = int(status.get("food") or 20)
         needs_post_eat = (
             not (hot_floor_only or needs_hot_floor_guard or sonic_hurt)
