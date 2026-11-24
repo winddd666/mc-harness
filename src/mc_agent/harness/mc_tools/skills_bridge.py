@@ -411,11 +411,13 @@ class _SkillsBridgeMixin:
 
     def _cleanup_mining_inventory_after(
         self, res: dict[str, Any], budget: float, *, allow_drop: bool, tunnel: bool = False,
+        require_slot_pressure: bool = False,
     ) -> None:
         if budget <= 0:
             return
         cleaned, cleanup = self.skills.clean_mining_inventory(
-            budget, allow_drop=allow_drop, report_inventory=tunnel, require_slot_pressure=tunnel,
+            budget, allow_drop=allow_drop, report_inventory=tunnel or require_slot_pressure,
+            require_slot_pressure=tunnel or require_slot_pressure,
         )
         if cleaned:
             res["inventory_cleaned"] = cleaned
@@ -945,7 +947,11 @@ class _SkillsBridgeMixin:
                 # call _ensure_free_slots; enforce retention caps here.
                 cleanup_budget = min(8.0, started + eff_duration_s + 3.0 - time.monotonic())
                 return_route_active = norm_action == "return_collar" and res.get("collar_reached") is not True
-                self._cleanup_mining_inventory_after(res, cleanup_budget, allow_drop=not return_route_active)
+                # The just-mined iron is often smelted at the same collar or recess.
+                iron_ready = norm_action == "explore" and res.get("target") == "iron" and res.get("stop_reason") == "quota_reached"
+                self._cleanup_mining_inventory_after(
+                    res, cleanup_budget, allow_drop=not return_route_active, require_slot_pressure=iron_ready,
+                )
             return res
 
         return self._run_skill(_invoke)
