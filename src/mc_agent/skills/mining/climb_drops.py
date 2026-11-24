@@ -354,19 +354,15 @@ class _ClimbDropsMixin:
 
     def _climb_recorded_route_progress(self, climb: dict[str, Any]) -> bool:
         scoped = self._budget_session
-        if scoped is None or not scoped.first_pos or not scoped.climb_routes or climb["start_y"] != climb["end_y"]:
+        if scoped is None or not scoped.first_pos or climb["start_y"] != climb["end_y"]:
             return False
         status = scoped.last_status
         if status.get("on_ground") is not True or not self._climb_target_reached(status, climb["start_y"]):
             return False
-        end = _floor_pos(status["pos"])
-        if scoped.positions and end == scoped.positions[0]:
+        if not self._advanced_on_recorded_walk(_floor_pos(status["pos"])):
             return False
-        for start_index, route in scoped.climb_routes:
-            if end in route and set(route[:route.index(end)]).intersection(scoped.positions[start_index:-1]):
-                climb["recorded_route_progress"] = True
-                return True
-        return False
+        climb["recorded_route_progress"] = True
+        return True
 
 
     def _confirm_climb_slice_progress(self, result: dict[str, Any], scoped: _BudgetSession) -> None:

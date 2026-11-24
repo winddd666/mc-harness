@@ -343,7 +343,7 @@ class _RunnerMixin:
                             ok=True, requires_replan=False, stop_reason="returned_to_collar", collar_reached=True,
                             message="已确认在原井口安全落脚。",
                         )
-                    elif (
+                    elif self._advanced_on_recorded_walk(end) or (
                         math.dist(end, collar) < math.dist(scoped.positions[0], collar)
                         and self._is_recorded_shaft_position(end, probe_terrain=False)
                     ):
