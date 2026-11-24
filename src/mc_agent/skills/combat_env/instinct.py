@@ -156,17 +156,13 @@ class SubcorticalInstinctController:
     def _other_creeper_positions(
         hostiles: Sequence[dict[str, Any]], target_id: int | None, *, include_occluded: bool = False,
     ) -> list[Sequence[float]]:
-        positions = []
-        for hostile in hostiles:
-            point = hostile.get("pos")
-            if (
-                hostile.get("id") != target_id and _clean_block_name(hostile.get("name")) == "creeper"
-                and (include_occluded or not hostile.get("blocked_by_wall"))
-                and isinstance(point, (list, tuple)) and len(point) >= 3
-                and all(isinstance(coord, (int, float)) and math.isfinite(coord) for coord in point[:3])
-            ):
-                positions.append(point)
-        return positions
+        return [
+            point for hostile in hostiles
+            if hostile.get("id") != target_id and _clean_block_name(hostile.get("name")) == "creeper"
+            and (include_occluded or not hostile.get("blocked_by_wall"))
+            and isinstance(point := hostile.get("pos"), (list, tuple)) and len(point) >= 3
+            and all(isinstance(coord, (int, float)) and math.isfinite(coord) for coord in point[:3])
+        ]
 
     def _creeper_within_clearance(
         self, point: Sequence[float] | None, threat: dict[str, Any], released_creeper_id: int | None,
@@ -1191,6 +1187,8 @@ class SubcorticalInstinctController:
             self._equip_best_weapon_and_shield(env, counts, has_shield, held_name)
             enclosure = env.arena_snapshot(pos)["enclosure"]
             has_weapon = any(counts.get(w, 0) > 0 or held_name == w for w in MELEE_WEAPON_ORDER)
+            creepers_on_retreat = self._other_creeper_positions(hostiles, mob_id, include_occluded=True)
+            blast_options = {"other_creepers": creepers_on_retreat, "avoid_blast": True} if creepers_on_retreat else {}
             pursuer_id = None
             if (
                 enclosure == "open_cave" and not has_shield and not in_water and st.get("on_ground") is True
@@ -1209,7 +1207,7 @@ class SubcorticalInstinctController:
                 actions.append(self._seal_action(seal))
                 mode = "sealed_shaft" if seal.get("ok") else "flee"
                 if not seal.get("ok"):
-                    fl = env.flee(mob_pos, distance=12.0, urgent=True, allow_shaft_seal=False)
+                    fl = env.flee(mob_pos, distance=12.0, urgent=True, allow_shaft_seal=False, **blast_options)
                     actions.append({
                         "action": "flee", "ok": bool(fl.get("ok")), "moved": fl.get("moved_dist"),
                         **({"reason": fl["reason"]} if fl.get("reason") else {}),
@@ -1402,7 +1400,7 @@ class SubcorticalInstinctController:
                         st.get("on_ground") is False and (exposed_melee or trigger.get("source") == "tool_interrupted_hurt")
                     )
                     fl = env.flee(
-                        mob_pos, distance=14.0, urgent=True,
+                        mob_pos, distance=14.0, urgent=True, **blast_options,
                         wait_for_ground=mob_name in RANGED_MOBS or hp <= 10.0 or not has_weapon or unsettled_under_attack,
                         **({"expected_life": nether_life} if nether_life is not None else {}),
                         **({"use_nearest_hostile": False} if not trigger_is_eligible else {}),

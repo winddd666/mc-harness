@@ -1,6 +1,72 @@
 from tests.guardian._common import *  # noqa: F401,F403
 from tests.guardian._common import _goal_bot
 
+
+@pytest.mark.parametrize("scene", ["alternate", "boxed", "shaft", "unknown_attacker_position", "clear", "second_leg"])
+def test_melee_retreat_keeps_clear_of_a_creeper_along_the_route(monkeypatch, scene):
+    from mc_agent.skills.combat_env import CombatEnv, SubcorticalInstinctController, yaw_to_unit_xz
+
+    origin = [0.5, 112, 0.5]
+    zombie = {"id": 1, "name": "zombie", "dist": 1.2}
+    if scene != "unknown_attacker_position":
+        zombie["pos"] = [0.5, 112, -0.7]
+    creeper_distance = 16.0 if scene == "second_leg" else 6.2
+    creeper = {"id": 2, "name": "creeper", "pos": [0.5, 112, 0.5 + creeper_distance], "dist": creeper_distance}
+    status = {
+        "pos": origin, "dimension": "overworld", "on_ground": True, "ready": True, "alive": True,
+        "health": 20, "food": 20, "is_day": True, "nearest_hostile": zombie,
+    }
+    path = []
+
+    class TunnelBot:
+        yaw = 0.0
+
+        def status(self):
+            return dict(status)
+
+        def call(self, endpoint, body=None, **kwargs):
+            if endpoint == "status":
+                return self.status()
+            if endpoint == "inventory":
+                return {"items": [{"name": "cobblestone", "count": 24}]}
+            if endpoint == "get_entities":
+                return {"entities": [zombie] if scene == "clear" else [zombie, creeper]}
+            if endpoint == "look" and "yaw" in body:
+                self.yaw = body["yaw"]
+            if endpoint == "control" and body.get("forward"):
+                dx, dz = yaw_to_unit_xz(self.yaw)
+                travel = 5.0 if scene == "second_leg" else 4.0
+                status["pos"] = [origin[0] + travel * dx, origin[1], origin[2] + travel * dz]
+                path.append(status["pos"])
+            if endpoint == "move_to":
+                status["pos"] = [body["x"], body["y"], body["z"]]
+                path.append(status["pos"])
+            return {"ok": True}
+
+    def probe(_pos, yaw, _distance, **_kwargs):
+        dx, dz = yaw_to_unit_xz(yaw)
+        return (112, False) if dz > 0.99 or (scene == "alternate" and abs(dx) > 0.99) else None
+
+    env = CombatEnv(TunnelBot())
+    monkeypatch.setattr(env, "probe_retreat", probe)
+    monkeypatch.setattr(env, "arena_snapshot", lambda _pos: {"enclosure": "carved_shaft" if scene == "shaft" else "open_cave"})
+    monkeypatch.setattr(env, "build_tactical", lambda *_args, **_kwargs: {"ok": False, "reason": "place_failed"})
+    result = SubcorticalInstinctController().on_encounter(env, {
+        "source": "pre_hurt_melee", "primary_entity_id": zombie["id"], "primary_type": zombie["name"],
+    })
+
+    retreat = next(action for action in result["actions"] if action["action"] == "flee")
+    if scene in {"boxed", "shaft", "unknown_attacker_position"}:
+        assert not path and retreat["reason"] == "no_safe_retreat"
+    else:
+        assert path and retreat["ok"]
+        if scene == "clear":
+            assert path[0][2] == pytest.approx(4.5)
+        else:
+            assert all(math.dist(creeper["pos"], point) >= 6 for point in path)
+        if scene == "second_leg":
+            assert len(path) == 2 and path[-1][2] == pytest.approx(9.0)
+
 @pytest.mark.parametrize("mob, distance", [("creeper", 4.1), ("zombie", 2.5)])
 @pytest.mark.parametrize("visibility", [
     "occluded", "exposed", "another_exposed", "unknown", "occluded_then_hurt",

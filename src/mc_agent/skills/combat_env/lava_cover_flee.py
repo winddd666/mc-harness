@@ -676,7 +676,6 @@ class _LavaCoverFleeMixin:
                 pass
         return _lava_result(st_end)
 
-
     def _blocks_shot(
         self, pos: Sequence[float], threat_pos: Sequence[float], *, deadline: float | None = None,
     ) -> bool:
@@ -861,7 +860,6 @@ class _LavaCoverFleeMixin:
             if not confirmed:
                 result["reason"] = "placement_unconfirmed"
         return result
-
 
     def seek_natural_cover(
         self, threat_pos: Sequence[float], *, other_shooters: Sequence[Sequence[float]] = (), allow_stationary: bool = True,
@@ -1183,25 +1181,27 @@ class _LavaCoverFleeMixin:
         require_blast_clearance = keep_blast_clearance or avoid_blast
         blast_offsets = [
             tuple(float(threat[axis]) - float(pos0[axis]) for axis in range(3))
-            for threat in (threat_pos, *other_creepers)
-        ] if (other_creepers or require_blast_clearance) and threat_pos is not None and len(threat_pos) >= 3 else []
+            for threat in (threat_pos, *other_creepers) if threat is not None and len(threat) >= 3
+        ] if other_creepers or require_blast_clearance else []
 
-        def blast_clearance(yaw: float, travel: float) -> tuple[float, float]:
+        def blast_clearance(yaw: float, travel: float, start: Sequence[float] = pos0) -> tuple[float, float]:
             ux, uz = yaw_to_unit_xz(yaw)
             loss = 0.0
             endpoint = math.inf
             step = min(travel, 3.0)
-            for dx, dy, dz in blast_offsets:
+            sx, sy, sz = (float(start[axis]) - float(pos0[axis]) for axis in range(3))
+            for bx, by, bz in blast_offsets:
+                dx, dy, dz = bx - sx, by - sy, bz - sz
                 nearest_step = max(0.0, min(travel, dx * ux + dz * uz))
                 nearest = math.hypot(dx - ux * nearest_step, dy, dz - uz * nearest_step)
-                loss = max(loss, min(6.0, math.hypot(dx, dy, dz)) - nearest)
+                loss = max(loss, min(6.0, math.hypot(bx, by, bz)) - nearest)
                 endpoint = min(endpoint, math.hypot(dx - ux * step, dy, dz - uz * step))
             return -loss, endpoint
 
+        # The first terrain probe covers 3.5m and the optional second leg can add six.
         blast_route_length = min(float(distance), 9.5)
         if other_creepers and blast_offsets:
             yaws.extend((pref_yaw + math.pi / 2, pref_yaw - math.pi / 2))
-            # The optional second leg can add six blocks in the same direction.
             yaws.sort(key=lambda yaw: blast_clearance(yaw, blast_route_length), reverse=True)
         elif (other_shooters or other_melee) and threat_pos is not None and len(threat_pos) >= 3:
             # A follow-up move keeps the selected heading. Account for both legs before probing terrain.
@@ -1403,7 +1403,9 @@ class _LavaCoverFleeMixin:
         visibility_deadline = time.monotonic() + 0.75
         for leg in dict.fromkeys((remaining, min(remaining, 6.0), min(remaining, 3.5))):
             route = probe_route(mid_pos, chosen_yaw, leg)
-            if route is not None:
+            if route is not None and (
+                not require_blast_clearance or blast_clearance(chosen_yaw, leg, mid_pos)[0] >= -1e-6
+            ):
                 remaining = leg
                 break
         else:
@@ -1431,7 +1433,6 @@ class _LavaCoverFleeMixin:
         if wait_for_ground:
             st_final = settle_airborne(st_final, st0)
         return retreat_result(st_final)
-
 
     def guard_zombified_piglin_pursuit(
         self, landing: dict[str, Any], trigger: ThreatTrigger, retreats: Sequence[dict[str, Any]],
@@ -1550,7 +1551,6 @@ class _LavaCoverFleeMixin:
             if outcome["ok"] and before is not None and after <= before:
                 outcome.update(ok=False, reason="melee_clearance_unconfirmed")
         return outcome
-
 
     def _point_allowed(self, x: float, z: float, *, action: str = "combat_env") -> bool:
         """Return True unless an enabled VoidGeofence rejects `(x, z)` via `check_point`."""
