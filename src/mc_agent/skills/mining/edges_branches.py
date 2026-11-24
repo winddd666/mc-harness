@@ -130,7 +130,14 @@ class _EdgesBranchesMixin:
         mined_ores: list[list[int]] = []
 
         next_stance = self.bot.status()
-        confirmed = start_anchor = _floor_pos(next_stance["pos"])
+        start_anchor = _floor_pos(next_stance["pos"])
+        parent = self.nodes.get(parent_node_id)
+        if next_stance.get("on_ground") is False and parent is not None:
+            x, y, z = parent.anchor
+            # A hop can cross the block boundary above the recorded floor.
+            if start_anchor == (x, y + 1, z):
+                start_anchor = parent.anchor
+        confirmed = start_anchor
         waypoints.append(start_anchor)
 
         for _ in range(max_steps):

@@ -301,6 +301,57 @@ def test_excavated_step_waits_for_a_small_dry_hop(monkeypatch, landing):
         assert airborne_reads == (4 if landing == "still_airborne" else 2)
 
 
+@pytest.mark.parametrize("landing", ["recorded", "still_airborne", "displaced"])
+def test_descent_starts_from_recorded_floor_after_apex_crosses_a_level(monkeypatch, landing):
+    start, step = (0, 63, 0), (1, 62, 0)
+    world = _MockMineWorld(start_pos=(0.5, 63.0, 0.5), surface_y=80, dimension="overworld")
+    world.blocks[start] = world.blocks[(0, 64, 0)] = "air"
+    world.blocks[(0, 63, -1)] = world.blocks[(0, 64, -1)] = "air"
+    samples = 0
+    movement_and_digs = []
+
+    def handler(request):
+        nonlocal samples
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if samples and endpoint in {"dig", "place", "move_to", "control"}:
+            movement_and_digs.append(endpoint)
+        response = world.handler(request)
+        if endpoint == "move_to" and world.pos == [1.5, 62.0, 0.5]:
+            world.blocks[(2, 62, 0)] = "iron_ore"
+        if endpoint != "status" or branch is None or branch.status != "active" or movement_and_digs:
+            return response
+        samples += 1
+        payload = response.json()
+        if samples == 1 or landing == "still_airborne":
+            payload["result"].update(pos=[0.5, 64.2, 0.5], on_ground=False)
+        elif landing == "displaced":
+            world.pos[:] = [0.5, 63.0, -0.5]
+            payload["result"]["pos"] = world.pos
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        skills = MacroSkills(bot)
+        engine = skills.mining_dfs
+        branch = None
+        assert engine.run(action="status")["ok"]
+        engine.target_y = 62
+        collar = engine._init_collar(start, target_y=62, geofence=None, viable_dirs=["east"])
+        branch = collar.branches[0]
+        result = skills.mine_dfs(target="iron", target_y=62, goal_count=1, max_duration_s=10, strategy="fishbone")
+
+    if landing == "recorded":
+        assert result["stop_reason"] == "quota_reached"
+        assert result["target_gained"] == 1
+        assert world.visited_blocks[0] == step and step in engine.known_corridor_positions
+        assert (0, 65, 0) not in engine.known_corridor_positions
+    else:
+        assert result["stop_reason"] == "unsafe_stance"
+        assert not movement_and_digs and not world.dig_log
+        assert branch.status == "pending"
+        assert step not in engine.known_corridor_positions
+
+
 @pytest.mark.parametrize("status_update, expected", [
     ({}, "dug"),
     ({"in_water": True}, "unsafe_stance"),
