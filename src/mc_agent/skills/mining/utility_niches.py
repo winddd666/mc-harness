@@ -13,7 +13,7 @@ from ._base import (
     AIR_BLOCKS, DIRECTIONS, PASSABLE_BLOCKS, PICKAXE_TIERS, ShaftNode,
     _compute_empty_slots, _extract_item_remaining_durability, _floor_pos, _inventory_snapshot_and_counts, _total_planks,
 )
-from ._budget import _BudgetSession, _MiningMovementInterrupted
+from ._budget import _BudgetSession, _MiningMovementInterrupted, _RecraftWorkbenchPlacements
 
 # These blocks are recognized as stable enclosure by the workbench skill.
 _NICHE_WALLS = frozenset({
@@ -124,16 +124,18 @@ class _UtilityNicheMixin:
         return torches.get("crafted") == "torch" and torches.get("gained", 0) >= 4
 
     def _craft_burner_pickaxe(self, scoped: _BudgetSession | None) -> dict[str, Any]:
-        if scoped is None:
+        # The macro wrapper handles confirmed temporary Overworld tables when its cleanup is active.
+        macro_owns_cleanup = self._ledger_dimension == "overworld" and getattr(self.skills, "_dfs_workbench_reports", None) is not None
+        if scoped is None or macro_owns_cleanup:
             return self.skills.craft_gear(item="stone_pickaxe", count=1)
-        placements: dict[tuple[int, int, int], tuple[Any, float]] = {}
+        placements = _RecraftWorkbenchPlacements()
         scoped.recraft_workbenches = placements
         try:
             return self.skills.craft_gear(item="stone_pickaxe", count=1)
         finally:
             scoped.recraft_workbenches = None
             if self.matches_dimension(scoped.last_status):
-                self._pending_recraft_workbenches.update(placements)
+                self._pending_recraft_workbenches.update(placements.confirmed)
 
     def _recraft_workbench_receipt(self, status: dict[str, Any]) -> list[list[int]]:
         if not self.matches_dimension(status):
