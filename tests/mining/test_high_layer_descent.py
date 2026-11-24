@@ -64,6 +64,108 @@ def test_first_dig_timeout_distinguishes_relocation_from_confirmed_advance(monke
         assert result["stop_reason"] == "time_slice_progress" and result["ok"]
 
 
+def test_repeated_descent_before_first_dig_timeout_requires_replanning(monkeypatch):
+    world = _MockMineWorld(start_pos=(0.5, 18.0, 0.5), surface_y=64)
+    clock = _MiningClock()
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.monotonic", clock.monotonic)
+    attempted = []
+
+    def handler(request):
+        if request.url.path.endswith("/dig"):
+            attempted.append(json.loads(request.content)["pos"])
+            clock.sleep(request.extensions["timeout"]["read"])
+            raise httpx.ReadTimeout("dig did not return", request=request)
+        return world.handler(request)
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(kind="collar", anchor=(0, 18, 0), parent_id=None, edge_from_parent=None, branches=[])
+        engine.collar_node_id = engine.active_node_id = collar.node_id
+        landings = iter(((5, 13), (5, 13), (5, 13), (5, 13), (6, 12)))
+
+        def dig_after_descent(**kwargs):
+            world.pos = [0.5, 18.0, 0.5]
+            engine.bot.status()
+            engine.bot.inventory()
+            x, y = next(landings)
+            world.pos = [x + 0.5, float(y), 0.5]
+            engine.bot.status()
+            engine.bot.call("dig", {"pos": [x, y, len(attempted) + 1]})
+
+        monkeypatch.setattr(engine, "_run", dig_after_descent)
+        results = [engine.run(target="iron", max_duration_s=20) for _ in range(5)]
+
+    assert len(attempted) == len({tuple(pos) for pos in attempted}) == 5
+    assert all(result["timeout_path"] == "dig" and result["dug_count"] == 0 for result in results)
+    assert results[0]["stop_reason"] == results[-1]["stop_reason"] == "time_slice_progress"
+    for result in results[1:4]:
+        assert result["stop_reason"] == "time_slice" and result["requires_replan"] and not result["ok"]
+        assert "retry_with" not in result["suggested_next"]
+
+
+@pytest.mark.parametrize("observation", ["pickup", "no_pickup", "no_baseline", "no_headroom", "read_failed", "life_changed"])
+def test_first_dig_timeout_settles_target_pickup_from_this_slice(monkeypatch, observation):
+    world = _MockMineWorld(
+        start_pos=(0.5, 13.0, 0.5), surface_y=64,
+        inventory_items=[{"name": "raw_iron", "count": 1, "slot": 9}],
+    )
+    clock = _MiningClock()
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.monotonic", clock.monotonic)
+    endpoints = []
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        endpoints.append(endpoint)
+        if endpoint == "dig":
+            if observation != "no_pickup":
+                world._add_item("raw_iron")
+            clock.sleep(request.extensions["timeout"]["read"])
+            if observation == "no_headroom":
+                clock.now = engine._budget_session.deadline
+            raise httpx.ReadTimeout("dig did not return", request=request)
+        if endpoint == "inventory" and observation == "read_failed" and "dig" in endpoints:
+            clock.sleep(request.extensions["timeout"]["read"])
+            raise httpx.ReadTimeout("inventory did not return", request=request)
+        response = world.handler(request)
+        if endpoint == "status" and observation == "life_changed" and "dig" in endpoints:
+            payload = response.json()
+            payload["result"]["last_death"] = {"t": 123.0}
+            return httpx.Response(200, json=payload)
+        return response
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        assert bot.inventory()["items"][0]["count"] == 1
+        endpoints.clear()
+        engine = MacroSkills(bot).mining_dfs
+
+        def timed_out_dig(**kwargs):
+            engine.bot.status()
+            if observation != "no_baseline":
+                engine.bot.inventory()
+            engine.bot.call("dig", {"pos": [1, 13, 0]})
+
+        monkeypatch.setattr(engine, "_run", timed_out_dig)
+        deadline = clock.now + 20.0
+        result = engine.run(target="iron", goal_count=1, max_duration_s=20)
+
+    assert clock.now <= deadline
+    assert endpoints.count("dig") == endpoints.count("stop") == 1
+    if observation == "life_changed":
+        assert result["stop_reason"] == "life_changed" and not result.get("target_gained")
+        return
+    assert result["timeout_path"] == "dig" and result["dig_target"] == [1, 13, 0]
+    assert result["dug_count"] == 0
+    assert result["target_gained_known"] is (observation in {"pickup", "no_pickup"})
+    if observation == "pickup":
+        assert result["stop_reason"] == "quota_reached" and result["goal_met"]
+        assert result["target_gained"] == 1 and result["target_inventory_count"] == 2
+    else:
+        assert result["stop_reason"] == "time_slice" and result["target_gained"] == 0
+    if observation in {"no_baseline", "no_headroom"}:
+        assert endpoints[endpoints.index("dig") + 1:] == ["stop"]
+
+
 @pytest.mark.parametrize("passage", ["dry", "wet", "missing_floor", "hurt_after_move", "busy_after_move"])
 def test_backtrack_blocked_rejoins_a_safe_branch_at_the_current_depth(monkeypatch, passage):
     collar_pos, start, side = (0, 43, -2), (0, 41, 0), (2, 41, 0)

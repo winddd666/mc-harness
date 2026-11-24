@@ -80,6 +80,7 @@ class _BudgetSession:
         self._observed_death_time: Any = None
         self.first_inventory: dict[str, Any] | None = None
         self.last_inventory: dict[str, Any] | None = None
+        self.inventory_after_dig_timeout = False
         self.timeout_path: str | None = None
         self.timeout_dig_pos: tuple[int, int, int] | None = None
         self.timeout_dig_read_s = 0.0
@@ -114,6 +115,29 @@ class _BudgetSession:
         return stopped.get("released") is True or (
             stopped.get("stopped") is True and "action" in stopped and stopped["action"] is None
         )
+
+    def refresh_inventory_after_dig_timeout(self) -> None:
+        now = time.monotonic()
+        if (
+            self.timeout_path != "dig" or self.first_inventory is None or not self.last_status
+            or self.deadline - now < 0.75
+        ):
+            return
+        work_deadline, previous_inventory = self.deadline, self.last_inventory
+        self.deadline = min(work_deadline, now + 2.0)
+        try:
+            inventory = self.call("inventory", method="GET", timeout_s=0.5)
+            if not isinstance(inventory.get("items"), list):
+                return
+            # Confirm that the snapshot still belongs to the same life and dimension.
+            status = self.call("status", method="GET", timeout_s=0.5)
+            self.inventory_after_dig_timeout = status.get("ready") is not False
+        except (_MiningDeadline, ApiError, httpx.HTTPError):
+            pass
+        finally:
+            self.deadline, self.timeout_path = work_deadline, "dig"
+            if not self.inventory_after_dig_timeout:
+                self.last_inventory = previous_inventory
 
     def _align_soul_sand(self, status: dict[str, Any]) -> dict[str, Any]:
         pos = status.get("pos")

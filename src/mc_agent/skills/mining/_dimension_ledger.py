@@ -42,6 +42,7 @@ def _new_spatial_state(ledger: WorldLedger) -> dict[str, Any]:
         "collar_ceiling_y": None,
         "idle_calls": 0,
         "dry_calls": 0,
+        "_last_stalled_approach": None,
         "locked_cluster": None,
         "_last_locked_rep": None,
         "_locked_rep_dry_calls": 0,

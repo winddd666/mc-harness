@@ -138,6 +138,8 @@ class _RunnerMixin:
             if act == "explore":
                 requested = max(1, min(64, int(goal_count)))
                 t_gained = int(result.get("target_gained", 0))
+                if scoped.dug_count or t_gained:
+                    self._last_stalled_approach = None
                 result["goal_met"] = t_gained >= requested
                 result["dug_count"] = scoped.dug_count
                 self._track_locked_cluster_yield(result, attempted="target_gained" in result)
@@ -185,6 +187,7 @@ class _RunnerMixin:
             moved = len(scoped.positions) >= 2 and scoped.positions[-1] != scoped.positions[0]
             stalled_dig = scoped.timeout_dig_pos is not None and scoped.timeout_dig_read_s >= 1.0
             last_pos = scoped.last_status.get("pos")
+            repeated_approach = False
             # A level relocation before the first confirmed dig can just shuttle between candidate collars.
             unconfirmed_relocation = (
                 act == "explore" and stalled_dig and moved
@@ -218,12 +221,11 @@ class _RunnerMixin:
             if scoped.timeout_dig_pos is not None:
                 result["dig_target"] = list(scoped.timeout_dig_pos)
             if act == "explore":
+                before, after = scoped.first_inventory, scoped.last_inventory
+                inventory_pair = before is not None and after is not None and before is not after
                 gained = {}
-                if scoped.first_inventory is not None and scoped.last_inventory is not None:
-                    gained = _positive_inv_delta(
-                        _inventory_counts_from_raw(scoped.first_inventory),
-                        _inventory_counts_from_raw(scoped.last_inventory),
-                    )
+                if inventory_pair:
+                    gained = _positive_inv_delta(_inventory_counts_from_raw(before), _inventory_counts_from_raw(after))
                 profile = _resolve_target_profile(
                     target, target_y, dimension=normalize_dimension(scoped.last_status.get("dimension")),
                 )
@@ -234,6 +236,7 @@ class _RunnerMixin:
                     goal_met=target_gained >= requested,
                     goal_count=requested,
                     target_gained=target_gained,
+                    target_gained_known=inventory_pair and (scoped.timeout_path != "dig" or scoped.inventory_after_dig_timeout),
                     gained=gained,
                     dug_count=scoped.dug_count,
                     recrafted_picks=recrafted,
@@ -251,8 +254,15 @@ class _RunnerMixin:
                         message="镐耐久不足，回井口补给途中达到时间上限。请继续 action='return_collar'，补好镐后再 explore。",
                     )
                 else:
-                    advanced = moved and not unconfirmed_relocation
-                    made_progress = bool(advanced or scoped.dug_count or gained or recrafted)
+                    if scoped.dug_count or target_gained:
+                        self._last_stalled_approach = None
+                    elif stalled_dig and moved:
+                        # Changing ore faces at the same landing does not extend the route.
+                        approach = (scoped.last_status.get("last_death"), scoped.positions[0], scoped.positions[-1])
+                        repeated_approach = approach == self._last_stalled_approach
+                        self._last_stalled_approach = approach
+                    advanced = moved and not (unconfirmed_relocation or repeated_approach)
+                    made_progress = bool(advanced or scoped.dug_count or recrafted or (target_gained if stalled_dig else gained))
                     if (
                         stalled_dig and not made_progress
                         and len(self.nodes) == 1 and self.collar_node_id in self.nodes
@@ -340,7 +350,9 @@ class _RunnerMixin:
                     "if_blocked": "处理前方障碍，或换到安全站位后重新规划。",
                 }
                 result["message"] = "本轮因时间限制中止。请先检查站位及障碍，避免原地用相同参数重试。"
-                if unconfirmed_relocation:
+                if repeated_approach:
+                    result["message"] = "本轮再次走到同一落脚点后挖掘超时。请检查安全支路，或沿已记录的矿道回撤。"
+                elif unconfirmed_relocation:
                     result["message"] = "本轮挖掘超时，已暂缓同一格。请先检查安全支路，或沿已记录的矿道回撤。"
                 elif budget < 90:
                     next_steps["retry_with"] = {"max_duration_s": max(20, min(90, math.ceil(budget + 15)))}

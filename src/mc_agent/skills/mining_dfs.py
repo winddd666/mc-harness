@@ -398,6 +398,8 @@ class MiningDFSEngine(
                     return result
         except _MiningDeadline:
             self._finish_pickaxe_handoff(scoped)
+            if str(kwargs.get("action") or "explore").strip().lower() == "explore":
+                scoped.refresh_inventory_after_dig_timeout()
             raise
         if result.get("stop_reason") not in {"hurt", "not_ready", "not_grounded", "unsafe_stance", "interrupted"}:
             self._finish_pickaxe_handoff(scoped)
