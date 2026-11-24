@@ -25,6 +25,10 @@ class _RetreatMixin:
         if not self.nodes or self.collar_node_id is None:
             return {"ok": False, "mode": "retreat_shaft", "reason": "no_shaft"}
         st = self.bot.status()
+        if not self._can_use_spatial_state(st):
+            return {"ok": False, "mode": "retreat_shaft", "reason": "shaft_dimension_changed"}
+        if self._budget_session is not None:
+            self._budget_session.require_dimension = self._ledger_dimension is not None
         pos = _floor_pos(st.get("pos") or [0, 64, 0])
         if not self.is_inside_shaft(pos):
             return {"ok": False, "mode": "retreat_shaft", "reason": "not_in_shaft", "pos": list(pos)}

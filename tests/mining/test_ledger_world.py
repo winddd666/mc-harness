@@ -6,16 +6,131 @@ import pytest
 
 from mc_agent.bot import BotSession
 from mc_agent.skills.library import MacroSkills
-from mc_agent.skills.mining_dfs import MiningDFSEngine, WorldLedger
+from mc_agent.skills.mining_dfs import MiningDFSEngine, ShaftEdge, WorldLedger
+from tests.mining._common import _MockMineWorld
 
 
 OLD_COLLAR = (431188, 72, 384424)
 NEW_COLLAR = (-11032, 68, -10810)
 
 
-def _open_engine(endpoint, username="OB4"):
-    with BotSession("offline", bot_username=username, base_url=endpoint) as bot:
-        return MiningDFSEngine(MacroSkills(bot))
+def test_same_engine_return_and_retreat_do_not_use_another_dimensions_shaft(tmp_path):
+    world = _MockMineWorld(
+        start_pos=(0.5, 26.0, 0.5), surface_y=64, dimension="overworld",
+    )
+    collar_cell, lower_cell = (1, 27, 0), (0, 26, 0)
+
+    def status_only(request):
+        assert request.url.path.rsplit("/", 1)[-1] in {"status", "get_block"}, "foreign shaft dispatched movement"
+        return world.handler(request)
+
+    with BotSession("offline", transport=httpx.MockTransport(status_only)) as bot:
+        skills = MacroSkills(bot)
+        engine = MiningDFSEngine(skills, ledger_path=tmp_path / "ledger.json")
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(
+            kind="collar", anchor=collar_cell, parent_id=None, edge_from_parent=None, branches=[],
+        )
+        engine.collar_node_id = collar.node_id
+        engine.collar_ceiling_y = collar.anchor[1] + 30
+        lower = engine._create_node(
+            kind="spine", anchor=lower_cell, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("stair_down", "west", [collar_cell, lower_cell]), branches=[],
+        )
+        engine.exhausted_collars.append(OLD_COLLAR)
+        assert engine.is_inside_shaft()
+
+        world.dimension = "minecraft:the_nether"
+        assert not engine.is_inside_shaft()
+        assert engine.retreat_into_shaft(seal_behind=False)["reason"] == "shaft_dimension_changed"
+        assert engine._navigate_to_node(collar.node_id, min_hp_ref=[20.0]) == (False, "shaft_dimension_changed")
+        result = engine.run(action="climb_out")
+        assert result["climb"]["recorded_collar_y"] is None
+        assert result["climb"]["target_y"] == lower_cell[1]
+        result = engine.run(action="return_collar")
+        assert result["stop_reason"] == "no_collar_recorded"
+        assert result["tree"]["exhausted_collars"] == []
+        assert not engine._is_self_cavity([lower_cell])
+        assert engine.run(action="status")["tree"]["node_count"] == 0
+        engine.exhausted_collars.append(NEW_COLLAR)
+
+        world.dimension = None
+        assert not engine.is_inside_shaft()
+        receipt = engine.run(action="status")
+        assert receipt["stop_reason"] == "dimension_unconfirmed"
+        assert "tree" not in receipt
+
+        world.dimension = "world"
+        result = engine.run(action="status")
+        assert result["tree"]["active_node_id"] == lower.node_id
+        assert result["tree"]["exhausted_collars"] == [list(OLD_COLLAR)]
+        assert engine._is_self_cavity([lower_cell])
+        assert engine.is_inside_shaft()
+
+        world.dimension = "the_nether"
+        assert engine.run(action="status")["tree"]["exhausted_collars"] == [list(NEW_COLLAR)]
+
+
+def test_dimension_loss_during_return_stops_recovery_without_exposing_old_tree(tmp_path):
+    world = _MockMineWorld(start_pos=(0.5, 26.0, 0.5), surface_y=64, dimension="overworld")
+    collar_cell, lower_cell = (1, 26, 0), (0, 26, 0)
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint in {"control", "move_to", "dig", "place"}:
+            assert endpoint == "move_to" and world.dimension == "overworld"
+            world.dimension = None
+            return httpx.Response(200, json={"ok": True, "result": {}})
+        return world.handler(request)
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        engine = MiningDFSEngine(MacroSkills(bot), ledger_path=tmp_path / "ledger.json")
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(
+            kind="collar", anchor=collar_cell, parent_id=None, edge_from_parent=None, branches=[],
+        )
+        engine.collar_node_id = collar.node_id
+        lower = engine._create_node(
+            kind="spine", anchor=lower_cell, parent_id=collar.node_id,
+            edge_from_parent=ShaftEdge("spine_forward", "west", [collar_cell, lower_cell]), branches=[],
+        )
+        result = engine.run(action="return_collar")
+
+    assert world.dimension is None
+    assert result["stop_reason"] == "life_changed"
+    assert result["tree"] == {}
+    assert engine.active_node_id == lower.node_id
+
+
+def test_first_confirmed_dimension_drops_unconfirmed_in_memory_coordinates():
+    world = _MockMineWorld()
+    with BotSession("offline", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        engine._record_corridor(OLD_COLLAR)
+        assert engine._is_self_cavity([OLD_COLLAR])
+
+        world.dimension = "minecraft:overworld"
+        assert engine.run(action="status")["ok"]
+        assert not engine._is_self_cavity([OLD_COLLAR])
+        assert engine.matches_dimension({"dimension": "world"})
+        assert not engine.matches_dimension({"dimension": None})
+
+
+class _StatusTransport(httpx.BaseTransport):
+    def __init__(self, dimension):
+        self.dimension = dimension
+
+    def handle_request(self, request):
+        assert request.url.path.endswith("/status")
+        return httpx.Response(200, json={"ok": True, "result": {"dimension": self.dimension}})
+
+
+def _open_engine(endpoint, username="OB4", dimension="overworld"):
+    with BotSession("offline", bot_username=username, base_url=endpoint, transport=_StatusTransport(dimension)) as bot:
+        engine = MiningDFSEngine(MacroSkills(bot))
+        engine.run(action="status")
+        return engine
 
 
 @pytest.mark.parametrize("endpoint, world_id", [
@@ -78,10 +193,49 @@ def test_unscoped_legacy_ledger_is_preserved_but_not_adopted(monkeypatch, tmp_pa
     original = legacy_path.read_bytes()
 
     engine = _open_engine("https://world-a.invalid/api/v1")
+    unpartitioned = WorldLedger(engine._ledger_base_path)
+    unpartitioned.record_corridor(OLD_COLLAR)
+    unpartitioned.record_exhausted_collar(OLD_COLLAR)
+    assert unpartitioned.save()
+    unpartitioned_contents = unpartitioned.path.read_bytes()
+
+    engine = _open_engine("https://world-a.invalid/api/v1")
     assert not engine._is_self_cavity([OLD_COLLAR])
+    assert engine.exhausted_collars == []
     engine.ledger.record_corridor(NEW_COLLAR)
     assert engine.ledger.save()
     assert legacy_path.read_bytes() == original
+    assert unpartitioned.path.read_bytes() == unpartitioned_contents
+
+
+def test_same_endpoint_and_map_restart_only_loads_current_dimension(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MC_WORLD_ID", "persistent-map")
+    endpoint = "https://world-a.invalid/api/v1"
+    overworld = _open_engine(endpoint)
+    overworld.ledger.record_corridor(OLD_COLLAR)
+    overworld.ledger.record_exhausted_collar(OLD_COLLAR)
+    assert overworld.ledger.save()
+
+    nether = _open_engine(endpoint, dimension="minecraft:the_nether")
+    assert nether.ledger.path != overworld.ledger.path
+    assert nether.exhausted_collars == []
+    assert not nether._is_self_cavity([OLD_COLLAR])
+    nether.ledger.record_corridor(NEW_COLLAR)
+    nether.ledger.record_exhausted_collar(NEW_COLLAR)
+    assert nether.ledger.save()
+
+    restarted = _open_engine(endpoint, dimension="world_nether")
+    assert restarted.ledger.path == nether.ledger.path
+    assert restarted.exhausted_collars == [NEW_COLLAR]
+    assert restarted._is_self_cavity([NEW_COLLAR])
+    assert not restarted._is_self_cavity([OLD_COLLAR])
+    assert _open_engine(endpoint, dimension="minecraft:overworld").exhausted_collars == [OLD_COLLAR]
+    for dimension in (None, "unknown"):
+        unconfirmed = _open_engine(endpoint, dimension=dimension)
+        assert unconfirmed.ledger.path is None
+        assert unconfirmed.exhausted_collars == []
+        assert not unconfirmed.ledger.save()
 
 
 def test_mock_transport_never_uses_persistent_ledger(monkeypatch, tmp_path):

@@ -418,7 +418,9 @@ class _ClimbDropsMixin:
         turn per blocked direction made a 120-block climb cost 10-15 minutes. Doing the probing
         and the repetition in-call turns that into 1-3 turns.
         """
-        start_y = _floor_pos(self.bot.status().get("pos") or [0, 64, 0])[1]
+        scoped = self._budget_session
+        start_status = (scoped.last_status if scoped is not None else None) or self.bot.status()
+        start_y = _floor_pos(start_status.get("pos") or [0, 64, 0])[1]
         # explore refuses at y <= ceiling-20, so climbing must overshoot that boundary by a few
         # blocks. With target_y == ceiling-20 the two thresholds coincide and live n0332 looped
         # forever: climb_out "reached" at 42, explore rejected 42, climb again, ...

@@ -112,6 +112,7 @@ from mc_agent.skills.mining.collar_radar import _CollarRadarMixin
 from mc_agent.skills.mining.climb_drops import _ClimbDropsMixin
 from mc_agent.skills.mining.vein_extract import _VeinExtractMixin
 from mc_agent.skills.mining.retreat import _RetreatMixin
+from mc_agent.skills.mining._dimension_ledger import _DimensionLedgerMixin
 from mc_agent.skills.mining.edges_branches import _EdgesBranchesMixin
 from mc_agent.skills.mining.layer_replan import _LayerReplanMixin
 from mc_agent.skills.mining.runner import _RunnerMixin
@@ -122,6 +123,7 @@ class MiningDFSEngine(
     _ClimbDropsMixin,
     _VeinExtractMixin,
     _RetreatMixin,
+    _DimensionLedgerMixin,
     _EdgesBranchesMixin,
     _LayerReplanMixin,
     _RunnerMixin,
@@ -138,41 +140,9 @@ class MiningDFSEngine(
         self.bot = skills.bot
         self._explicit_strategy: str | None = normalize_dfs_strategy(strategy) if strategy is not None else None
         self.strategy: str = self._explicit_strategy or normalize_dfs_strategy(None)
-        resolved_ledger = ledger_path if ledger_path is not None else _default_ledger_path_for_bot(self.bot)
-        self.ledger = WorldLedger(resolved_ledger)
-        self.nodes: dict[int, ShaftNode] = {}
-        self.next_node_id: int = 1
-        self.collar_node_id: int | None = None
-        self.active_node_id: int | None = None
-        self.target_y: int = 16
-        self.deferred_ores: dict[tuple[int, int, int], DeferredOreRecord] = {}
-        self.mined_ore_positions: set[tuple[int, int, int]] = set()
-        self.unreachable_ores: dict[tuple[int, int, int], tuple[float, str]] = {}
-        self.excavated_positions: set[tuple[int, int, int]] = set(self.ledger.excavated_positions)
-        self.known_corridor_positions: set[tuple[int, int, int]] = set(self.ledger.known_corridor_positions)
-        self.exhausted_collars: list[tuple[int, int, int]] = list(self.ledger.exhausted_collars)
-        self.radar_targets: list[tuple[int, int, int]] = []
-        self.ever_seen_radar_ores: set[tuple[int, int, int]] = set()
+        self._init_dimension_ledger(ledger_path)
         self.recrafted_picks: int = 0
-        self.fluid_aborts: int = 0
-        # Set when a water/cave-trap shaft is abandoned while we are still deep underground.
-        self.fluid_abandoned_deep: bool = False
-        # Highest collar ever opened this run = the surface datum we must not reset away from.
-        self.collar_ceiling_y: int | None = None
-        # Consecutive explore calls that returned "ok" without moving or gaining anything.
-        self.idle_calls: int = 0
-        # Ore blocks broken whose drop could not be picked up (through-wall mining losses).
         self.lost_drops: int = 0
-        # Consecutive calls on this shaft that produced no target item at all.
-        self.dry_calls: int = 0
-        self.locked_cluster: dict[str, Any] | None = None
-        self._last_locked_rep: tuple[int, int, int] | None = None
-        self._locked_rep_dry_calls: int = 0
-        self._locked_rep_best_distance: float = math.inf
-        self._last_radar_anchor: tuple[int, int, int] | None = None
-        self.sealed_positions: set[tuple[int, int, int]] = set()
-        self.catch_blocks_placed: list[list[int]] = []
-        self.bridge_blocks_placed: list[list[int]] = []
         self.stone_pick_rock_equips: int = 0
         self.ore_pick_equips: int = 0
         self.dug_during_return: int = 0
@@ -183,11 +153,7 @@ class MiningDFSEngine(
         self._active_geofence: Any = None
         self._deadline: float | None = None
         self._budget_session: _BudgetSession | None = None
-        self._explore_backtrack_stop: tuple[ShaftNode, int, list[float], int] | None = None
-        self._water_interrupted_shaft: _WaterInterruptedShaft | None = None
-        # Remember failed escape primitives at each cell across time slices. Otherwise
-        # a slow blocked north stair consumes every call and south is never attempted.
-        self._climb_failures: dict[tuple[int, int, int], set[tuple[str, str]]] = {}
+
 
 
     def _refresh_strategy(self, override: str | None = None) -> str:

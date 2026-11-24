@@ -66,6 +66,7 @@ def test_flee_stops_on_interruption_during_shaft_retreat(
         skills = MacroSkills(bot)
         engine = MiningDFSEngine(skills, ledger_path=tmp_path / "ledger.json")
         skills._mining_dfs = engine
+        assert engine.run(action="status")["ok"]
         collar = engine._create_node(
             kind="collar", anchor=anchors[0], parent_id=None, edge_from_parent=None, branches=[],
         )

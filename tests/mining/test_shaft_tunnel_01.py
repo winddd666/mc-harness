@@ -76,7 +76,7 @@ def test_mining_dfs_reset_relocates_away_from_old_collar() -> None:
 def test_world_ledger_persists_shaft_and_ores_across_respawn_and_disk(tmp_path: Path) -> None:
     """P2-7 fix: respawning 20 blocks from Collar reuses existing shaft 0-dig; disk ledger verifies live world."""
     ledger_file = tmp_path / "world_ledger.json"
-    world = _MockMineWorld(start_pos=(0.5, 76.0, 0.5), surface_y=76)
+    world = _MockMineWorld(start_pos=(0.5, 76.0, 0.5), surface_y=76, dimension="overworld")
     world.blocks[(0, 72, -5)] = "iron_ore"
     world.blocks[(1, 72, -4)] = "diamond_ore"
 
@@ -85,7 +85,7 @@ def test_world_ledger_persists_shaft_and_ores_across_respawn_and_disk(tmp_path: 
         skills._mining_dfs = MiningDFSEngine(skills, ledger_path=ledger_file)
         res1 = skills.mine_dfs(target="iron", goal_count=1, target_y=72, max_duration_s=15.0)
         assert res1["ok"] is True
-        assert ledger_file.exists()
+        assert skills._mining_dfs.ledger.path.exists()
 
     # New session + simulated respawn 18 blocks east at (18.5, 76.0, 0.5), now holding iron_pickaxe!
     world.pos = [18.5, 76.0, 0.5]

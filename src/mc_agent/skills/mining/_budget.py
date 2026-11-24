@@ -12,6 +12,7 @@ import httpx
 from ...errors import ApiError
 from ...kb import normalize_dimension
 from ._base import DIG_RECOVERY_RESERVE_S, TRACKED_ORES, _floor_pos
+from ._dimension_ledger import _known_dimension
 
 
 class _MiningDeadline(Exception):
@@ -63,6 +64,7 @@ class _BudgetSession:
         self.first_pos: list[float] | None = None
         self.last_status: dict[str, Any] = {}
         self.normalize_stance = normalize_stance
+        self.require_dimension = False
         self._observed_dimension: str | None = None
         self._observed_death_time: Any = None
         self.first_inventory: dict[str, Any] | None = None
@@ -132,12 +134,16 @@ class _BudgetSession:
         had_status = bool(self.last_status)
         self.last_status = status
         raw_dimension = status.get("dimension")
-        dimension = normalize_dimension(raw_dimension) if raw_dimension else None
+        if self.require_dimension:
+            dimension = _known_dimension(status)
+        else:
+            dimension = normalize_dimension(raw_dimension) if raw_dimension else None
         death = status.get("last_death")
         death_time = death.get("t") if isinstance(death, dict) else None
         if had_status and (
             status.get("alive") is False
             or (death_time is not None and death_time != self._observed_death_time)
+            or (self.require_dimension and dimension is None)
             or (dimension is not None and self._observed_dimension is not None and dimension != self._observed_dimension)
         ):
             raise _MiningLifeChanged

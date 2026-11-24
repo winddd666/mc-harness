@@ -115,7 +115,7 @@ class _NavigationMixin:
         reset_pos = None
         if ref_y is not None:
             try:
-                st_chk = self.bot.status()
+                st_chk = self._budget_session.last_status if self._budget_session is not None else self.bot.status()
                 reset_pos = _floor_pos(st_chk["pos"]) if st_chk.get("pos") else None
                 if reset_pos is not None and reset_pos[1] <= ref_y - 20:
                     now_y = reset_pos[1]
@@ -1286,7 +1286,6 @@ class _NavigationMixin:
                 return candidate
         return None
 
-
     def _navigate_to_node(
         self,
         goal_node_id: int,
@@ -1302,6 +1301,8 @@ class _NavigationMixin:
         if deadline is not None and time.monotonic() >= deadline:
             return False, "walk_time_slice"
         st = self.bot.status()
+        if not self._can_use_spatial_state(st):
+            return False, "shaft_dimension_changed"
         issue = self._recorded_walk_interruption(st, min_hp_ref[0])
         if issue not in (None, "not_grounded") or st.get("in_water") or st.get("in_lava") or st.get("submerged"):
             return False, issue or "not_grounded"

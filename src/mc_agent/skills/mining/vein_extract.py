@@ -851,7 +851,9 @@ class _VeinExtractMixin:
         """True when the bot stands in its own carved works (corridor, vein pocket or node)."""
         if pos is None:
             st = self.bot.status()
-            pos = _floor_pos(st.get("pos") or [0, 64, 0])
+            if not self._can_use_spatial_state(st) or not st.get("pos"):
+                return False
+            pos = _floor_pos(st["pos"])
         for group in (self.known_corridor_positions, self.excavated_positions):
             for c in group:
                 if max(abs(pos[0] - c[0]), abs(pos[1] - c[1]), abs(pos[2] - c[2])) <= 1:

@@ -1172,6 +1172,8 @@ class _EdgesBranchesMixin:
             return False
 
         branch.status = "pending"
+        if not self._can_use_spatial_state(scoped.last_status):
+            return False
         if isinstance(deadline_failure, _CollarResupplyDeadline):
             return True
         if scoped.timeout_path == "dig" and not scoped.dug_count:
