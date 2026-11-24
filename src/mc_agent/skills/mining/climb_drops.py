@@ -321,7 +321,7 @@ class _ClimbDropsMixin:
         return (
             bool(pos) and bool(status.get("on_ground", True))
             and status.get("alive") is not False and status.get("ready") is not False
-            and not (status.get("in_water") or status.get("in_lava"))
+            and not (status.get("in_water") or status.get("in_lava") or status.get("submerged"))
             and _floor_pos(pos)[1] >= minimum_y
             and not self._climb_outside_fence(pos)
         )
@@ -512,6 +512,8 @@ class _ClimbDropsMixin:
             health = status.get("health")
             if isinstance(health, (int, float)) and health < minimum_health:
                 return "hurt"
+            if status.get("in_water") or status.get("in_lava") or status.get("submerged"):
+                return "entered_fluid"
             return None
 
         def construct(primitive: str, **kwargs: Any) -> dict[str, Any]:
@@ -519,7 +521,7 @@ class _ClimbDropsMixin:
             previous_health = stance.get("health")
             minimum_health = max(hp_ref[0], previous_health) if isinstance(previous_health, (int, float)) else hp_ref[0]
             interrupted_by = observed_interruption(stance, minimum_health)
-            if stance.get("on_ground") is False and not stance.get("in_water"):
+            if stance.get("on_ground") is False:
                 interrupted_by = interrupted_by or "not_grounded"
             if interrupted_by:
                 return {}
@@ -534,7 +536,7 @@ class _ClimbDropsMixin:
             if codes & {"died", "dead", "death", "life_changed", "body_changed"}:
                 interrupted_by = "life_changed"
             else:
-                interrupted_by = next((code for code in ("hurt", "interrupted", "not_ready") if code in codes), None)
+                interrupted_by = next((code for code in ("hurt", "interrupted", "not_ready", "entered_fluid") if code in codes), None)
             try:
                 stance = self.bot.status()
             except (ApiError, _MiningDeadline):
@@ -548,13 +550,13 @@ class _ClimbDropsMixin:
             interrupted_by = observed_interruption(stance, hp_ref[0])
             if interrupted_by:
                 break
-            if stance.get("on_ground") is False and not stance.get("in_water"):
+            if stance.get("on_ground") is False:
                 landing = _floor_pos(stance["pos"])
                 if landing[1] >= minimum_y and not self._climb_outside_fence(stance["pos"]):
                     break
                 stance = self._wait_for_excavated_step_landing(stance, landing, min_hp=hp_ref[0], deadline=deadline)
                 interrupted_by = observed_interruption(stance, hp_ref[0])
-                if stance.get("on_ground") is False and not stance.get("in_water"):
+                if stance.get("on_ground") is False:
                     interrupted_by = interrupted_by or "not_grounded"
                 if interrupted_by:
                     break

@@ -714,7 +714,7 @@ def test_nested_http_timeout_stops_the_action_and_restores_shared_sessions(monke
     next_steps = result["suggested_next"]
     assert "安全站位" in next_steps["if_blocked"]
     assert next_steps.get("retry_with") == ({"max_duration_s": retry_budget} if retry_budget else None)
-    assert [p.rsplit("/", 1)[-1] for p in calls] == ["status", "dig", "stop"]
+    assert [p.rsplit("/", 1)[-1] for p in calls] == ["status", "dig", "status", "stop"]
 
 
 def test_partial_slice_success_reports_goal_unmet_without_claiming_ore(monkeypatch) -> None:

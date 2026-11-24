@@ -54,7 +54,12 @@ class _UtilityNicheMixin:
                 placed = self.bot.call("place", {"item": "torch", "pos": list(cell)}, timeout_s=2.0)
                 if cause := placed.get("interrupted_by"):
                     raise _MiningMovementInterrupted(str(cause), placed.get("pos"))
-                lit = self._get_block_name(cell) in _TORCH_BLOCKS
+                block = self._get_block_name(cell)
+                lit = block in _TORCH_BLOCKS
+                if lit:
+                    scoped.torch_confirmations.append({
+                        "pos": list(cell), "block": block, "confirmed_at_unix_s": time.time(),
+                    })
             node.torch_placed = lit
             return lit
         except ApiError as exc:

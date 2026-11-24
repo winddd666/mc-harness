@@ -109,6 +109,7 @@ class _BudgetSession:
         self.confirmed_stone_pickaxe_crafts = 0
         self.recraft_workbenches: _RecraftWorkbenchPlacements | None = None
         self.ore_breaks: list[dict[str, Any]] = []
+        self.torch_confirmations: list[dict[str, Any]] = []
         self.positions: list[tuple[int, int, int]] = []
         self.climb_routes: list[tuple[int, list[tuple[int, int, int]]]] = []
         self.session = copy.copy(bot)
@@ -129,17 +130,21 @@ class _BudgetSession:
             self.session._mining_deadline = self.deadline
         return True
 
-    def release_timed_out_action(self) -> bool:
+    def confirm_life_for_stop(self, *, timeout_s: float) -> bool:
         if not self.last_status:
             return False
-        previous_timeout = self.timeout_path
+        previous_timeout, normalize_stance = self.timeout_path, self.normalize_stance
+        self.normalize_stance = False
         try:
-            status = self.call("status", method="GET", timeout_s=0.5)
+            status = self.call("status", method="GET", timeout_s=timeout_s)
         except (_MiningDeadline, ApiError, httpx.HTTPError):
             return False
         finally:
-            self.timeout_path = previous_timeout
-        if status.get("alive") is not True or status.get("ready") is not True:
+            self.timeout_path, self.normalize_stance = previous_timeout, normalize_stance
+        return status.get("alive") is True and status.get("ready") is True
+
+    def release_timed_out_action(self) -> bool:
+        if not self.confirm_life_for_stop(timeout_s=0.5):
             return False
         try:
             stopped = self._call("stop", {}, timeout_s=1.0, allow_reauth=False)

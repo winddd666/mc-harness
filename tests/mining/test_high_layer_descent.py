@@ -106,6 +106,7 @@ def test_repeated_descent_before_first_dig_timeout_requires_replanning(monkeypat
 
 @pytest.mark.parametrize("observation", [
     "pickup", "no_pickup", "no_baseline", "no_headroom", "read_failed", "life_changed", "dimension_changed",
+    "late_respawn", "late_dimension_change", "no_final_status",
 ])
 def test_first_dig_timeout_settles_target_pickup_from_this_slice(monkeypatch, observation):
     world = _MockMineWorld(
@@ -123,19 +124,22 @@ def test_first_dig_timeout_settles_target_pickup_from_this_slice(monkeypatch, ob
             if observation != "no_pickup":
                 world._add_item("raw_iron")
             clock.sleep(request.extensions["timeout"]["read"])
-            if observation == "no_headroom":
+            if observation in {"no_headroom", "late_respawn", "late_dimension_change", "no_final_status"}:
                 clock.now = engine._budget_session.deadline
             raise httpx.ReadTimeout("dig did not return", request=request)
         if endpoint == "inventory" and observation == "read_failed" and "dig" in endpoints:
             clock.sleep(request.extensions["timeout"]["read"])
             raise httpx.ReadTimeout("inventory did not return", request=request)
         response = world.handler(request)
-        if endpoint == "status" and observation in {"life_changed", "dimension_changed"} and "dig" in endpoints:
+        if endpoint == "status" and "dig" in endpoints:
             payload = response.json()
-            if observation == "life_changed":
+            if observation in {"life_changed", "late_respawn"}:
                 payload["result"]["last_death"] = {"t": 123.0}
-            else:
+            elif observation in {"dimension_changed", "late_dimension_change"}:
                 payload["result"]["dimension"] = "the_nether"
+            elif observation == "no_final_status":
+                clock.sleep(request.extensions["timeout"]["read"])
+                raise httpx.ReadTimeout("final status did not return", request=request)
             return httpx.Response(200, json=payload)
         return response
 
@@ -160,6 +164,10 @@ def test_first_dig_timeout_settles_target_pickup_from_this_slice(monkeypatch, ob
         assert result["stop_reason"] == "life_changed" and not result.get("target_gained")
         assert "stop" not in endpoints
         return
+    if observation in {"late_respawn", "late_dimension_change", "no_final_status"}:
+        assert result["stop_reason"] == "time_slice"
+        assert endpoints[endpoints.index("dig") + 1:] == ["status"]
+        return
     assert endpoints.count("stop") == 1
     assert result["timeout_path"] == "dig" and result["dig_target"] == [1, 13, 0]
     assert result["dug_count"] == 0
@@ -170,7 +178,7 @@ def test_first_dig_timeout_settles_target_pickup_from_this_slice(monkeypatch, ob
     else:
         assert result["stop_reason"] == "time_slice" and result["target_gained"] == 0
     if observation in {"no_baseline", "no_headroom"}:
-        assert endpoints[endpoints.index("dig") + 1:] == ["stop"]
+        assert endpoints[endpoints.index("dig") + 1:] == ["status", "stop"]
 
 
 @pytest.mark.parametrize("passage", ["dry", "wet", "missing_floor", "hurt_after_move", "busy_after_move"])

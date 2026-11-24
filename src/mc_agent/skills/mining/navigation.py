@@ -246,6 +246,9 @@ class _NavigationMixin:
             "surgical_extractions": self.surgical_extractions,
             "verified_ore_pickups": self.verified_ore_pickups,
         }
+        scoped = self._budget_session
+        if scoped is not None and scoped.torch_confirmations:
+            snap["torch_confirmations"] = list(scoped.torch_confirmations)
         if self.locked_cluster is not None:
             snap["locked_cluster"] = {
                 "rep": list(self.locked_cluster["rep"]),

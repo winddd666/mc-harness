@@ -487,3 +487,43 @@ def test_radar_ascent_rechecks_branch_anchor_before_digging():
     assert result["waypoints"] == [start]
     assert not world.dig_log and not world.place_log
     assert displaced not in engine.known_corridor_positions
+
+
+@pytest.mark.parametrize("displaced_at", ["before_dig", "after_dig", "failed_move"])
+def test_surgical_pocket_stops_writes_after_losing_the_expected_footing(monkeypatch, displaced_at) -> None:
+    from mc_agent.skills.mining_dfs import _MiningMovementInterrupted
+
+    anchor = (0, 20, 0)
+    ore = (3, 18 if displaced_at == "after_dig" else 21, 0)
+    displaced = [2.5, 16.0, 0.5]
+    world = _MockMineWorld(start_pos=(0.5, 20.0, 0.5), surface_y=64)
+    world.blocks[anchor] = world.blocks[(0, 21, 0)] = "air"
+    world.blocks[ore] = "iron_ore"
+    writes = []
+    if displaced_at == "before_dig":
+        world.pos[:] = displaced
+
+    def handler(request):
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint in {"dig", "place", "move_to", "look", "control"}:
+            writes.append(endpoint)
+        if endpoint == "move_to" and displaced_at == "failed_move":
+            world.pos[:] = displaced
+            return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
+        response = world.handler(request)
+        if endpoint == "dig" and displaced_at == "after_dig":
+            world.pos[:] = displaced
+        return response
+
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        with pytest.raises(_MiningMovementInterrupted) as error:
+            engine._surgical_breach_to_ore(
+                anchor, ore, "iron_ore", target_set={"iron_ore"}, geofence=None, cache={}, min_hp_ref=[20.0],
+            )
+
+    assert error.value.stop_reason == "unsafe_stance" and error.value.position == displaced
+    expected_writes = {"before_dig": [], "after_dig": ["dig"], "failed_move": ["dig", "dig", "move_to"]}
+    assert writes == expected_writes[displaced_at]
+    assert world.block_at(ore) == "iron_ore" and world._count("raw_iron") == 0

@@ -254,7 +254,7 @@ def test_descent_deadline_only_preserves_confirmed_waypoints(monkeypatch, displa
                 world.pos[:] = landing
                 world.blocks[displaced] = "air"
                 return httpx.Response(200, json={"ok": False, "error": {"code": "path_not_found"}})
-        if endpoint == "status" and world.pos == landing:
+        if endpoint == "status" and world.pos == landing and engine._deadline is not None:
             clock.now = engine._deadline
         return world.handler(request)
 

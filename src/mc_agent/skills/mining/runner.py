@@ -383,8 +383,7 @@ class _RunnerMixin:
             self._deadline = previous_deadline
             self._budget_session = previous_budget_session
             self._active_geofence = previous_active_geofence
-            # Stop a request that may still be running server-side, within the reserved
-            # portion of the caller's budget, provided the observed life and world still match.
+            # Reserve the final part of the caller's budget for same-life action release.
             stop_deadline = min(deadline, scoped.pickup_stop_deadline or deadline)
             remaining = stop_deadline - time.monotonic()
             if not life_changed and remaining > 0.2 and (
@@ -392,8 +391,9 @@ class _RunnerMixin:
             ):
                 try:
                     scoped.deadline = stop_deadline
-                    scoped.call("stop", {}, timeout_s=0.25)
-                except (_MiningDeadline, ApiError, httpx.HTTPError):
+                    if scoped.confirm_life_for_stop(timeout_s=0.15):
+                        scoped.call("stop", {}, timeout_s=0.25)
+                except (_MiningLifeChanged, _MiningDeadline, ApiError, httpx.HTTPError):
                     pass
 
     def _track_locked_cluster_yield(self, result: dict[str, Any], *, attempted: bool) -> None:
@@ -611,10 +611,10 @@ class _RunnerMixin:
             made_progress = climb["climbed"] > 0 or progressed_inward or progressed_on_route
             interrupted = climb.get("interrupted_by")
             ok_climb = bool(climb["reached"]) and not interrupted
-            # Finish the water escape before returning if the ascent was safe to continue.
+            # After flooding, hand off from construction to the existing water escape.
             wet_after = False
             try:
-                if not interrupted and self.bot.status().get("in_water"):
+                if interrupted in {None, "entered_fluid"} and self.bot.status().get("in_water"):
                     esc = self.skills.escape_water()
                     wet_after = bool(esc.get("in_water"))
                     if wet_after:
@@ -630,7 +630,7 @@ class _RunnerMixin:
                     "strategy": self.strategy,
                     "stop_reason": "in_water",
                     "climb": climb,
-                    "message": "爬升途中仍在水中，请先用 staircase(vertical='up') 或 unstick 上岸/离开水域，再继续。",
+                    "message": "爬升途中仍在水中。请先脱离水域，确认干燥落脚后再继续回撤。",
                     "tree": self.snapshot(),
                 }
             result = {

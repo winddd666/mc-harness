@@ -254,7 +254,6 @@ class _VeinExtractMixin:
         """Backside pure-rock 1-3 step pocket approach + waist parapet + 1x1 window extraction ('radar' only)."""
         catch_total = 0
         seal_total = 0
-        # Pre-check pt for unsealable lava before investing pocket steps
         hazard0, adj_fl0 = self._inspect_step_hazards([pt], cache)
         if hazard0 is not None or any(cache.get(nb) in LAVA_BLOCKS for nb in adj_fl0):
             self._mark_ore_unreachable(pt, "lava_adjacent_target")
@@ -262,6 +261,9 @@ class _VeinExtractMixin:
 
         pocket_wps: list[tuple[int, int, int]] = [anchor]
         cur = anchor
+
+        def require_pocket_stance() -> None:
+            self._require_excavated_step_stance(min_hp_ref[0], from_cell=cur, deadline=self._deadline)
 
         for _ in range(3):
             h_manhattan = abs(pt[0] - cur[0]) + abs(pt[2] - cur[2])
@@ -284,7 +286,6 @@ class _VeinExtractMixin:
             if (nx, ny, nz) == pt or (nx, ny + 1, nz) == pt:
                 break
 
-            # STRICT RULE: Never step into natural cave_air! Stop inside solid rock backside!
             check_cells = [(nx, ny, nz), (nx, ny + 1, nz)]
             if step_dy == -1:
                 check_cells.append((nx, cur[1] + 1, nz))
@@ -312,10 +313,12 @@ class _VeinExtractMixin:
             if fl_blk in FLUID_BLOCKS | {"bedrock"} | HAZARD_FLOOR_BLOCKS:
                 break
             if adj_fl_s:
+                require_pocket_stance()
                 seal_total += len(self._seal_breach(adj_fl_s, cache))
-            ok_d, _, _, _ = self._dig_step_cells(check_cells, collect_rock=True, parent_node_id=0, cache=cache)
-            if not ok_d:
+            if not all(self._dig_cell_safely(cell, collect_rock=True, parent_node_id=0, cache=cache,
+                                           check_stance=require_pocket_stance)[0] for cell in check_cells):
                 break
+            require_pocket_stance()
             if adj_fl_s:
                 seal_total += len(self._seal_breach(adj_fl_s, cache))
             if not fl_ok and not self._place_bridge_block(floor_cell, cache):
@@ -325,7 +328,8 @@ class _VeinExtractMixin:
             cur = (nx, ny, nz)
             pocket_wps.append(cur)
 
-        # Enforce Waist-High Parapet + 1x1 Eye Window between cur and pt!
+        # A rejected move can displace the bot without changing cur.
+        require_pocket_stance()
         vx_f, vz_f = pt[0] - cur[0], pt[2] - cur[2]
         if abs(vx_f) >= abs(vz_f) and vx_f != 0:
             wdx, wdz = (1 if vx_f > 0 else -1), 0
@@ -342,7 +346,6 @@ class _VeinExtractMixin:
             if parapet_pt != pt and not sunk_under_parapet:
                 try:
                     if not self._is_solid_floor(parapet_pt, cache):
-                        # Place waist-high cobblestone parapet so 1.8m mobs & pathfinder CANNOT cross!
                         self._place_bridge_block(parapet_pt, cache)
                 except ApiError:
                     pass
@@ -354,8 +357,6 @@ class _VeinExtractMixin:
                 except ApiError:
                     pass
             if sunk_under_parapet:
-                # Target ore is directly beneath parapet_pt (e.g. LocC-v4 sunken ore):
-                # uncover its top cap to expose the ore from our elevated step, then re-plug parapet after pickup!
                 try:
                     pb = self._get_block_name(parapet_pt, cache)
                     if pb not in PASSABLE_BLOCKS | FLUID_BLOCKS | {"bedrock"} and self._adjacent_fluid_or_falling([parapet_pt], cache) is None:
@@ -364,6 +365,7 @@ class _VeinExtractMixin:
                 except ApiError:
                     pass
 
+        require_pocket_stance()
         ok_m, c_delta, s_delta = self._mine_vein_ore_cell(
             pt,
             bname,
@@ -392,7 +394,6 @@ class _VeinExtractMixin:
         if pt != (anchor[0], anchor[1] - 1, anchor[2]):
             self._move_exact(anchor, timeout_ms=2500)
         return ok_m, catch_total, seal_total
-
 
     def _vein_hook_reach(self, *, target_ore: bool, scan_band: bool) -> tuple[int, int]:
         """Return the vertical and horizontal search limits from a corridor anchor."""
