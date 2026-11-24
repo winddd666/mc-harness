@@ -1105,10 +1105,10 @@ class _TerrainTacticsMixin:
             nearest = status.get("nearest_hostile")
             if nearest is None or nearest == {}:
                 # A missing nearest-hostile sample does not rule out the attributed pursuer.
-                # Only try the bounded entity scan if the landed bot can still raise its shield.
+                # Only try the bounded scan when the bot can face the pursuer with its shield.
                 offhand = status.get("offhand")
                 return (
-                    health <= 4.0 and status.get("on_ground") is True and status.get("blocking") is False
+                    health <= 4.0 and status.get("on_ground") is True and isinstance(status.get("blocking"), bool)
                     and isinstance(offhand, dict) and _clean_block_name(offhand.get("name")) == "shield"
                 )
             distance = nearest.get("dist") if isinstance(nearest, dict) else None

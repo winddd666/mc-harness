@@ -379,7 +379,7 @@ def test_w19_close_shooter_checks_natural_cover_after_failed_pocket(monkeypatch,
 @pytest.mark.parametrize("entry", ["poll", "tool_combat"])
 @pytest.mark.parametrize("scene", [
     "pursuit", "airborne_stall", "different_target", "far", "missing_position", "new_life", "dead", "blocked",
-    "critical_unlisted", "critical_unlisted_far", "critical_unlisted_no_shield", "critical_unlisted_new_life",
+    "critical_unlisted", "critical_blocking_unlisted", "critical_unlisted_far", "critical_unlisted_no_shield", "critical_unlisted_new_life",
     "critical_other_target",
 ])
 def test_shield_turns_to_the_same_close_enderman_after_melee_retreat(monkeypatch, entry, scene):
@@ -428,7 +428,7 @@ def test_shield_turns_to_the_same_close_enderman_after_melee_retreat(monkeypatch
         status.update(pos=[353675.5, 64.6, 353633.5], health=11.6, on_ground=False)
         status["nearest_hostile"] = aftermath
         if scene.startswith("critical_"):
-            status.update(health=2.7, on_ground=True, blocking=False, nearest_hostile=None)
+            status.update(health=2.7, on_ground=True, blocking=scene == "critical_blocking_unlisted", nearest_hostile=None)
             if scene != "critical_unlisted_no_shield":
                 status["offhand"] = {"name": "shield"}
         if scene in {"different_target", "critical_other_target"}:
@@ -457,18 +457,20 @@ def test_shield_turns_to_the_same_close_enderman_after_melee_retreat(monkeypatch
     guards = [action for action in outcome["actions"] if action["action"] == "guard_enderman_pursuit"]
 
     assert turns == ["retreat"]
-    if scene in {"pursuit", "airborne_stall", "critical_unlisted"}:
+    if scene in {"pursuit", "airborne_stall", "critical_unlisted", "critical_blocking_unlisted"}:
         turn, = post_looks
         assert "entity_id" not in turn and turn["yaw"] == pytest.approx(0) and turn["pitch"] < 0
         assert len(guards) == 1 and guards[0]["ok"] is True
         detail = guards[0]["result"] if entry == "poll" else guards[0]
-        assert detail.get("nearest_hostile_missing", False) is (scene == "critical_unlisted")
+        assert detail.get("nearest_hostile_missing", False) is (scene in {"critical_unlisted", "critical_blocking_unlisted"})
         assert status["blocking"] is True
         if entry == "tool_combat":
             assert outcome["latched_guard"] is True
     else:
         assert not post_looks and not any(action["ok"] for action in guards)
-    should_rescan = scene in {"pursuit", "airborne_stall", "missing_position", "critical_unlisted", "critical_unlisted_far"}
+    should_rescan = scene in {
+        "pursuit", "airborne_stall", "missing_position", "critical_unlisted", "critical_blocking_unlisted", "critical_unlisted_far",
+    }
     assert len(reads_after) == int(should_rescan)
 
 
