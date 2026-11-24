@@ -322,6 +322,58 @@ def test_high_lateral_budget_keeps_unspent_steps_after_a_blocked_face(monkeypatc
     assert all(cell[0] <= 0 and cell[1] == origin[1] for cell in world.visited_blocks)
 
 
+@pytest.mark.parametrize("corridor_block", ["air", "netherrack", "lava"])
+def test_exhausted_high_dig_budget_still_allows_recorded_clear_corridor(monkeypatch, corridor_block):
+    origin, landing = (0, 48, 0), (8, 48, 0)
+    ore = (8, 46, -2)
+    world = _MockMineWorld(
+        start_pos=(0.5, 48.0, 0.5), surface_y=80, dimension="the_nether",
+        inventory_items=[{"name": "diamond_pickaxe", "count": 1, "slot": 9},
+                         {"name": "stone_pickaxe", "count": 1, "slot": 10}],
+    )
+    route = [(x, 48, 0) for x in range(9)]
+    for x, y, z in route:
+        world.blocks[(x, y, z)] = world.blocks[(x, y + 1, z)] = "air"
+    world.blocks[(3, 48, 0)] = corridor_block
+    for x in range(-12, 15):
+        for z in range(-8, 9):
+            world.blocks[x, 46, z] = "bedrock"
+    world.blocks[(8, 46, -1)] = "stone"
+    world.blocks[ore] = "ancient_debris"
+    monkeypatch.setattr("mc_agent.skills.mining_dfs.time.sleep", lambda _: None)
+
+    with BotSession("offline", transport=httpx.MockTransport(world.handler)) as bot:
+        engine = MacroSkills(bot).mining_dfs
+        assert engine.run(action="status")["ok"]
+        collar = engine._create_node(kind="collar", anchor=origin, parent_id=None, edge_from_parent=None,
+                                     branches=[BranchSpec("spine_forward", "east", 8)])
+        engine.collar_node_id = collar.node_id
+        engine.known_corridor_positions.update(route)
+        scan_target = engine._scan_for_explore_target
+        plan_spine = engine._spine_branches
+
+        def after_previous_branch_spent_its_dig_budget(*args, **kwargs):
+            engine._budget_session.high_lateral_steps_remaining = 0
+            return scan_target(*args, **kwargs)
+
+        def branches_at_landing(direction, anchor, geofence):
+            if anchor == landing:
+                return [BranchSpec("stair_down", "north", 2, branch_target_y=15)]
+            return plan_spine(direction, anchor, geofence)
+
+        monkeypatch.setattr(engine, "_scan_for_explore_target", after_previous_branch_spent_its_dig_budget)
+        monkeypatch.setattr(engine, "_spine_branches", branches_at_landing)
+        result = engine.run(target="ancient_debris", target_y=15, goal_count=1, strategy="fishbone", max_duration_s=20)
+
+    assert all(not (point[1] >= origin[1] and point[2] == 0) for point, _, _ in world.dig_log)
+    if corridor_block == "air":
+        assert landing in world.visited_blocks
+        assert result["stop_reason"] == "quota_reached" and result["target_gained"] == 1
+    else:
+        assert landing not in world.visited_blocks and world.block_at((3, 48, 0)) == corridor_block
+        assert result["target_gained"] == 0
+
+
 @pytest.mark.parametrize("dry_descent", [True, False])
 def test_high_spine_prefers_a_dry_descent_and_bounds_level_digging(monkeypatch, dry_descent):
     """W39 HY7 spent two slices digging sideways at Y109 while targeting Y16."""

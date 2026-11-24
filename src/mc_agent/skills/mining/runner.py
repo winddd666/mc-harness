@@ -1482,13 +1482,11 @@ class _RunnerMixin:
                         continue
                     stop_reason = reason or "movement_not_confirmed"
                     break
-            level_steps = OFFSET_RETRY_STEPS if branch_kind == "offset_retry" else next_branch.steps
-            high_lateral_steps_remaining = scoped.high_lateral_steps_remaining if scoped is not None else None
-            if is_level and high_lateral_steps_remaining is not None and self._far_above_target(node.anchor[1]):
-                level_steps = min(level_steps, high_lateral_steps_remaining)
-                if not level_steps or (branch_kind == "offset_retry" and level_steps < OFFSET_RETRY_STEPS):
-                    stop_reason = "needs_descent"
-                    break
+            direction = lat_dir if branch_kind == "offset_retry" else next_branch.direction
+            level_steps = self._level_branch_steps(scoped, node.anchor, next_branch, direction) if is_level else 0
+            if is_level and not level_steps:
+                stop_reason = "needs_descent"
+                break
             next_branch.status = "active"
             try:
                 if branch_kind in {"stair_down", "stair_up"}:
@@ -1509,7 +1507,7 @@ class _RunnerMixin:
                     )
                 else:
                     edge_res = self._dig_level_edge(
-                        direction=lat_dir if branch_kind == "offset_retry" else next_branch.direction,
+                        direction=direction,
                         steps=level_steps,
                         target_blocks=target_blocks,
                         parent_node_id=node.node_id,

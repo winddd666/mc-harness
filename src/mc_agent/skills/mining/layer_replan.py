@@ -7,7 +7,10 @@ from typing import Any
 
 from mc_agent.errors import ApiError
 
-from ._base import DIRECTIONS, LAYER_SWITCH_MIN_DELTA, SCAN_BAND, ShaftEdge, ShaftNode, _floor_pos, _interpolate_cells
+from ._base import (
+    DIRECTIONS, LAYER_SWITCH_MIN_DELTA, OFFSET_RETRY_STEPS, SCAN_BAND, BranchSpec, ShaftEdge, ShaftNode,
+    _floor_pos, _interpolate_cells,
+)
 from ._budget import _BudgetSession
 
 
@@ -15,6 +18,28 @@ _DRY_SLICES_BEFORE_HINT = 3
 
 
 class _LayerReplanMixin:
+    def _level_branch_steps(
+        self, scoped: _BudgetSession | None, anchor: tuple[int, int, int], branch: BranchSpec, direction: str,
+    ) -> int:
+        offset = branch.kind == "offset_retry"
+        steps = OFFSET_RETRY_STEPS if offset else branch.steps
+        remaining = scoped.high_lateral_steps_remaining if scoped is not None else None
+        if remaining is None or remaining >= steps or not self._far_above_target(anchor[1]):
+            return steps
+        # The excavation allowance is separate from traversing an already open, recorded passage.
+        x, y, z = _floor_pos(scoped.last_status["pos"])
+        dx, dz = DIRECTIONS[direction]
+        cache: dict[tuple[int, int, int], str] = {}
+        try:
+            for distance in range(1, steps - remaining + 1):
+                cell = (x + distance * dx, y, z + distance * dz)
+                if cell not in self.known_corridor_positions or not self._level_walk_is_clear(cell, cell, cache=cache):
+                    break
+                remaining += 1
+        except ApiError:
+            pass
+        return 0 if offset and remaining < steps else min(steps, remaining)
+
     def _report_explore_yield(self, result: dict[str, Any], scoped: _BudgetSession, *, target: str) -> None:
         status = scoped.last_status
         collar = self.nodes.get(self.collar_node_id)
