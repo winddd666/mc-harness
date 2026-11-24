@@ -176,14 +176,15 @@ def test_compact_tool_schemas_fit_sub_3k_budget() -> None:
             profile="compact",
             extra_tools=("mc_interact", "mc_use_item", "mc_posture"),
         ).schemas()
-        assert len(s_core) == 15
-        assert len(s_ext) == 18
+        assert len(s_core) == 14
+        assert len(s_ext) == 17
         assert len(json.dumps(s_core, ensure_ascii=False)) < 4300
         assert len(json.dumps(s_ext, ensure_ascii=False)) < 5250
 
         compact_by_name = {sc["function"]["name"]: sc["function"] for sc in s_core}
         assert "mc_attack" in compact_by_name
-        assert "mc_skill_flee" in compact_by_name
+        assert "mc_skill_flee" not in compact_by_name
+        assert "mc_skill_flee" not in {sc["function"]["name"] for sc in ts.registry(profile="compact", extra_tools=("mc_skill_flee",)).schemas()}
         assert "mc_craft" not in compact_by_name
         assert "mc_equip" not in compact_by_name
         assert "mc_skill_collect_drops" not in compact_by_name
@@ -200,6 +201,7 @@ def test_compact_tool_schemas_fit_sub_3k_budget() -> None:
         assert called_dirs == [("north", 2, "down")]
 
         full_by_name = {sc["function"]["name"]: sc["function"] for sc in ts.registry().schemas()}
+        assert "mc_skill_flee" not in full_by_name
         assert "speed" in full_by_name["mc_status"]["description"]
         assert full_by_name["mc_status"]["parameters"]["additionalProperties"] is False
 

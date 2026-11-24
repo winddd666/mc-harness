@@ -474,7 +474,7 @@ class _PreemptionMixin:
                             summary += "，角色状态已变化，请按最新状态重新规划"
                         elif 0 <= hostile_dist <= 4.0 and not st_after.get("in_lava") and not st_after.get("in_water"):
                             summary += (
-                                f"，敌对生物仍在 {hostile_dist:.1f}m 内。下一步立即调用 mc_skill_flee 撤退，"
+                                f"，敌对生物仍在 {hostile_dist:.1f}m 内。下一步立即换向远离（mc_move_to），"
                                 "或先在安全位置封堵敌人来路。脱险前禁止继续挖掘或调用 mc_skill_mine_dfs（包括 reset）"
                             )
                         if shield_restored:
@@ -631,7 +631,7 @@ class _PreemptionMixin:
                 if nh_name and 0 <= nh_distance <= 4.5:
                     extra_directive = (
                         f"【紧急保命】贴脸遇怪({nh_name} d={nh_distance}m)且小脑超时，"
-                        "下一轮必须立刻调 mc_skill_flee 或封路撤退，严禁继续挖矿或 reset！"
+                        "下一轮必须立刻换向远离（mc_move_to）或封路避险，严禁继续挖矿或 reset！"
                     )
             # BUG-098: detect repeated underground water_surface preemption loops.
             if mode_now == "water_surface":
@@ -1731,7 +1731,7 @@ class _PreemptionMixin:
         self.previous_health = status.get("health")
         self.stats["incidents"] += 1
         if requires_replan:
-            note = "响应不代表整体安全；按最新状态重新规划，勿继续被中断的旧动作链。"
+            note = "响应不代表整体安全；按最新状态重新规划，勿继续被中断的旧动作链。" + self._repeated_incident_hint(status, reasons)
         elif "fresh_hurt" in reasons:
             note = "处于举盾/掩体/远程交战姿态，未打断当前生成。"
         elif "pre_hurt_creeper" in reasons:

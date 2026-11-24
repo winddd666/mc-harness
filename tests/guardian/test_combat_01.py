@@ -625,7 +625,7 @@ def test_bug095_mining_interruption_keeps_escape_priority_after_combat_timeout(m
 
     assert receipt["requires_replan"] and receipt["status_after"]["health"] == 11
     assert receipt["reflex_mode"] == ("life_unavailable" if "last_death" in after else "network_timeout")
-    assert ("立即调用 mc_skill_flee" in receipt["message"]) is should_retreat
+    assert ("立即换向远离（mc_move_to）" in receipt["message"]) is should_retreat
     assert ("禁止继续挖掘或调用 mc_skill_mine_dfs（包括 reset）" in receipt["message"]) is should_retreat
 
 

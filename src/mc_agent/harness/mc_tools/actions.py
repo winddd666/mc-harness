@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from mc_agent.harness.mc_tools.death_site import recent_dangerous_death_site
+
 from mc_agent.harness.mc_tools._base import (
     copy,
     dataclass,
@@ -155,6 +157,12 @@ class _ActionsMixin:
             if isinstance(pre, dict):
                 origin_pos = pre.get("pos")
                 self._update_status_cache(pre)
+                death_site = recent_dangerous_death_site(pre, payload)
+                if death_site is not None:
+                    return json.dumps({"ok": False, "requires_replan": True, "error": {
+                        "code": "recent_death_site", "pos": death_site,
+                        "message": "近期死亡区域仍有危险；请换向远离，勿立即返回同一死亡点。"
+                    }}, ensure_ascii=False)
                 busy_action = str(pre.get("busy") or "")
                 if busy_action:
                     return json.dumps(

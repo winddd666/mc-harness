@@ -976,7 +976,13 @@ class SubcorticalInstinctController:
                         actions.append({"action": action, "ok": latched_guard, "entity_id": nearest["id"]})
 
         elif (
-            mob_name in LONE_COUNTERKILL_MOBS
+            (mob_name in LONE_COUNTERKILL_MOBS or (
+                mob_name in {"skeleton", "stray", "bogged", "pillager"}
+                and 0 < mob_dist <= 2.5 and hp >= 12.0 and len(nearby_hostiles) == 1 and not has_shield
+                and st.get("on_ground") is True and not st.get("in_water") and pos[1] >= 60
+                and not (primary or {}).get("blocked_by_wall")
+                and any(w.endswith("_sword") and (counts.get(w, 0) > 0 or held_name == w) for w in counter_weapons)
+            ))
             and hp > 10.0
             and len(nearby_hostiles) <= 2
             and any(counts.get(w, 0) > 0 or held_name == w for w in counter_weapons)

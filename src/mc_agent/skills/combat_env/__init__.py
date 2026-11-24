@@ -224,6 +224,54 @@ class CombatEnv(
         }
 
 
+    def _fallback_short_retreat(
+        self, before: dict[str, Any], threat: Sequence[float] | None, yaw: float, *,
+        distance: float, allowed: bool, deadline: float | None, seal: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Use a bounded downhill-capable route when normal retreat probes fail."""
+        origin = before["pos"]
+        failed = {"ok": False, "mode": "flee", "reason": "no_safe_retreat",
+                  "moved_dist": 0.0, "pos_after": origin, **({"seal": seal} if seal else {})}
+        if (not allowed or distance <= 8 or threat is None or before.get("on_ground") is not True
+                or any(before.get(k) for k in ("in_water", "in_lava", "submerged"))):
+            return failed
+        end = min(deadline, time.monotonic() + 1.0) if deadline is not None else time.monotonic() + 1.0
+        for length in (8.0, 6.0):
+            for angle in (0, 35, -35, 70, -70):
+                heading = yaw + math.radians(angle)
+                try:
+                    route = self.probe_retreat(origin, heading, length, allow_step_down=True, deadline=end)
+                except _TerrainProbeExpired:
+                    return failed
+                if route is None:
+                    continue
+                ux, uz = yaw_to_unit_xz(heading)
+                goal = [origin[0] + ux * length, route[0], origin[2] + uz * length]
+                if math.dist(goal, threat[:3]) <= math.dist(origin[:3], threat[:3]):
+                    continue
+                current = self._safe_status(timeout_s=0.25)
+                if not self._on_same_footing(before, current) or current.get("busy"):
+                    return {**failed, "reason": "retreat_position_changed", "pos_after": current.get("pos")}
+                try:
+                    self.bot.call("move_to", {"x": goal[0], "y": goal[1], "z": goal[2], "range": 1.0,
+                                              "timeout": 2200, "stop_on": ["death"]}, timeout_s=2.7)
+                except (ApiError, httpx.HTTPError):
+                    self._best_effort_stop(timeout_s=0.2)
+                after = self._safe_status({"ready": False})
+                changed = _respawned_since(before, after)
+                point = after.get("pos")
+                moved = math.hypot(point[0] - origin[0], point[2] - origin[2]) if point and not changed else 0.0
+                self.invalidate_block_cache()
+                safe = bool(not changed and after.get("ready") is True and after.get("on_ground") is True
+                            and not any(after.get(k) for k in ("in_water", "in_lava", "submerged"))
+                            and point and self.has_safe_footing(point))
+                ok = bool(safe and moved >= 1.5 and math.dist(point[:3], threat[:3]) > math.dist(origin[:3], threat[:3]))
+                return {**failed, "ok": ok, "mode": "respawned" if changed else "flee",
+                        "reason": None if ok else "unsafe_landing" if not safe else "short_retreat_unconfirmed",
+                        "pos_after": point, "moved_dist": round(moved, 2), "respawned": changed,
+                        "short_retreat": length, **{k: after.get(k) for k in ("on_ground", "in_water", "in_lava")}}
+        return failed
+
     def flee_with_knockback_recheck(
         self, threat_pos: Sequence[float] | None, *, knockback_origin: dict[str, Any] | None,
         deadline: float, expected_target_id: int | None = None, **options: Any,
@@ -264,6 +312,7 @@ class CombatEnv(
         ):
             return retreat
 
+        options = {**options, "distance": min(8.0, float(options.get("distance", 14.0)))}
         retried = self.flee(
             threat_pos, **options, allow_shaft_seal=False, allow_second_leg=False,
             terrain_deadline=min(deadline - 0.65, time.monotonic() + 0.6),
