@@ -613,6 +613,67 @@ def test_bug145_empty_attack_receipt_stops_a_reactive_attack_sequence(monkeypatc
         assert retreats == [enemy["pos"]]
 
 
+@pytest.mark.parametrize("entry", ["after_chase", "after_hit", "after_kill", "dry", "new_life"])
+def test_nether_shield_rush_hands_off_to_lava_escape_before_more_attacks(monkeypatch, entry):
+    from mc_agent.skills.combat_env import CombatEnv, SubcorticalInstinctController
+
+    shooter = {"id": 42, "name": "skeleton", "pos": [3750.5, 25, 132.2], "dist": 4.9}
+    status = {
+        "pos": [3745.6, 25, 132.2], "health": 18, "food": 20, "dimension": "the_nether",
+        "ready": True, "alive": True, "on_ground": True, "last_death": {"t": 1},
+        "nearest_hostile": shooter, "held": {"name": "iron_sword"}, "offhand": {"name": "shield"},
+    }
+    actions = []
+
+    def touch_lava():
+        status.update(pos=[3745.6, 24.2, 132.2], on_ground=False, in_lava=True, health=15.76)
+
+    class FortressBot:
+        def status(self):
+            return dict(status)
+
+        def call(self, action, body=None, **kwargs):
+            if action == "status":
+                return self.status()
+            if action == "inventory":
+                return {"items": [], "held": status["held"], "offhand": status["offhand"]}
+            if action == "get_entities":
+                return {"entities": [shooter]}
+            if action == "get_block":
+                return {"name": "netherrack" if body["pos"][1] < 25 else "air"}
+            if action == "move_to":
+                if entry in {"after_chase", "new_life"}:
+                    touch_lava()
+                if entry == "new_life":
+                    status["last_death"] = {"t": 2}
+            if action == "attack":
+                actions.append(action)
+                if entry in {"after_hit", "after_kill"}:
+                    touch_lava()
+                return {"connected_hits": 1, "killed": entry == "after_kill" or actions.count("attack") == 2}
+            return {"ok": True}
+
+    def escape():
+        assert status["in_lava"] and status["last_death"] == {"t": 1}
+        actions.append("escape_lava")
+        status.update(in_lava=False, on_ground=True, pos=[3744.5, 26, 132.2])
+        return {"ok": True, "in_lava": False}
+
+    env = CombatEnv(FortressBot())
+    monkeypatch.setattr(env, "escape_lava", escape)
+    outcome = SubcorticalInstinctController().on_encounter(env, {
+        "source": "tool_interrupted_hurt", "primary_type": "skeleton", "primary_entity_id": 42, "distance": 4.9,
+    })
+
+    if entry == "new_life":
+        assert not actions and outcome["mode"] == "life_unavailable" and not outcome["handled"]
+    elif entry == "dry":
+        assert actions == ["attack", "attack"] and outcome["mode"] == "shield_rush_ranged"
+    else:
+        assert actions == (["escape_lava"] if entry == "after_chase" else ["attack", "escape_lava"])
+        assert outcome["mode"] == "lava_escape" and outcome["handled"]
+
+
 @pytest.mark.parametrize("latest_scan", ["blocked", "empty", "different_target", "timeout"])
 def test_counterattack_uses_latest_confirmed_target_sighting(latest_scan):
     from mc_agent.skills.combat_env import CombatControllerSlot, CombatEnv

@@ -113,6 +113,18 @@ class CombatEnv(
             return operation()
         return self._run_fortification(status, operation)
 
+    def _lava_combat_outcome(self, actions: Sequence[dict[str, Any]]) -> CombatOutcome:
+        escape = self.escape_lava()
+        return {
+            "handled": bool(escape.get("ok")),
+            "mode": "lava_escape",
+            "summary": f"处于岩浆中，优先执行脱困（ok={escape.get('ok')} in_lava={escape.get('in_lava')}）",
+            "actions": [*actions, {"action": "escape_lava", **escape}],
+            "status_after": self.bot.status(),
+            "requires_replan": True,
+            "latched_guard": False,
+        }
+
 
     @staticmethod
     def _on_same_footing(before: dict[str, Any], status: dict[str, Any]) -> bool:

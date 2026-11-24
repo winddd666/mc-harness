@@ -660,17 +660,7 @@ class SubcorticalInstinctController:
                 "latched_guard": False,
             }
         if bool(st.get("in_lava")):
-            esc_lava = env.escape_lava()
-            st_lava_after = env.bot.status()
-            return {
-                "handled": bool(esc_lava.get("ok")),
-                "mode": "lava_escape",
-                "summary": f"处于岩浆中，优先执行脱困（ok={esc_lava.get('ok')} in_lava={esc_lava.get('in_lava')}）",
-                "actions": [{"action": "escape_lava", **esc_lava}],
-                "status_after": st_lava_after,
-                "requires_replan": True,
-                "latched_guard": False,
-            }
+            return env._lava_combat_outcome(actions)
         if not st.get("in_water") and (
             _clean_block_name(trigger.get("primary_type")) == "warden" or trigger.get("hurt_source") == "sonic_boom"
         ):
@@ -1255,7 +1245,11 @@ class SubcorticalInstinctController:
                     env.chase_to_range(int(mob_id), range_m=2.6, timeout_ms=1400)
                     st_mid_rush = env.bot.status()
                     hp_mid_rush = float(st_mid_rush.get("health") or 20.0)
-                    if st_mid_rush.get("alive") is False or hp_mid_rush <= 10.0 or st_mid_rush.get("in_water"):
+                    if self._combat_life_lost(st, st_mid_rush):
+                        mode = "life_unavailable"
+                    elif st_mid_rush.get("in_lava"):
+                        return env._lava_combat_outcome(actions)
+                    elif hp_mid_rush <= 10.0 or st_mid_rush.get("in_water"):
                         fl_abort = env.flee(mob_pos, distance=12.0, urgent=True)
                         actions.append({"action": "rush_low_hp_flee", "ok": bool(fl_abort.get("ok"))})
                         mode = "cover_or_flee"
@@ -1279,6 +1273,11 @@ class SubcorticalInstinctController:
                             if killed_r or contacted == 0:
                                 break
                             st_rk = env.bot.status()
+                            if self._combat_life_lost(st, st_rk):
+                                mode = "life_unavailable"
+                                break
+                            if st_rk.get("in_lava"):
+                                return env._lava_combat_outcome(actions)
                             if contacted is None:
                                 nearest = st_rk.get("nearest_hostile")
                                 offhand = st_rk.get("offhand")
@@ -1293,7 +1292,7 @@ class SubcorticalInstinctController:
                                     latched_guard = self._latch_shield_at_threat(env, int(mob_id))
                                     actions.append({"action": "guard_after_unconfirmed_attack", "ok": latched_guard})
                                 break
-                            if st_rk.get("alive") is False or float(st_rk.get("health") or 20.0) <= 10.0:
+                            if float(st_rk.get("health") or 20.0) <= 10.0:
                                 break
                 except ApiError as err:
                     actions.append({"action": "shield_rush_attack", "ok": False, "code": err.code})
@@ -1641,6 +1640,8 @@ class SubcorticalInstinctController:
         # 4) Check for a surviving attacker before handing back control or eating.
         has_weapon = any(counts.get(w, 0) > 0 or held_name == w for w in MELEE_WEAPON_ORDER)
         st_post = env._safe_status({"ready": False} if mode == "life_unavailable" else st)
+        if mode == "shield_rush_ranged" and st_post.get("in_lava") and not self._combat_life_lost(st, st_post):
+            return env._lava_combat_outcome(actions)
         if mode in {"water_surface", "water_surface_abort"} and self._combat_life_lost(st, st_post):
             mode = "life_unavailable"
             latched_guard = False
