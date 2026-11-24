@@ -371,15 +371,31 @@ class _RecoveryMixin:
 
 
     @staticmethod
-    def _nether_fast_fall(status: dict[str, Any]) -> bool:
+    def _fast_dry_fall(status: dict[str, Any]) -> bool:
         velocity = status.get("velocity")
         return bool(
-            str(status.get("dimension") or "").removeprefix("minecraft:") == "the_nether"
-            and status.get("on_ground") is False and status.get("pos")
+            status.get("on_ground") is False and status.get("pos")
             and status.get("ready") is True and status.get("alive") is not False
             and not any(status.get(key) for key in ("in_water", "in_lava", "submerged"))
             and isinstance(velocity, (list, tuple)) and len(velocity) >= 2
             and isinstance(velocity[1], (int, float)) and math.isfinite(velocity[1]) and velocity[1] <= -10.0
+        )
+
+
+    def _nether_fast_fall(self, status: dict[str, Any]) -> bool:
+        return (
+            str(status.get("dimension") or "").removeprefix("minecraft:") == "the_nether"
+            and self._fast_dry_fall(status)
+        )
+
+
+    def _overworld_arrow_fall(self, status: dict[str, Any], hurts: Sequence[dict[str, Any]]) -> bool:
+        health = status.get("health")
+        return (
+            str(status.get("dimension") or "").removeprefix("minecraft:") == "overworld"
+            and isinstance(health, (int, float)) and 0 < health <= 10.0
+            and self._fast_dry_fall(status)
+            and any(str(hurt.get("source") or "").strip().lower() == "arrow" for hurt in hurts)
         )
 
 

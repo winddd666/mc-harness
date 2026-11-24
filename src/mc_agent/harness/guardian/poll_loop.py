@@ -148,8 +148,10 @@ class _PollLoopMixin:
             self._remember_spawn_hurts(status, fresh, now)
 
         falling_over_lava = False
-        if not life_transition_pending and self._nether_fast_fall(status):
-            landing, falling_over_lava = self._observe_fall_contact(status, event_name="guardian.nether_fall_lava")
+        nether_fall = self._nether_fast_fall(status)
+        if not life_transition_pending and (nether_fall or self._overworld_arrow_fall(status, hurts)):
+            event_name = "guardian.nether_fall_lava" if nether_fall else "guardian.arrow_fall_lava"
+            landing, falling_over_lava = self._observe_fall_contact(status, event_name=event_name)
             if not self._same_life(status, landing):
                 return self._incident(landing, ["death_or_connection_changed"], [], fresh)
             status = landing

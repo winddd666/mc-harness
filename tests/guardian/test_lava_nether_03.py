@@ -574,6 +574,73 @@ def test_generation_guard_checks_nether_fall_contact_without_another_hit(monkeyp
     assert calls == expected
 
 
+@pytest.mark.parametrize("landing", ["lava_below", "lava_contact", "solid", "new_life", "slow", "no_hit"])
+def test_overworld_arrow_fall_checks_for_lava_before_ranged_retreat(monkeypatch, landing):
+    status = {
+        "pos": [-10986.7, -44.7, -10890.4], "velocity": [0.2, -12.0, -1.2],
+        "health": 7, "food": 17, "dimension": "overworld", "last_death": {"t": 1},
+        "on_ground": False, "ready": True, "alive": True, "in_water": False, "in_lava": False,
+    }
+    if landing == "slow":
+        status["velocity"][1] = -2.0
+    calls = []
+
+    class CaveBot:
+        def call(self, endpoint, body=None, **kwargs):
+            if endpoint == "status":
+                return dict(status)
+            if endpoint == "events":
+                if landing != "no_hit" and not kwargs["params"]["since"]:
+                    return {"events": [{"seq": 1, "type": "hurt", "source": "arrow"}]}
+                return {"events": []}
+            if endpoint == "get_block":
+                block = "lava" if landing == "lava_below" and body["pos"][1] == -48 else "air"
+                return {"name": block}
+            if endpoint == "inventory":
+                return {"items": [{"name": "water_bucket", "count": 1}]}
+            pytest.fail(f"Unexpected action: {endpoint}")
+
+    guard = GenerationGuard(CaveBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+
+    def wait(seconds):
+        assert seconds == 0.1
+        calls.append("wait")
+        status["pos"] = [-10986.6, -46.4, -10891.0]
+        if landing == "lava_contact":
+            status.update(in_lava=True, pos=[-10986.6, -47.8, -10891.0])
+        elif landing == "solid":
+            status["on_ground"] = True
+        elif landing == "new_life":
+            status.update(last_death={"t": 2}, on_ground=True, pos=[-11031.5, 72, -10846.5])
+
+    def escape(**_kwargs):
+        calls.append("escape")
+        status.update(in_lava=False, on_ground=True, pos=[-10987.5, -46, -10891.0])
+        return {"ok": True, "in_lava": False, "pos_after": status["pos"]}
+
+    def defend(*_args, **_kwargs):
+        calls.append("combat")
+        return {"ok": False, "mode": "flee", "reason": "unsafe_landing"}
+
+    monkeypatch.setattr("mc_agent.harness.guardian.time.sleep", wait)
+    monkeypatch.setattr(guard.combat_env, "escape_lava", escape)
+    monkeypatch.setattr(guard, "_defend_or_flee", defend)
+    incident = guard.poll()
+
+    if landing in {"lava_below", "lava_contact"}:
+        assert calls[0] == "wait" and calls[-1] == "escape" and "combat" not in calls
+        assert incident["reasons"] == ["fresh_hurt", "in_lava"]
+        assert [action["action"] for action in incident["actions"]] == ["escape_lava"]
+    elif landing == "new_life":
+        assert calls == ["wait"] and incident["reasons"] == ["death_or_connection_changed"]
+        assert incident["actions"] == []
+    elif landing == "no_hit":
+        assert calls == [] and incident is None
+    else:
+        assert calls == (["wait", "combat"] if landing == "solid" else ["combat"])
+        assert incident["reasons"] == ["fresh_hurt"]
+
+
 @pytest.mark.parametrize("bridge_edge", [False, True])
 def test_r20_lava_rim_hitbox_airborne_and_lava_hurt_trigger_escape_not_bunker(monkeypatch, bridge_edge):
     """Reproduces r20_short ds_ds_4_nether_fortress:
