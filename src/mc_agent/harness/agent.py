@@ -1428,6 +1428,11 @@ def run_mc_agent(
                 transient_llm_streak = 0
                 consecutive_cancelled_generations = 0
             except OutputTruncatedError as exc:
+                if force_final:
+                    report["status"] = "limit_reached"
+                    report["answer"] = ""
+                    events.emit("answer", content="", task_version=request_version, forced_final=True)
+                    return report
                 truncated_streak += 1
                 disable_thinking_once = True
                 if truncated_streak >= 2 or report["actor_requests"] >= effective_max_calls:

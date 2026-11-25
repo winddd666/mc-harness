@@ -449,7 +449,7 @@ class _TerrainTacticsMixin:
                 if short_climb:
                     return None
                 walk_y -= 1
-            if abs(walk_y - start_y) > 1:
+            if abs(walk_y - start_y) > (1 if short_climb else 2):
                 return None
             floor_hazards = crossing_hazards if step < samples else HAZARD_BLOCK_TYPES
             for hx, hz in _hitbox_columns(nx, nz):

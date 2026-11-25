@@ -336,7 +336,7 @@ def test_kb_lookup_jit_hints_and_path_not_found_recovery() -> None:
     assert "how_to" in mine_stone
 
 
-@pytest.mark.parametrize("roof,reason", [(None, "no_roof_block"), ("oak_log", "no_roof_block"), ("dirt", "unsafe_floor"), ("oak_planks", "unsafe_floor")])
+@pytest.mark.parametrize("roof,reason", [(None, "unsafe_floor"), ("oak_log", "unsafe_floor"), ("dirt", "unsafe_floor"), ("oak_planks", "unsafe_floor")])
 def test_urgent_bunker_requires_ready_roof_material_before_probing(roof, reason) -> None:
     routes = []
 
@@ -358,7 +358,7 @@ def test_urgent_bunker_requires_ready_roof_material_before_probing(roof, reason)
         result = MacroSkills(bot).dig_safety_bunker(urgent=True)
 
     assert result["ok"] is False and result["reason"] == reason
-    assert routes == (["inventory"] if reason == "no_roof_block" else ["inventory", "status", "get_block"])
+    assert routes == ["inventory", "status", "get_block"]
 
 
 @pytest.mark.parametrize("shaft_block,offhand,held,expected_equip,can_dig", [

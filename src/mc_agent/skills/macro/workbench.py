@@ -309,29 +309,34 @@ class _WorkbenchMixin:
     def _corridor_side_wall_carve_candidates(
         self, origin: list[float], cache: dict[tuple[int, int, int], str],
     ) -> list[list[int]]:
-        """Find dry solid-rock flank blocks beside a 1x2 corridor that can be safely carved into a 1-block niche."""
+        """Find dry solid-rock flank blocks beside an underground cell (corridor, staircase, corner, or dead-end)."""
         x, y, z = (math.floor(v) for v in origin[:3])
         if y >= 55 or not 0 <= origin[1] - y < 0.1:
             return []
         fluid_or_hazard = {"water", "flowing_water", "lava", "flowing_lava", *HAZARD_BLOCK_TYPES}
-        candidates: list[list[int]] = []
+        # Prefer flanks perpendicular to a level 1x2 corridor when present; otherwise try all 4 cardinal walls.
+        ordered_offsets: list[tuple[int, int]] = []
         for dx, dz in ((1, 0), (0, 1)):
-            if not all(_cached_block_name(self.bot, x + k * dx, y + dy, z + k * dz, cache) in _AIR for k in (-1, 1) for dy in (0, 1)):
+            if all(_cached_block_name(self.bot, x + k * dx, y + dy, z + k * dz, cache) in _AIR for k in (-1, 1) for dy in (0, 1)):
+                ordered_offsets.extend(((dz, dx), (-dz, -dx)))
+        for off in _CARDINAL:
+            if off not in ordered_offsets:
+                ordered_offsets.append(off)
+        candidates: list[list[int]] = []
+        for ox, oz in ordered_offsets:
+            tx, ty, tz = x + ox, y, z + oz
+            block = _cached_block_name(self.bot, tx, ty, tz, cache)
+            if block not in _POCKET_TERRAIN:
                 continue
-            for k in (1, -1):
-                tx, ty, tz = x + k * dz, y, z + k * dx
-                block = _cached_block_name(self.bot, tx, ty, tz, cache)
-                if block not in _POCKET_TERRAIN:
-                    continue
-                floor = _cached_block_name(self.bot, tx, ty - 1, tz, cache)
-                if floor == "unknown" or floor in HAZARD_BLOCK_TYPES or not _is_solid_ground(floor):
-                    continue
-                if any(
-                    _cached_block_name(self.bot, tx + nx, ty + ny, tz + nz, cache) in fluid_or_hazard
-                    for nx, ny, nz in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
-                ):
-                    continue
-                candidates.append([tx, ty, tz])
+            floor = _cached_block_name(self.bot, tx, ty - 1, tz, cache)
+            if floor == "unknown" or floor in HAZARD_BLOCK_TYPES or not _is_solid_ground(floor):
+                continue
+            if any(
+                _cached_block_name(self.bot, tx + nx, ty + ny, tz + nz, cache) in fluid_or_hazard
+                for nx, ny, nz in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
+            ):
+                continue
+            candidates.append([tx, ty, tz])
         return candidates
 
     def _local_workbench_site(
@@ -340,6 +345,7 @@ class _WorkbenchMixin:
         *,
         furnace: bool = False,
         exclude: set[tuple[int, int, int]] | None = None,
+        allow_auto_carve_override: bool = False,
     ) -> tuple[list[int], str] | None:
         stance = self._workbench_stance(status)
         if stance is None:
@@ -358,15 +364,16 @@ class _WorkbenchMixin:
         ) if engine is not None else frozenset()
         has_recorded_niches = bool(engine is not None and engine.ledger.utility_niches)
         recesses, narrow = self._underground_utility_sites(status)
-        self._last_utility_narrow = bool(narrow)
+        self._last_utility_narrow = bool(narrow or y < 55)
         cache: dict[tuple[int, int, int], str] = {}
         auto_carve_flanks: list[list[int]] = []
-        if narrow and not recesses and dim == "overworld" and y < 55 and not mining_workbench and not has_recorded_niches:
+        if dim == "overworld" and y < 55 and not mining_workbench and (allow_auto_carve_override or not has_recorded_niches):
             auto_carve_flanks = self._corridor_side_wall_carve_candidates(origin, cache)
-        targets = sorted(
-            (recesses or auto_carve_flanks) if narrow else ([x + dx, y, z + dz] for dx, dz in _CARDINAL),
-            key=lambda target: tuple(target) not in preferred,
-        )
+        base_targets = (recesses or auto_carve_flanks) if narrow else ([x + dx, y, z + dz] for dx, dz in _CARDINAL)
+        targets = sorted(base_targets, key=lambda target: tuple(target) not in preferred)
+        for flank in auto_carve_flanks:
+            if flank not in targets:
+                targets.append(flank)
         if furnace:
             # An already open shelf under a rock ceiling can hold a furnace
             # without closing a walking cell, even in a one-wide passage.
@@ -510,6 +517,10 @@ class _WorkbenchMixin:
             if site is not None and site[1] in _AIR:
                 return status, site, receipt
             receipt["reason"] = "site_changed"
+        elif receipt.get("reason") == "no_recorded_stand_in_range":
+            carve_site = self._local_workbench_site(status, furnace=furnace, allow_auto_carve_override=True)
+            if carve_site is not None:
+                return status, carve_site, receipt
         return status, None, receipt
 
     def _nearby_remembered_workstation(self, status: dict[str, Any], block: str) -> list[int] | None:

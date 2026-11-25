@@ -687,8 +687,7 @@ class _GatherMixin:
         unreachable_targets = False
         log_approach: dict[str, Any] | None = None
         trunk_queue: list[dict[str, Any]] = []
-        unreachable_columns: set[tuple[int, int]] = set()
-        leaf_retries: set[tuple[int, int]] = set()
+        unreachable_columns: set[tuple[int, int]] = set(); tried_approach_cols: set[tuple[int, int]] = set(); leaf_retries: set[tuple[int, int]] = set()
         log_targets = _HarvestLogTargets(session, self._failed_log_columns) if approach_elevated_logs and session else None
         try:
             dig_call_params = inspect.signature(self.bot.call).parameters
@@ -709,11 +708,8 @@ class _GatherMixin:
             else:
                 for apos in list(self.temporary_avoidance):
                     self._is_block_avoided(apos)
-                scan_limit = min(60, 30 + len(self.temporary_avoidance))
-                found = self.bot.call(
-                    "find_blocks",
-                    {"radius": max(4, min(64, radius)), "types": block_types, "limit": scan_limit},
-                )
+                scan_limit = min(120, 80 + len(self.temporary_avoidance)) if harvesting_logs else min(60, 30 + len(self.temporary_avoidance))
+                found = self.bot.call("find_blocks", {"radius": max(4, min(64, radius)), "types": block_types, "limit": scan_limit})
                 candidates = [
                     b
                     for b in (found.get("blocks") or [])
@@ -746,13 +742,16 @@ class _GatherMixin:
                     if normalize_dimension(st.get("dimension")) == "overworld" and all(
                         b["pos"][1] > bot_y + above_tol and math.dist(standing, b["pos"]) > 4.0 for b in candidates
                     ):
-                        if dug_count == 0 and log_approach is None:
-                            nearest = min(candidates, key=lambda b: math.dist(standing, b["pos"]))
+                        nearest = min(candidates, key=lambda b: math.dist(standing, b["pos"]))
+                        ncol = (nearest["pos"][0], nearest["pos"][2])
+                        if dug_count == 0 and len(tried_approach_cols) < 3 and ncol not in tried_approach_cols:
+                            tried_approach_cols.add(ncol)
                             log_approach = self._approach_elevated_log(session, st, nearest["pos"])
-                            if log_approach["moved"]:
-                                continue
+                            if log_approach["moved"]: continue
                             if log_approach.get("reason") in SURFACE_SCOUT_PATH_ERRORS | {"unsafe_landing", "move_not_confirmed"}:
                                 log_targets.remember_failure(st, nearest["pos"])
+                                unreachable_columns.add(ncol)
+                                if any((c["pos"][0], c["pos"][2]) not in unreachable_columns for c in candidates): continue
                         break
                 target = None
                 for cand in candidates:

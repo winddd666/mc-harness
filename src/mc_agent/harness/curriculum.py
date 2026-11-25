@@ -464,7 +464,7 @@ CURRICULUM_PLAYBOOKS: dict[str, CurriculumTarget] = {
         pre_ensure=(("stone_pickaxe", 2),),
         task=(
             "在 Y=16 铁/煤层安稳完成铁器发育（第 1 晚待在铁层过夜，严禁第 1 晚下 Y=-54 挖钻或半夜盲目回地表）：1) 仅当 HUD/记忆明确列出附近已有箱子坐标且含备用铁镐/铁锭时才调 mc_skill_container(action='take', x=..., y=..., z=..., items=...) 取回（无已知箱子坐标时直接跳过，严禁盲调 mc_skill_container）；"
-            "1.5) 下矿前若身处地表(Y>=55)且背包原木/木板折合不足 6 根原木，先顺手砍足 6 根原木（并备好 1~2 把 stone_pickaxe）再下井；"
+            "1.5) 下矿前若身处地表(Y>=55)且背包原木/木板折合不足 10 根原木，先顺手砍足 10 根原木（并备好 1~2 把 stone_pickaxe）再下井；"
             "2) 禁止手动调 mc_skill_staircase(down) 下挖！直接调用 mc_skill_mine_dfs(action='explore', target='iron', target_y=16, goal_count=8, max_duration_s=90) 自动安全下井并雷达采铁，凑齐 6~8 块 raw_iron 与至少 8 块 coal/charcoal（严禁夜晚无甲 climb_out 爬回地表）；"
             "3) 一旦在地下凑齐 >=3 块 raw_iron（理想 6~8 块），立即就地调 mc_skill_smelt('raw_iron', count=...) 熔炼铁锭（严禁浪费时间烧 raw_copper；包内有生肉可顺手烤熟）；"
             "4) 首 3 块铁锭必须先调 mc_skill_craft_gear('iron_pickaxe') 锁 story/iron_tools（无 iron_pickaxe 前严禁先合 iron_sword！）；铁锭充裕时再合 shield、iron_sword 与 1 件铁甲即收工。"
@@ -2580,8 +2580,8 @@ class CurriculumSupervisor:
                     wood_units = sum(v for k, v in owned_pre.items() if k.endswith(("_log", "_stem"))) * 4 + sum(
                         v for k, v in owned_pre.items() if k.endswith("_planks")
                     ) + owned_pre.get("stick", 0) // 2
-                    want_logs = 6
-                    if wood_units < 20 or owned_pre.get("crafting_table", 0) < 1:
+                    want_logs = 10
+                    if wood_units < 36 or owned_pre.get("crafting_table", 0) < 1:
                         try:
                             near_trees = self.bot.call(
                                 "find_blocks",

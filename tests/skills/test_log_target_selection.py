@@ -71,10 +71,9 @@ def test_harvest_skips_failed_high_trunk_column_across_calls(monkeypatch, reset)
         def harvest():
             return json.loads(tools.mc_skill_harvest_logs(target_logs=1))
 
-        assert harvest()["log_approach"]["log"] == first
-        # The next scan returns a different Y in the same blocked tree column.
-        candidates[:] = [[4, 69, 0], another, orphan]
+        # First call now tries both elevated columns before giving up, recording both on cooldown.
         assert harvest()["log_approach"]["log"] == another
+        candidates[:] = [[4, 69, 0], another, orphan]
         skip = harvest()
         assert skip["stop_reason"] == "unreachable_targets" and "log_approach" not in skip
         assert skip["log_selection"] == {"cooldown_columns": 2, "isolated_high_logs": 1}

@@ -1281,7 +1281,7 @@ class _LavaCoverFleeMixin:
                                 break
             if not short_step:
                 return self._fallback_short_retreat(st0, threat_pos, pref_yaw, distance=distance,
-                    allowed=not (seal or require_blast_clearance or other_creepers or other_melee or other_shooters or covered_shooters),
+                    allowed=not (seal or require_blast_clearance or other_creepers or covered_shooters),
                     deadline=terrain_deadline, seal=seal if verify_live_shooters else None)
 
         landing_y, needs_jump = route

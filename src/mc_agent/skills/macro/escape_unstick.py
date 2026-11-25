@@ -828,8 +828,6 @@ class _EscapeUnstickMixin:
             return None
 
         inventory, counts = _inventory_snapshot_and_counts(self.bot) if urgent else ({}, None)
-        if counts is not None and _pick_roof_item(counts) is None:
-            return {"ok": False, "reason": "no_roof_block"}
 
         st = self.bot.status()
         pos = st.get("pos")
@@ -891,17 +889,19 @@ class _EscapeUnstickMixin:
         if urgent:
             if st.get("on_ground") is not True:
                 return {"ok": False, "reason": "not_grounded"}
-            # Never open a fluid pocket or an existing cave beside an emergency shaft.
+            # Never open a fluid pocket or a cave beside the standing cells (by-2, by-3); allow slope air at surface cap (by-1).
             for cy in (by - 1, by - 2, by - 3):
+                forbidden = fluid_or_bedrock if cy == by - 1 else non_solid_floor
                 for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                     neighbor = [bx + dx, cy, bz + dz]
                     name = _block_name(neighbor)
-                    if name in non_solid_floor:
+                    if name in forbidden:
                         return {"ok": False, "reason": "unsafe_open_side", "block_pos": neighbor, "block": name}
 
         if counts is None:
             counts = _inventory_counts(self.bot)
         crafted_planks: str | None = None
+        need_self_mined_roof = False
         if _pick_roof_item(counts) is None:
             for log_name in (*LOG_TYPES, *NETHER_STEM_TYPES):
                 if counts.get(log_name, 0) >= 1:
@@ -914,7 +914,11 @@ class _EscapeUnstickMixin:
                     counts = _inventory_counts(self.bot)
                     break
             if _pick_roof_item(counts) is None:
-                return {"ok": False, "reason": "no_roof_block"}
+                self_drop_blocks = {"dirt", "grass_block", "coarse_dirt", "podzol", "rooted_dirt", "mud"}
+                if any(b_name in self_drop_blocks for _, b_name in shaft_blocks):
+                    need_self_mined_roof = True
+                else:
+                    return {"ok": False, "reason": "no_roof_block"}
 
         # A bot straddling the edge remains supported by its neighbor when
         # the nominal foot block is dug. Center it before opening the shaft.
@@ -966,7 +970,7 @@ class _EscapeUnstickMixin:
             try:
                 # An urgent bunker already has roof material. Chasing drops
                 # between each dig can add eight seconds per block.
-                result = self.bot.call("dig", {"pos": s_pos, "collect": not urgent, "stop_on": ["hurt", "death"]})
+                result = self.bot.call("dig", {"pos": s_pos, "collect": (not urgent) or need_self_mined_roof, "stop_on": ["hurt", "death"]})
                 interrupted = result.get("interrupted_by")
                 if not interrupted or result.get("dug"):
                     dug.append({"pos": s_pos, "block": b_name})
