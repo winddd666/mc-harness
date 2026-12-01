@@ -184,7 +184,7 @@ class _CraftingMixin:
             if storage.get("stored"):
                 result["inventory_cleaned"] = storage["stored"]
         requested_item = resolve_item_alias(item)
-        requested_slot = "torso" if equip_slot == "chest" else equip_slot
+        requested_slot = {"chest": "torso", "mainhand": "hand", "main_hand": "hand", "offhand": "off-hand", "off_hand": "off-hand"}.get(equip_slot, equip_slot)
         equip_owned_armor = (
             requested_slot in ("head", "torso", "legs", "feet")
             and DEFAULT_EQUIP_SLOTS.get(requested_item) == requested_slot
@@ -236,7 +236,7 @@ class _CraftingMixin:
         if result.get("ok"):
             equip_item = resolve_item_alias(str(result.get("crafted") or item))
             already_owned = result.get("already_owned") is True
-            slot = equip_slot
+            slot = requested_slot
             if not slot and (not already_owned or equip_item == "golden_boots"):
                 slot = DEFAULT_EQUIP_SLOTS.get(equip_item)
             result["equipped_slot"] = None
@@ -618,8 +618,19 @@ class _CraftingMixin:
             if err.code == "no_recipe" and (guidance := _smelt_recipe_guidance(item, count, prepared)):
                 return guidance
             if err.code == "missing_ingredients" and "server placed no result" in err.message:
-                return self._classify_craft_no_result(item, count, prepared, err.message)
-            if err.code == "inventory_full":
+                bed_ok = False
+                if item.endswith("_bed"):
+                    try:
+                        now_counts = _inventory_counts(self.bot)
+                        if now_counts.get("oak_planks", 0) < 3 * count and now_counts.get("oak_log", 0) >= 1:
+                            self._safe_craft("oak_planks", 4)
+                            craft_res = self._safe_craft(item, count)
+                            bed_ok = True
+                    except ApiError:
+                        pass
+                if not bed_ok:
+                    return self._classify_craft_no_result(item, count, prepared, err.message)
+            elif err.code == "inventory_full":
                 return {
                     "ok": False,
                     "error": err.code,
@@ -627,12 +638,12 @@ class _CraftingMixin:
                     "message": err.message,
                     **err.context,
                 }
-            if table_res and table_res.get("verified_temporary") and err.code in _WORKBENCH_OPEN_ERRORS:
+            elif table_res and table_res.get("verified_temporary") and err.code in _WORKBENCH_OPEN_ERRORS:
                 return {
                     **err.context, "ok": False, "error": err.code, "requires_replan": True,
                     "message": "已确认临时工作台方块，但无法打开。请换到可接触台面的安全站位再合成。",
                 }
-            if item in TABLE_RECIPES and (
+            elif item in TABLE_RECIPES and (
                 "windowOpen" in err.message
                 or "server placed no result" in err.message
                 or err.code in _WORKBENCH_OPEN_ERRORS

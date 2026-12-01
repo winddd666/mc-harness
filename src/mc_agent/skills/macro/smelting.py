@@ -1273,7 +1273,7 @@ class _SmeltingMixin:
             if blocked is not None:
                 detail = blocked["error"]
                 raise ApiError(detail["code"], detail["message"], context=detail)
-            timeout_ms, timeout_s = (1800, 2.5) if dist <= 4.0 else (4200, 5.0)
+            timeout_ms, timeout_s = (1800, 2.5) if dist <= 4.0 else ((4200, 5.0) if dist <= 12.0 else (9500, 10.5))
             try:
                 moved = self.bot.call(
                     "move_to",
@@ -1281,13 +1281,13 @@ class _SmeltingMixin:
                     timeout_s=timeout_s,
                 )
             except ApiError as err:
-                if err.code not in {"movement_not_confirmed", "path_not_found", "no_path"}:
+                if err.code not in {"movement_not_confirmed", "path_not_found", "no_path", "timeout"}:
                     raise
             else:
                 if moved.get("interrupted_by"):
                     raise ApiError("interrupted", "靠近村民时动作中断。")
             dist, pos = verify(self._observe_window_entity(entity_id))
-            if dist <= 2.5:
+            if dist <= 3.2:
                 return
         raise ApiError(
             "out_of_reach", "请用 mc_move_to(entity_id=...) 追踪当前村民至 2.5 米内，不要使用旧坐标，再打开交易窗口。",

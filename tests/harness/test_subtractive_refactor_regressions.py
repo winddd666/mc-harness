@@ -20,7 +20,7 @@ from mc_agent.skills.macro.workbench import _WorkbenchMixin
 
 def test_bug240_bootstrap_iron_age_slim_copy() -> None:
     pb = CURRICULUM_PLAYBOOKS["bootstrap_iron_age"]
-    assert "10 根原木" in pb.task
+    assert "4 根原木" in pb.task
     assert "12 根原木" not in pb.task
     assert "首 3 块铁锭必须先" in pb.task
 

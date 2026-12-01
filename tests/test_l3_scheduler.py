@@ -511,6 +511,7 @@ def test_world_memory_boosts_villager_trade_chest_hints_island_recon_and_zero_ll
         # 2) Once villager habitat is discovered in WorldMemory and recon is done, `adventure/trade` (15 pts) is boosted to Tier 1 with coordinates + chest hint!
         wm.observe_entities([{"type": "passive", "name": "villager", "pos": [60.5, 65.0, -20.5]}], dim="overworld")
         cooled_other_t1 = {
+            "stage2_village_resources": 9e9,
             "minecraft:story/deflect_arrow": 9e9,
             "minecraft:story/form_obsidian": 9e9,
             "minecraft:story/lava_bucket": 9e9,

@@ -59,6 +59,12 @@ class InputInbox:
                 raise RuntimeError(self._error)
             return any(item["kind"] == "user" and item["priority"] == "now" for item in self._pending)
 
+    def has_pending(self):
+        with self._lock:
+            if self._error:
+                raise RuntimeError(self._error)
+            return any(item["kind"] == "user" for item in self._pending)
+
     def fail(self, error):
         with self._lock:
             if not self._closed:
@@ -151,3 +157,22 @@ class StdinInput:
         self.thread.join(timeout=1)
         if self.terminal is not None:
             termios.tcsetattr(self.fd, termios.TCSANOW, self.terminal)
+
+
+def build_interactive_override_target(commands):
+    """Build a top-priority CurriculumTarget from queued interactive user instructions."""
+    from .curriculum import CurriculumTarget
+
+    joined = "\n".join(str(c).strip() for c in commands if str(c).strip())
+    return CurriculumTarget(
+        key="user_interactive_override",
+        title="人工交互指令",
+        points=0,
+        tier=0,
+        task=(
+            f"[人工实时交互指令 — 最高优先级，请立即按最新实时坐标与背包执行]\n{joined}\n"
+            "执行完成后简明汇报实际结果即可结束本轮。"
+        ),
+        extra_tools=("mc_skill_container", "mc_skill_scout_surface"),
+        budget_class="medium",
+    )

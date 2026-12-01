@@ -130,8 +130,6 @@ class _MerchantBrewMixin:
                 return {"ok": False, "error": "bad_args", "message": "option 必须是整数。"}
         elif get_item:
             needle = resolve_item_alias(get_item)
-        else:
-            return {"ok": False, "error": "bad_args", "message": "需要 option 或 get_item 之一。"}
 
         count = max(1, int(times))
         previous_offer = None
@@ -155,13 +153,43 @@ class _MerchantBrewMixin:
                 chosen = next((o for o in options if int(o.get("index", -1)) == option_idx), None)
                 if chosen is None and 0 <= option_idx < len(options):
                     chosen = options[option_idx]
-            else:
+            elif needle is not None:
                 matches = [
                     o for o in options if isinstance(o.get("get"), dict)
                     and resolve_item_alias(str(o["get"].get("name") or "")) == needle
                 ]
                 available = [o for o in matches if o.get("available") is not False]
                 chosen = (available or matches or [None])[0]
+            else:
+                available = [o for o in options if o.get("available") is True]
+                if not available:
+                    craft_tips = []
+                    try:
+                        inv_now = _inventory_counts(self.bot)
+                        wanted = {
+                            resolve_item_alias(str(g.get("name") or ""))
+                            for o in options for g in (o.get("give") or []) if isinstance(g, dict)
+                        }
+                        if "wheat" in wanted and inv_now.get("hay_block", 0) >= 1:
+                            craft_tips.append("【立即可合】包内有 hay_block，先调 mc_skill_craft_gear('wheat', count=27) 拆成小麦再 mc_skill_trade 成交！")
+                        if "stick" in wanted and _plank_equivalent(inv_now) >= 16:
+                            craft_tips.append("【立即可合】包内木料足够，先调 mc_skill_craft_gear('stick', count=32) 再 mc_skill_trade 成交！")
+                        if "paper" in wanted and inv_now.get("sugar_cane", 0) >= 24:
+                            craft_tips.append("【立即可合】包内甘蔗足够，先调 mc_skill_craft_gear('paper', count=24) 再 mc_skill_trade 成交！")
+                    except Exception:
+                        pass
+                    extra_tip = (" " + " ".join(craft_tips)) if craft_tips else ""
+                    return {
+                        "ok": False,
+                        "error": "no_affordable_trade",
+                        "message": (
+                            "已靠近并查看村民交易表，当前背包材料尚不满足任何选项；"
+                            "请看 options 凑齐所需物品（如 32 stick 换制箭师绿宝石、20 wheat/3 hay_block 换农民绿宝石、15 coal/4 iron_ingot 换铁匠绿宝石）后再交易，或换其他村民。"
+                            + extra_tip
+                        ),
+                        "options": options,
+                    }
+                chosen = available[0]
             if chosen is None:
                 return {"ok": False, "error": "no_matching_trade", "message": "没有匹配的交易选项。", "options": options}
             offer = (chosen.get("give"), chosen.get("get"))
@@ -442,10 +470,22 @@ class _MerchantBrewMixin:
                     payload["item"] = hand_item
                     break
         res = self.bot.call("interact", payload)
+        occupied = bool(((res.get("after") or {}).get("properties") or {}).get("occupied"))
+        is_day = bool(st.get("is_day"))
         if self.world_memory is not None:
             try:
                 self.world_memory.record_bed_spawn([x, y, z], dim=normalize_dimension(st.get("dimension")))
             except Exception:
                 pass
-        return {"ok": True, "bed_pos": [x, y, z], **res}
+        note = None
+        if not occupied:
+            note = (
+                "白天仅绑定了重生点，未触发睡觉成就；入夜后再次点床即可睡觉拿分"
+                if is_day
+                else "当前未成功入睡（可能附近有敌怪或床位受阻），请清理周边敌怪或靠近床头重试"
+            )
+        out = {"ok": True, "bed_pos": [x, y, z], "is_day": is_day, "slept": occupied, **res}
+        if note is not None:
+            out["note"] = note
+        return out
 

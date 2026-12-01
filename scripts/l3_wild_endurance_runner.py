@@ -67,7 +67,10 @@ ENV_FILE = pathlib.Path(os.environ.get("MC_ENV_FILE", str(MAIN_ROOT / ".env.beas
 LIVE_STATE_DIR = pathlib.Path(os.environ.get("MC_FLEET_LIVE_STATE_DIR") or (WT_ROOT / ".state-l3-live"))
 RUNS_DIR = pathlib.Path(os.environ.get("MC_FLEET_RUNS_ROOT") or (WT_ROOT / "runs"))
 DAY2_VILLAGE_STAGE = "day2_village_near"
+STAGE2_SCOUT_STAGE = "stage2_village_scout"
 VILLAGE_APPROACH_RANGE = (120.0, 180.0)
+STAGE2_VILLAGE_RANGE = (260.0, 420.0)
+STAGE2_SCOUT_RADIUS = 650.0
 STRONGHOLD_STAGE = "village_to_stronghold_end"
 STRONGHOLD_DISTANCE_RANGE = (120.0, 600.0)
 STRONGHOLD_TRAVEL_RADIUS = 720.0
@@ -90,7 +93,7 @@ DISTRACT_PIGLIN = "minecraft:nether/distract_piglin"
 OBTAIN_BLAZE_ROD = "minecraft:nether/obtain_blaze_rod"
 OBTAIN_ANCIENT_DEBRIS = "minecraft:nether/obtain_ancient_debris"
 RESPAWN_SUPPORT_BLOCK = "bedrock"
-SUPPORTED_SPAWN_STAGES = frozenset({"bare", *COMBAT_DRILL_STAGES}) - {"combat_tunnel"}
+SUPPORTED_SPAWN_STAGES = frozenset({"bare", STAGE2_SCOUT_STAGE, *COMBAT_DRILL_STAGES}) - {"combat_tunnel"}
 BARE_LANDING_BLOCKS = frozenset({
     "andesite", "bedrock", "calcite", "coarse_dirt", "cobblestone", "deepslate", "diorite", "dirt",
     "granite", "grass_block", "moss_block", "mycelium", "podzol", "rooted_dirt", "snow_block", "stone",
@@ -459,7 +462,7 @@ def select_dry_isolated_wild_site(
     x, z = CANDIDATE_SITES[slot_idx]
     if day1:
         # Translate the whole Day 1 layout to preserve spacing in each backup region.
-        regions = ((0, 0), (30_000, 30_000), (-30_000, -30_000))
+        regions = ((0, 0), (30_000, 30_000), (-30_000, -30_000), (30_000, -30_000), (-30_000, 30_000))
     else:
         x, z = x + ring_shift, z + ring_shift
         # Shift backups opposite to the X=Z primary rings to keep regions separate.
@@ -680,6 +683,7 @@ def _locate_structure(
 
 def select_day2_village_site(
     bot: Any, bot_name: str, start_idx: int,
+    distance_range: tuple[float, float] = VILLAGE_APPROACH_RANGE,
 ) -> tuple[tuple[float, float, float, str], tuple[int, int]]:
     """Land on natural dry ground at the requested distance from the located village."""
     from mc_agent.kb import normalize_dimension
@@ -689,7 +693,7 @@ def select_day2_village_site(
     if village is None:
         raise RuntimeError("Day 2 could not locate a natural village for this slot")
     vx, vz = village
-    inner, outer = VILLAGE_APPROACH_RANGE
+    inner, outer = distance_range
     mid = (inner + outer) / 2
     for offset in range(8):
         bearing = ((start_idx + offset) % 8) * math.tau / 8
@@ -710,8 +714,12 @@ def select_day2_village_site(
             continue
         sx, sy, sz = map(float, pos[:3])
         if inner <= math.hypot(sx - vx, sz - vz) <= outer and _portal_free_landing(bot):
+            if inner >= 200.0:
+                nearest = _locate_structure("minecraft:overworld", int(sx), int(sz), "#minecraft:village")
+                if nearest is not None and math.hypot(sx - nearest[0], sz - nearest[1]) < inner:
+                    continue
             return (sx, sy, sz, str(st.get("biome") or "")), village
-    raise RuntimeError("Day 2 could not find a dry, portal-free landing 120–180m from the village")
+    raise RuntimeError(f"Day 2 could not find a dry, portal-free landing {int(inner)}–{int(outer)}m from the village")
 
 
 def _dry_overworld_position(status: dict[str, Any]) -> tuple[float, float, float] | None:
@@ -1018,6 +1026,15 @@ def prepare_scene_ground(
         if stage == "bare":
             return cmds
         cmds.append(f"execute in minecraft:overworld run fill {ix} {iy} {iz} {ix} {iy + 1} {iz} minecraft:air")
+        if stage == STAGE2_SCOUT_STAGE:
+            cmds.extend([
+                f"execute in minecraft:overworld run setblock {ix + 1} {iy - 1} {iz} minecraft:cobblestone",
+                f"execute in minecraft:overworld run fill {ix + 1} {iy} {iz} {ix + 1} {iy + 1} {iz} minecraft:air",
+                f"execute in minecraft:overworld run setblock {ix + 1} {iy} {iz} minecraft:chest",
+                f"execute in minecraft:overworld run item replace block {ix + 1} {iy} {iz} container.0 with minecraft:iron_pickaxe 1",
+                f"execute in minecraft:overworld run item replace block {ix + 1} {iy} {iz} container.1 with minecraft:iron_ingot 6",
+                f"execute in minecraft:overworld run item replace block {ix + 1} {iy} {iz} container.2 with minecraft:oak_log 8",
+            ])
     if dim == "the_nether":
         # Lava-proof ledge with a lit shelter and a charged anchor for in-Nether respawns.
         # Every command MUST be prefixed with `execute in minecraft:the_nether run` — bare RCON
@@ -1196,6 +1213,26 @@ def stage_loadout_cmds(bot_name: str, stage: str, sx: float, sy: float, sz: floa
                     f"give {bot_name} minecraft:bread 16",
                 ]
             )
+    elif stage == STAGE2_SCOUT_STAGE:
+        cmds.extend(
+            f"advancement grant {bot_name} only minecraft:story/{advancement}"
+            for advancement in ("mine_stone", "upgrade_tools", "smelt_iron", "iron_tools", "obtain_armor", "mine_diamond", "shiny_gear")
+        )
+        cmds.extend(
+            [
+                f"item replace entity {bot_name} armor.chest with minecraft:iron_chestplate",
+                f"item replace entity {bot_name} armor.feet with minecraft:diamond_boots",
+                f"item replace entity {bot_name} weapon.offhand with minecraft:shield",
+                f"give {bot_name} minecraft:iron_sword 1",
+                f"give {bot_name} minecraft:iron_pickaxe 1",
+                f"give {bot_name} minecraft:stone_pickaxe 1",
+                f"give {bot_name} minecraft:bread 16",
+                f"give {bot_name} minecraft:torch 16",
+                f"give {bot_name} minecraft:oak_log 8",
+                f"give {bot_name} minecraft:cobblestone 32",
+                f"give {bot_name} minecraft:crafting_table 1",
+            ]
+        )
     elif stage == STRONGHOLD_STAGE:
         cmds.extend(
             f"advancement grant {bot_name} only minecraft:story/{advancement}"
@@ -1477,7 +1514,7 @@ LOCAL_FIXTURE_STAGES = frozenset({
 
 # Surface slices where a night start is pure mob-farm noise (fleet passes --keep-time to every bot
 # except the first, so without this the village/brewing scenes would open at night).
-SURFACE_DAYTIME_STAGES = frozenset({"village", "village_trade", "brewing_alchemy", DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE})
+SURFACE_DAYTIME_STAGES = frozenset({"village", "village_trade", "brewing_alchemy", DAY2_VILLAGE_STAGE, STAGE2_SCOUT_STAGE, STRONGHOLD_STAGE})
 
 
 def scene_dimension(stage: str) -> str:
@@ -1817,7 +1854,10 @@ def restock_scene(
         )
     else:
         prefix = "execute in minecraft:overworld run"
+        forceloaded = False
         if scene.stage in SUPPORTED_SPAWN_STAGES:
+            cmds.append(f"execute in minecraft:overworld run forceload add {ix} {iz}")
+            forceloaded = True
             cmds.extend(ground)
             ground = []
             prefix = _supported_spawn_prefix(ix, iy, iz)
@@ -1827,6 +1867,8 @@ def restock_scene(
                 f"{prefix} spawnpoint {bot_name} {ix} {iy} {iz}",
             ]
         )
+        if forceloaded:
+            cmds.append(f"execute in minecraft:overworld run forceload remove {ix} {iz}")
     cmds.extend(ground)
     if scene.stage == "deep_water":
         cmds.extend(
@@ -2340,9 +2382,9 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
                 inside = max(abs(dx), abs(dz)) < 4.5 and 0.0 <= dy <= 2.0
             else:
                 inside = math.hypot(dx, dz) <= radius and (not local_fixture or abs(dy) <= 1.0)
-            if inside and scene.stage == DAY2_VILLAGE_STAGE and scene.village_xz is not None:
+            if inside and scene.stage in {DAY2_VILLAGE_STAGE, STAGE2_SCOUT_STAGE} and scene.village_xz is not None:
                 vx, vz = scene.village_xz
-                inner, outer = VILLAGE_APPROACH_RANGE
+                inner, outer = STAGE2_VILLAGE_RANGE if scene.stage == STAGE2_SCOUT_STAGE else VILLAGE_APPROACH_RANGE
                 distance = math.hypot(float(pos[0]) - vx, float(pos[2]) - vz)
                 inside = (
                     inner <= distance <= outer
@@ -2400,11 +2442,12 @@ def verify_scene_entry(bot: Any, bot_name: str, scene: SceneAnchor, *, attempts:
             f"dim={dim} pos={pos}{footing} expected {scene.dim}@({scene.x:.1f},{scene.y:.1f},{scene.z:.1f})",
             flush=True,
         )
-        if local_fixture or (scene.stage == "bare" and dim == scene.dim and st.get("jumping") is True and not (st.get("in_water") or st.get("in_lava"))):
-            try:
-                bot.call("stop" if local_fixture else "posture", {}, timeout_s=5.0)
-            except Exception:
-                pass
+        if local_fixture or (dim == scene.dim and st.get("jumping") is True and not (st.get("in_water") or st.get("in_lava"))):
+            for ep in (("stop",) if local_fixture else ("stop", "posture")):
+                try:
+                    bot.call(ep, {}, timeout_s=5.0)
+                except Exception:
+                    pass
         try:
             restock_scene(bot_name, scene, reason="scene_entry_verify")
         except Exception as exc:
@@ -3061,7 +3104,7 @@ def install_scene_focus(
 ) -> bool:
     """Use the stage's focused targets, preparing a fresh encounter before a drill pick."""
     spec = SCENE_FOCUS.get(stage)
-    if episodes <= 0 or (not spec and stage not in {DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE}):
+    if episodes <= 0 or (not spec and stage not in {DAY2_VILLAGE_STAGE, STAGE2_SCOUT_STAGE, STRONGHOLD_STAGE}):
         return False
     from mc_agent.harness import curriculum as cur
 
@@ -3072,13 +3115,21 @@ def install_scene_focus(
             for step in STRONGHOLD_FOCUS
         )
         remaining = None
-    elif stage == DAY2_VILLAGE_STAGE:
+    elif stage in {DAY2_VILLAGE_STAGE, STAGE2_SCOUT_STAGE}:
         origin = (scene.x, scene.y, scene.z) if scene is not None else None
         target = cur._build_day2_village_search_target(origin, ())
-        intro = ("开局在真实村庄外围 120–180 格。沿地表分段搜索，用 bell、dirt_path、hay_block 或村民确认村庄。"
-                 "若当前方向没有村庄信号，回到出发区域换方向再查。")
+        if stage == STAGE2_SCOUT_STAGE:
+            intro = (
+                "开局在真实村庄外围 260–420 格（围栏 650m）。采用系统 340m 环形扇区扫村（由系统航点逐段推进，勿只走 150m 折返或盲目走超 480m）："
+                "①先沿推荐方向外推至 ~340m 环带，未发现再按系统切线方向横扫四象限；"
+                "②发现村庄后专心绑床定居、收集干草块与箱内物资并放村桶（暂不硬磨村民交易，也不做幽匿/犰狳等无关支线）。\n"
+            )
+            remaining = 2
+        else:
+            intro = ("开局在真实村庄外围 120–180 格。沿地表分段搜索，用 bell、dirt_path、hay_block 或村民确认村庄。"
+                     "若当前方向没有村庄信号，回到出发区域换方向再查。")
+            remaining = 1
         targets = (dataclasses.replace(target, task=intro + target.task),)
-        remaining = 1
     else:
         target_kwargs = {k: v for k, v in spec.items() if k != "episodes"}
         if stage == "brewing_alchemy" and scene is not None:
@@ -3118,6 +3169,20 @@ def install_scene_focus(
     def _wrapped(bot: Any, **kwargs: Any):
         nonlocal remaining, drill_needs_reset, drill_active
         drill_active = False
+        if stage == STAGE2_SCOUT_STAGE:
+            wm = kwargs.get("world_memory")
+            try:
+                st = bot.status()
+                cur_pos, is_day = st.get("pos"), bool(st.get("is_day", True))
+                cur_dim = str(st.get("dimension") or "").removeprefix("minecraft:") or "overworld"
+            except Exception:
+                cur_pos, is_day, cur_dim = None, True, "overworld"
+            from mc_agent.harness.stage1_stash import find_village_anchor
+            from mc_agent.harness.stage2_scout import build_stage2_village_search_target
+            if is_day and cur_dim == "overworld" and find_village_anchor(wm) is None:
+                t_dyn = build_stage2_village_search_target(cur_pos, wm)
+                return dataclasses.replace(t_dyn, task=intro + t_dyn.task), cur.compute_advancement_frontier(bot, limit=50)
+            return original(bot, **kwargs)
         if remaining is None or remaining > 0:
             if drill_needs_reset and reset_drill is not None:
                 reset_drill()
@@ -3357,6 +3422,7 @@ def main() -> int:
             "village",
             "village_trade",
             DAY2_VILLAGE_STAGE,
+            STAGE2_SCOUT_STAGE,
             STRONGHOLD_STAGE,
             "nether",
             "nether_fortress",
@@ -3411,7 +3477,7 @@ def main() -> int:
                 slot_idx, ring_shift = _dry_wild_slot(args.site_index)
                 ax, az = CANDIDATE_SITES[slot_idx]
                 if not args.day1 and args.stage not in (
-                    "village", "village_trade", "deep_water", DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE,
+                    "village", "village_trade", "deep_water", DAY2_VILLAGE_STAGE, STAGE2_SCOUT_STAGE, STRONGHOLD_STAGE,
                 ):
                     ax, az = ax + ring_shift, az + ring_shift
             px, py, pz = float(ax) + 0.5, 64.0, float(az) + 0.5
@@ -3429,8 +3495,11 @@ def main() -> int:
                 bot_name, px, py, pz, set_day=not args.keep_time, stage=args.stage, dim=dim
             ),
         }
-        if args.stage == DAY2_VILLAGE_STAGE:
-            plan["site_search"] = {"structure": "#minecraft:village", "distance_xz_m": list(VILLAGE_APPROACH_RANGE)}
+        if args.stage in {DAY2_VILLAGE_STAGE, STAGE2_SCOUT_STAGE}:
+            v_range = STAGE2_VILLAGE_RANGE if args.stage == STAGE2_SCOUT_STAGE else VILLAGE_APPROACH_RANGE
+            plan["site_search"] = {"structure": "#minecraft:village", "distance_xz_m": list(v_range)}
+            if args.stage == STAGE2_SCOUT_STAGE:
+                plan["geofence_radius"] = STAGE2_SCOUT_RADIUS
         elif args.stage == STRONGHOLD_STAGE:
             plan["site_search"] = {
                 "village": "#minecraft:village",
@@ -3508,8 +3577,9 @@ def _run_live(args: argparse.Namespace) -> int:
         stronghold_xz = None
         try:
             ensure_bot_ready(bot, timeout_s=45.0)
-            if args.stage == DAY2_VILLAGE_STAGE:
-                starting_site, village_xz = select_day2_village_site(bot, bot_name, args.site_index)
+            if args.stage in {DAY2_VILLAGE_STAGE, STAGE2_SCOUT_STAGE}:
+                v_range = STAGE2_VILLAGE_RANGE if args.stage == STAGE2_SCOUT_STAGE else VILLAGE_APPROACH_RANGE
+                starting_site, village_xz = select_day2_village_site(bot, bot_name, args.site_index, distance_range=v_range)
             elif args.stage == STRONGHOLD_STAGE:
                 starting_site, village_xz, stronghold_xz = select_stronghold_village_site(bot, bot_name, args.site_index)
             elif args.stage in NETHER_STAGES:
@@ -3558,6 +3628,8 @@ def _run_live(args: argparse.Namespace) -> int:
         scene = SceneAnchor(stage=args.stage, dim=dim, x=sx, y=sy, z=sz, village_xz=village_xz)
         if args.stage == STRONGHOLD_STAGE:
             scene = dataclasses.replace(scene, radius=STRONGHOLD_TRAVEL_RADIUS, drift_limit=STRONGHOLD_TRAVEL_RADIUS + 100)
+        elif args.stage == STAGE2_SCOUT_STAGE:
+            scene = dataclasses.replace(scene, radius=STAGE2_SCOUT_RADIUS, drift_limit=STAGE2_SCOUT_RADIUS + 100)
         bare_reserve = None
         if args.stage == "bare" and not args.day1:
             try:
@@ -3585,7 +3657,7 @@ def _run_live(args: argparse.Namespace) -> int:
                 bare_reserve = None
                 entry_ok = entry_used_reserve = True
                 print(f"[Scene] {bot_name} using verified bare reserve as initial anchor", flush=True)
-        verified_stages = NETHER_STAGES | COMBAT_DRILL_STAGES | {"bare", DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE, *PROBE_STAGES}
+        verified_stages = NETHER_STAGES | COMBAT_DRILL_STAGES | {"bare", DAY2_VILLAGE_STAGE, STAGE2_SCOUT_STAGE, STRONGHOLD_STAGE, *PROBE_STAGES}
         if not entry_ok and (entry_error or args.stage in verified_stages):
             _write_not_ready_summary(
                 out_file,
@@ -3653,8 +3725,14 @@ def _run_live(args: argparse.Namespace) -> int:
         portal_crossing: dict[str, Any] | None = None
         portal_fence_anchors: dict[str, tuple[float, float]] = {}
         portal_guard = None
-        if args.day1 or args.stage in {DAY2_VILLAGE_STAGE, STRONGHOLD_STAGE}:
+        if args.day1 or args.stage in {DAY2_VILLAGE_STAGE, STAGE2_SCOUT_STAGE, STRONGHOLD_STAGE}:
             portal_guard = OverworldProgressGuard(bot, bot_name, scene)
+        if args.stage == STAGE2_SCOUT_STAGE and toolset.world_memory is not None:
+            chest_pos = [math.floor(sx) + 1, int(round(sy)), math.floor(sz)]
+            toolset.world_memory.set_home([math.floor(sx), int(round(sy)), math.floor(sz)], dim="overworld")
+            toolset.world_memory.update_container(
+                chest_pos, {"iron_pickaxe": 1, "iron_ingot": 6, "oak_log": 8}, block_name="chest", dim="overworld",
+            )
 
         def _recover_overworld(dimension: str | None = None) -> bool:
             if portal_guard is None or not portal_guard.keep_home(dimension):
@@ -3796,6 +3874,7 @@ def _run_live(args: argparse.Namespace) -> int:
                 geofence=geofence,
                 enable_pre_ensure=True,
                 enable_island_recon=True,
+                enable_night_shelter=(args.stage == "bare"),
                 enable_async_world_jobs=True,
                 on_episode_event=_guard_scene_anchor,
             )

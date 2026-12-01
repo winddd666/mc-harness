@@ -553,9 +553,7 @@ class _GatherMixin:
         return result
 
 
-    def _approach_elevated_log(
-        self, session: _SkillBudgetSession, before: dict[str, Any], log: list[int],
-    ) -> dict[str, Any]:
+    def _approach_elevated_log(self, session: _SkillBudgetSession, before: dict[str, Any], log: list[int]) -> dict[str, Any]:
         """Take one verified step toward a high log without digging a route."""
         from ..combat_env import CombatEnv, aim_yaw_pitch, yaw_to_unit_xz
 
@@ -563,13 +561,10 @@ class _GatherMixin:
         result = {"log": log, "pos_before": origin, "moved": False}
 
         def safe_stance(state: dict[str, Any]) -> bool:
-            return (
-                state.get("pos") is not None and state.get("on_ground") is True
-                and state.get("ready") is not False and state.get("alive") is not False
-                and not state.get("in_water") and not state.get("in_lava")
-                and state.get("dimension") == before.get("dimension")
-                and state.get("last_death") == before.get("last_death")
-            )
+            return (state.get("pos") is not None and state.get("on_ground") is True
+                    and state.get("ready") is not False and state.get("alive") is not False
+                    and not state.get("in_water") and not state.get("in_lava")
+                    and state.get("dimension") == before.get("dimension") and state.get("last_death") == before.get("last_death"))
 
         if not safe_stance(before) or before.get("busy"):
             return {**result, "reason": "unsafe_stance"}
@@ -601,11 +596,17 @@ class _GatherMixin:
                 if not safe_stance(after):
                     return {**result, "reason": "stance_changed", "interrupted": True}
                 pos = after["pos"]
-                moved = (
-                    math.dist(pos, [x, route[0], z]) <= 0.55
-                    and math.dist(pos, log_center) < math.dist(origin, log_center) - 0.4
-                )
+                moved = math.dist(pos, [x, route[0], z]) <= 0.55 and math.dist(pos, log_center) < math.dist(origin, log_center) - 0.4
                 return {**result, "pos_after": pos, "moved": moved, **({} if moved else {"reason": error or "move_not_confirmed"})}
+        ux, uz = yaw_to_unit_xz(yaw)
+        front_floor = terrain._get_block_name(math.floor(origin[0] + ux), math.floor(origin[1]) - 1, math.floor(origin[2] + uz))
+        if distance <= 24.0 and session._remaining() > 3.5 and front_floor not in {"", "water", "flowing_water", "lava", "flowing_lava"} and (self.geofence is None or self.geofence.check_point(log_center[0], log_center[2], action="harvest_logs") is None):
+            hop = _SkillBudgetSession(session, min(4.5, session._remaining()), single_attempt=True)
+            err = self._scout_move(hop, log_center[0], log_center[2], y=None, seconds=min(3.0, session._remaining() - 1.2), range_m=2.5)
+            after = session.status()
+            if safe_stance(after) and math.dist(after["pos"], log_center) < math.dist(origin, log_center) - 0.8:
+                return {**result, "pos_after": after["pos"], "moved": True}
+            if err and err not in SURFACE_SCOUT_PATH_ERRORS: return {**result, "reason": err, "interrupted": True}
         return {**result, "reason": "unsafe_landing"}
 
 
@@ -1206,25 +1207,17 @@ class _GatherMixin:
                     return retry_res
                 res = retry_res
 
-        if (
-            res.get("stop_reason") not in {"time_budget", "unreachable_targets", "approach_interrupted"}
-            and int(res.get("dug_count") or 0) == 0
-            and self.temporary_avoidance
-        ):
-            reach_entries = [
-                (pos_k, rec)
-                for pos_k, rec in self.temporary_avoidance.items()
-                if rec.get("reason") in {"out_of_reach", "path_not_found", "no_path"}
-            ]
-            if reach_entries:
+        if res.get("stop_reason") not in {"time_budget", "approach_interrupted"} and int(res.get("dug_count") or 0) == 0:
+            approach_log = (res.get("log_approach") or {}).get("log")
+            reach_positions = [pos_k for pos_k, rec in self.temporary_avoidance.items() if rec.get("reason") in {"out_of_reach", "path_not_found", "no_path"}]
+            if isinstance(approach_log, (list, tuple)) and len(approach_log) == 3:
+                reach_positions.append((int(approach_log[0]), int(approach_log[1]), int(approach_log[2])))
+            if reach_positions:
                 try:
                     cur_p = (self.bot.status() or {}).get("pos") or [0.0, 64.0, 0.0]
                     cx, cy, cz = float(cur_p[0]), float(cur_p[1]), float(cur_p[2])
                     px, py, pz = math.floor(cx), math.floor(cy), math.floor(cz)
-                    tx, ty, tz = min(
-                        (pos_k for pos_k, _ in reach_entries),
-                        key=lambda p: (p[0] - cx) ** 2 + (p[1] - cy) ** 2 + (p[2] - cz) ** 2,
-                    )
+                    tx, ty, tz = min(reach_positions, key=lambda p: (p[0] - cx) ** 2 + (p[1] - cy) ** 2 + (p[2] - cz) ** 2)
                     dx, dy, dz = tx - cx, float(ty) - cy, tz - cz
                     bearing = cardinal_bearing(dx, dz)
                     probe_cache: dict[tuple[int, int, int], str] = {}
@@ -1253,7 +1246,7 @@ class _GatherMixin:
                     if dy >= 2.0:
                         if up_dirs:
                             approach_hint = (
-                                f"当前处于低洼/凹坑(y={py})或周围原木仅剩高处残冠（最近原木位于[{tx},{ty},{tz}], 相对朝向={bearing}, dy={dy:+.1f}），"
+                                f"当前处于低洼/凹坑(y={py})，周围高处原木不可达（最近原木位于[{tx},{ty},{tz}], 相对朝向={bearing}, dy={dy:+.1f}），"
                                 f"直接砍树或原地 mc_skill_unstick 无法够到！请立即调用 "
                                 f"mc_skill_staircase(direction='{best_up}', vertical='up', steps={steps_up}) 爬出低坑登顶平层，"
                                 f"或调用 mc_move_to(x={esc_x}, z={esc_z})(省略y) 水平转移24格寻找整棵新树；"
@@ -1261,7 +1254,7 @@ class _GatherMixin:
                             )
                         elif vpillar:
                             approach_hint = (
-                                f"周围原木仅剩高处目标（最近位于[{tx},{ty},{tz}], dy={dy:+.1f}）且四向阶梯受阻，"
+                                f"周围高处原木不可达（最近位于[{tx},{ty},{tz}], dy={dy:+.1f}）且四向阶梯受阻，"
                                 f"请先用 mc_skill_staircase(direction='pillar', vertical='pillar', steps={min(6, steps_up)}) 垫脚升层，"
                                 f"或调用 mc_move_to(x={esc_x}, z={esc_z})(省略y) 水平转移24格寻找整棵新树；"
                                 "严禁原地重复 mc_skill_harvest_logs 或 mc_skill_unstick！"

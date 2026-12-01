@@ -1233,10 +1233,11 @@ class _LavaCoverFleeMixin:
 
             yaws.sort(key=threat_clearance, reverse=True)
         visibility_deadline = time.monotonic() + 0.75
+        surface_step_down = str(st0.get("dimension") or "").removeprefix("minecraft:") == "overworld" and float(pos0[1]) >= 55.0
         for chosen_yaw in yaws:
             if require_blast_clearance and blast_clearance(chosen_yaw, blast_route_length)[0] < -1e-6:
                 continue
-            route = probe_route(pos0, chosen_yaw, 3.5)
+            route = probe_route(pos0, chosen_yaw, 3.5, allow_step_down=True) if surface_step_down else probe_route(pos0, chosen_yaw, 3.5)
             if route is not None:
                 break
         else:

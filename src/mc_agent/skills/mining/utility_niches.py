@@ -28,6 +28,28 @@ _TORCH_BLOCKS = frozenset({"torch", "wall_torch"})
 
 
 class _UtilityNicheMixin:
+    def _place_torch_cell(
+        self, cell: tuple[int, int, int], status: dict[str, Any], counts: dict[str, int],
+        inventory: dict[str, Any], scoped: _BudgetSession,
+    ) -> bool:
+        if not self._same_shaft_lighting_stance(status) or scoped.deadline - time.monotonic() < 3.0:
+            return False
+        if not counts.get("torch"):
+            if not self._craft_shaft_torches(counts, inventory) or not self._same_shaft_lighting_stance(status):
+                return False
+            if scoped.deadline - time.monotonic() < 3.0:
+                return False
+        placed = self.bot.call("place", {"item": "torch", "pos": list(cell)}, timeout_s=2.0)
+        if cause := placed.get("interrupted_by"):
+            raise _MiningMovementInterrupted(str(cause), placed.get("pos"))
+        block = self._get_block_name(cell)
+        lit = block in _TORCH_BLOCKS
+        if lit:
+            scoped.torch_confirmations.append({
+                "pos": list(cell), "block": block, "confirmed_at_unix_s": time.time(),
+            })
+        return lit
+
     def _maybe_place_torch_at_node(self, node: ShaftNode) -> bool:
         scoped = self._budget_session
         if node.torch_placed or scoped is None or scoped.deadline - time.monotonic() < 8.0:
@@ -44,24 +66,45 @@ class _UtilityNicheMixin:
                 return False
             cell, lit = site
             if not lit:
-                if not self._same_shaft_lighting_stance(status) or scoped.deadline - time.monotonic() < 3.0:
-                    return False
-                if not counts.get("torch"):
-                    if not self._craft_shaft_torches(counts, inventory) or not self._same_shaft_lighting_stance(status):
-                        return False
-                    if scoped.deadline - time.monotonic() < 3.0:
-                        return False
-                placed = self.bot.call("place", {"item": "torch", "pos": list(cell)}, timeout_s=2.0)
-                if cause := placed.get("interrupted_by"):
-                    raise _MiningMovementInterrupted(str(cause), placed.get("pos"))
-                block = self._get_block_name(cell)
-                lit = block in _TORCH_BLOCKS
-                if lit:
-                    scoped.torch_confirmations.append({
-                        "pos": list(cell), "block": block, "confirmed_at_unix_s": time.time(),
-                    })
+                lit = self._place_torch_cell(cell, status, counts, inventory, scoped)
             node.torch_placed = lit
             return lit
+        except ApiError as exc:
+            if exc.code in {"hurt", "dead", "death", "interrupted", "not_ready"}:
+                cause = exc.context.get("cause") if exc.code == "interrupted" else exc.code
+                raise _MiningMovementInterrupted(str(cause), exc.context.get("pos")) from exc
+            return False
+
+    def _maybe_place_corridor_torch(self, anchor_cell: tuple[int, int, int], steps_done: int) -> bool:
+        scoped = self._budget_session
+        if (steps_done != 2 and (steps_done <= 0 or steps_done % 8 != 0)) or scoped is None:
+            return False
+        if scoped.deadline - time.monotonic() < 8.0:
+            return False
+        try:
+            inventory, counts = _inventory_snapshot_and_counts(self.bot)
+            if not (counts.get("torch") or counts.get("coal") or counts.get("charcoal")):
+                return False
+            status = self.bot.status()
+            if not self._shaft_lighting_stance(status):
+                return False
+            pos = status["pos"]
+            cache: dict[tuple[int, int, int], str] = {}
+            head_cell = _floor_pos(pos)
+            for x, y, z in dict.fromkeys((anchor_cell, head_cell)):
+                if math.dist(pos, (x + 0.5, y + 1.5, z + 0.5)) > 2.5:
+                    continue
+                if self._geofence_blocked(self._active_geofence, x, z, action="mine_dfs_lighting"):
+                    continue
+                cell = (x, y + 1, z)
+                block = self._get_block_name(cell, cache)
+                if block in _TORCH_BLOCKS:
+                    return True
+                if block in AIR_BLOCKS and any(
+                    self._is_solid_floor((x + dx, y + 1, z + dz), cache) for dx, dz in DIRECTIONS.values()
+                ):
+                    return self._place_torch_cell(cell, status, counts, inventory, scoped)
+            return False
         except ApiError as exc:
             if exc.code in {"hurt", "dead", "death", "interrupted", "not_ready"}:
                 cause = exc.context.get("cause") if exc.code == "interrupted" else exc.code
@@ -118,7 +161,14 @@ class _UtilityNicheMixin:
         if not fuel or (needs_iron_pick and iron_ingots < 3 and fuel == 1) or free_slots < 1:
             return False
         if counts.get("stick", 0) <= (2 if needs_iron_pick else 0):
-            planks_needed = 6 if needs_iron_pick and not counts.get("crafting_table") else 2
+            planks_needed = 2
+            if _total_planks(counts) < planks_needed and free_slots >= 2:
+                log_item = next((k for k, v in counts.items() if k.endswith("_log") and v >= 1), None)
+                if log_item:
+                    crafted = self.bot.call("craft", {"item": f"{log_item[:-4]}_planks", "count": 4}, timeout_s=2.0)
+                    if crafted.get("gained", 0) >= 4:
+                        inventory, counts = _inventory_snapshot_and_counts(self.bot)
+                        free_slots = _compute_empty_slots(inventory)
             if _total_planks(counts) < planks_needed or (not counts.get("stick") and free_slots < 2):
                 return False
             sticks = self.bot.call("craft", {"item": "stick", "count": 4}, timeout_s=2.0)

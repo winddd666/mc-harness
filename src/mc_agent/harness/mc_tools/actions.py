@@ -728,7 +728,7 @@ class _ActionsMixin:
 
     def mc_equip(self, item: str, slot: str = "hand") -> str:
         norm_item = str(item or "").removeprefix("minecraft:").strip()
-        norm_slot = "torso" if slot == "chest" else str(slot or "hand")
+        norm_slot = {"chest": "torso", "mainhand": "hand", "main_hand": "hand", "offhand": "off-hand", "off_hand": "off-hand"}.get(str(slot or "hand"), str(slot or "hand"))
         raw = self._call_json("equip", {"item": norm_item, "slot": norm_slot})
         try:
             parsed = json.loads(raw)
@@ -1160,11 +1160,15 @@ class _ActionsMixin:
                         ensure_ascii=False,
                     )
                 dist = ent.get("dist")
-                if isinstance(dist, (int, float)) and float(dist) > 4.0:
+                is_merchant = skills._is_merchant_entity(ent)
+                max_dist = 6.5 if is_merchant else 4.0
+                if isinstance(dist, (int, float)) and float(dist) > max_dist:
                     epos = ent.get("pos")
                     move_hint = ""
                     if isinstance(epos, (list, tuple)) and len(epos) >= 3:
                         move_hint = f"先调 mc_move_to(x={epos[0]}, z={epos[2]}, range=2) 靠近，再 mc_window_view。"
+                    if is_merchant:
+                        move_hint += "也可直接调 mc_skill_trade(entity_id=...) 自动靠近并交易。"
                     return json.dumps(
                         {
                             "ok": False, "requires_replan": True,
@@ -1172,14 +1176,14 @@ class _ActionsMixin:
                                 "code": "out_of_reach", "entity_id": entity_id,
                                 "dist": round(float(dist), 1), "pos": epos,
                                 "message": (
-                                    f"目标距离 {float(dist):.1f}m，超过开窗交互范围(<=4m)。"
-                                    f"{move_hint}不要在 12m 外重复开窗，后端不会先走近。"
+                                    f"目标距离 {float(dist):.1f}m，超过开窗交互范围(<={max_dist:g}m)。"
+                                    f"{move_hint}不要在远距离重复开窗。"
                                 ),
                             },
                         },
                         ensure_ascii=False,
                     )
-                if skills._is_merchant_entity(ent):
+                if is_merchant:
                     def view_merchant() -> dict[str, Any]:
                         nonlocal ent
                         budget, imminent = self._clamp_tool_budget(14.0, max_s=14.0)

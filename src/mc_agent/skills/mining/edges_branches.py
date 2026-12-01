@@ -295,6 +295,7 @@ class _EdgesBranchesMixin:
                 break
             confirmed = step_pt
             steps_done += 1
+            self._maybe_place_corridor_torch(cur, steps_done)
             if steps_done % 2 == 0 or step_pt[1] <= target_y:
                 waypoints.append(step_pt)
 
@@ -703,6 +704,7 @@ class _EdgesBranchesMixin:
                 break
             confirmed = step_pt
             steps_done += 1
+            self._maybe_place_corridor_torch(cur, steps_done)
             if steps_done % 3 == 0:
                 waypoints.append(step_pt)
 
@@ -1289,7 +1291,7 @@ class _EdgesBranchesMixin:
     def _retry_spine_descent_at_depth(
         self, node: ShaftNode, incoming: ShaftEdge, *, geofence: Any, min_hp_ref: list[float],
     ) -> bool:
-        if not self.radar_enabled or node.kind != "spine" or node.anchor[1] <= self.target_y + SCAN_BAND:
+        if not self.radar_enabled or node.kind not in {"spine", "switchback"} or node.anchor[1] <= self.target_y + SCAN_BAND:
             return False
         x, y, z = node.anchor
         tried = {branch.direction for branch in node.branches if branch.kind == "stair_down"}
@@ -1301,13 +1303,15 @@ class _EdgesBranchesMixin:
                 (x + dx, y + dy, z + dz) not in self.known_corridor_positions for dy in (0, 1)
             )
         )
-        if not directions:
-            return False
-        branches = self._probe_dry_descent(node.anchor, directions=directions, geofence=geofence, min_hp_ref=min_hp_ref)
-        if not branches:
-            return False
-        node.branches.extend(branches)
-        return True
+        branches = self._probe_dry_descent(node.anchor, directions=directions, geofence=geofence, min_hp_ref=min_hp_ref) if directions else []
+        if branches:
+            node.branches.extend(branches)
+            return True
+        if node.kind == "switchback":
+            for b in node.branches:
+                if b.kind == "stair_down" and not b.offset_tried and self._enqueue_offset_retry_if_eligible(node, b, b.prune_reason or "", geofence):
+                    return True
+        return False
 
 
     def _preserve_displaced_stair_edge(self, node: ShaftNode, branch: BranchSpec, edge: dict[str, Any]) -> bool:

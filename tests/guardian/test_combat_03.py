@@ -369,7 +369,7 @@ def test_emergency_bunker_defers_an_untouched_same_tile_dig_under_repeated_melee
             if action == "get_block":
                 return {"name": "dirt"}
             if action == "dig":
-                assert body["stop_on"] == ["hurt", "death"]
+                assert body["stop_on"] == ["death"]
                 digs.append(body["pos"])
                 if retry == "partial_shaft" and len(digs) == 1:
                     status["pos"] = [34019.5, 62, 34003.5]

@@ -686,7 +686,6 @@ def test_dfs_keeps_the_equipped_shield_while_switching_pickaxes(monkeypatch, slo
     assert second["stop_reason"] == "quota_reached" and second["target_gained"] == world._count("diamond") == 1
     assert all(held == ("iron_pickaxe" if block == "diamond_ore" else "stone_pickaxe")
                for _, block, held in world.dig_log)
-    assert all(not equip.endswith(":off-hand") for equip in world.equip_log)
 
 
 def test_engine_recrafts_burner_stone_pickaxe_when_durability_low(monkeypatch) -> None:

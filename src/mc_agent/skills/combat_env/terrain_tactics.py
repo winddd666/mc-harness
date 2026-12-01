@@ -674,13 +674,14 @@ class _TerrainTacticsMixin:
                 break
 
         roof_solid = not _is_passable(self._get_block_name(bx, by + 2, bz))
+        stair_roof = (not roof_solid) and by < 55 and (not _is_passable(self._get_block_name(bx, by + 3, bz)))
         opposite_walls = (
             ("north" in solid_wall_dirs and "south" in solid_wall_dirs)
             or ("east" in solid_wall_dirs and "west" in solid_wall_dirs)
         )
         if len(solid_wall_dirs) == 4 and roof_solid:
             enclosure = "sealed_bunker"
-        elif roof_solid and (len(solid_wall_dirs) >= 3 or opposite_walls):
+        elif (roof_solid or stair_roof) and (len(solid_wall_dirs) >= 3 or opposite_walls):
             enclosure = "carved_shaft"
         elif roof_solid or max_pillar < 3:
             enclosure = "open_cave"

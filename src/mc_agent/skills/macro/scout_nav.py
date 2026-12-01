@@ -433,7 +433,8 @@ class _ScoutNavMixin:
                     reason = advance(heading, step)
                     if reason in detour_reasons:
                         record_blocked(heading, reason)
-                    try_short_hop = nether and not track_ender_eye and reason in nether_route_blocks
+                    short_blocks = nether_route_blocks if nether else {"liquid_ahead"}
+                    try_short_hop = not track_ender_eye and reason in short_blocks
                     explore_wider = reason in terrain_blocks
                     base_offsets = (-2, 2, -3, 3, -1, 1, 4) if explore_wider else (-1, 1, -2, 2, -3, 3, 4)
                     if not nether and not track_ender_eye and status.get("pos") is not None and hasattr(memory, "score_direction_novelty"):
@@ -466,15 +467,16 @@ class _ScoutNavMixin:
                         reason = advance(candidate, step)
                         if reason in detour_reasons:
                             record_blocked(candidate, reason)
-                        try_short_hop &= reason in nether_route_blocks
+                        try_short_hop &= reason in short_blocks
                         explore_wider |= reason in terrain_blocks
                     if try_short_hop:
+                        hop_len = short_nether_hop if nether else 14.0
                         for offset in (0, *offsets):
                             candidate = (heading + offset) % len(SURFACE_SCOUT_DIRECTIONS)
-                            reason = advance(candidate, short_nether_hop)
-                            if reason not in nether_route_blocks:
+                            reason = advance(candidate, hop_len)
+                            if reason not in short_blocks:
                                 break
-                        if reason == "segment_completed":
+                        if nether and reason == "segment_completed":
                             reason = "short_nether_hop"
                     if track_ender_eye and reason in detour_reasons:
                         reason = "remeasure_after_detour"

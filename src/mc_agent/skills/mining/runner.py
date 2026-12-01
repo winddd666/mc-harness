@@ -1006,6 +1006,7 @@ class _RunnerMixin:
                     local_obstruction = (
                         (err_nav or "").startswith("backtrack_blocked@")
                         and abs(cur_pos[1] - self.target_y) <= SCAN_BAND
+                        and "feet=air,head=air," not in (err_nav or "")
                     )
                     if local_obstruction:
                         ok_nav = self._resume_local_branch(active.node_id, min_hp_ref=min_hp_ref)
@@ -1872,6 +1873,8 @@ class _RunnerMixin:
         }
         if stop_reason == "needs_descent":
             out_res["message"] = "当前远高于目标矿层，本轮横向探路已用完。请核对附近的下行踏点和支撑，再继续下探。"
+        if stop_reason == "quota_reached" and profile["profile_key"] == "iron":
+            out_res["message"] = "粗铁配额已达标！请直接就地调 mc_skill_smelt('raw_iron') 熔炼并合铁镐，严禁先调 return_collar 爬回井口找炉。"
         if self.radar_enabled:
             out_res["radar_summary"] = {
                 "exposed_count": len(self.radar_targets),

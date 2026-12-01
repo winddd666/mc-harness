@@ -235,8 +235,8 @@ class CombatEnv(
         if (not allowed or distance <= 8 or threat is None or before.get("on_ground") is not True
                 or any(before.get(k) for k in ("in_water", "in_lava", "submerged"))):
             return failed
-        end = min(deadline, time.monotonic() + 1.0) if deadline is not None else time.monotonic() + 1.0
-        for length in (8.0, 6.0):
+        end = min(deadline, time.monotonic() + 1.5) if deadline is not None else time.monotonic() + 1.5
+        for length in (6.0, 4.0):
             for angle in (0, 35, -35, 70, -70):
                 heading = yaw + math.radians(angle)
                 try:
@@ -270,6 +270,60 @@ class CombatEnv(
                         "reason": None if ok else "unsafe_landing" if not safe else "short_retreat_unconfirmed",
                         "pos_after": point, "moved_dist": round(moved, 2), "respawned": changed,
                         "short_retreat": length, **{k: after.get(k) for k in ("on_ground", "in_water", "in_lava")}}
+        if str(before.get("dimension") or "").removeprefix("minecraft:") == "overworld" and float(origin[1]) >= 55.0:
+            for angle in (0, 45, -45):
+                heading = yaw + math.radians(angle)
+                ux, uz = yaw_to_unit_xz(heading)
+                gx, gz = origin[0] + ux * 6.0, origin[2] + uz * 6.0
+                if not self._point_allowed(gx, gz, action="flee"):
+                    continue
+                if math.hypot(gx - threat[0], gz - threat[2]) <= math.hypot(origin[0] - threat[0], origin[2] - threat[2]):
+                    continue
+                foot_y = math.floor(float(origin[1]) + 0.05)
+                ox, oz = math.floor(origin[0]), math.floor(origin[2])
+                step_ok = True
+                for step in (1.0, 2.0):
+                    sx, sz = math.floor(origin[0] + ux * step), math.floor(origin[2] + uz * step)
+                    body0 = self._get_block_name(sx, foot_y, sz)
+                    head0 = self._get_block_name(sx, foot_y + 1, sz)
+                    f_same = self._get_block_name(sx, foot_y - 1, sz)
+                    f_down = self._get_block_name(sx, foot_y - 2, sz)
+                    if body0 in HAZARD_BLOCK_TYPES or head0 in HAZARD_BLOCK_TYPES or not _is_passable(head0):
+                        step_ok = False
+                        break
+                    if not _is_passable(body0):
+                        head_up = self._get_block_name(sx, foot_y + 2, sz)
+                        orig_up = self._get_block_name(ox, foot_y + 2, oz)
+                        if not (_is_solid_ground(body0) and _is_passable(head_up) and head_up not in HAZARD_BLOCK_TYPES and _is_passable(orig_up)):
+                            step_ok = False
+                            break
+                    elif not any(_is_solid_ground(blk) and blk not in HAZARD_BLOCK_TYPES for blk in (f_same, f_down)):
+                        step_ok = False
+                        break
+                if not step_ok:
+                    continue
+                current = self._safe_status(timeout_s=0.25)
+                if not self._on_same_footing(before, current) or current.get("busy"):
+                    return {**failed, "reason": "retreat_position_changed", "pos_after": current.get("pos")}
+                try:
+                    self.bot.call("move_to", {"x": gx, "z": gz, "range": 1.5, "timeout": 1800,
+                                              "allow_partial": True, "stop_on": ["death"]}, timeout_s=2.3)
+                except (ApiError, httpx.HTTPError):
+                    self._best_effort_stop(timeout_s=0.2)
+                after = self._safe_status({"ready": False})
+                changed = _respawned_since(before, after)
+                point = after.get("pos")
+                moved = math.hypot(point[0] - origin[0], point[2] - origin[2]) if point and not changed else 0.0
+                self.invalidate_block_cache()
+                safe = bool(not changed and after.get("ready") is True and after.get("on_ground") is True
+                            and not any(after.get(k) for k in ("in_water", "in_lava", "submerged"))
+                            and point and self.has_safe_footing(point))
+                ok = bool(safe and moved >= 1.5 and math.dist(point[:3], threat[:3]) > math.dist(origin[:3], threat[:3]))
+                return {**failed, "ok": ok, "mode": "respawned" if changed else "flee",
+                        "reason": None if ok else "unsafe_landing" if not safe else "short_retreat_unconfirmed",
+                        "pos_after": point, "moved_dist": round(moved, 2), "respawned": changed,
+                        "short_retreat": 6.0, "astar_surface_retreat": True,
+                        **{k: after.get(k) for k in ("on_ground", "in_water", "in_lava")}}
         return failed
 
     def flee_with_knockback_recheck(

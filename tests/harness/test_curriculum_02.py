@@ -450,9 +450,16 @@ def test_bug042_150_cross_process_slot_gate_and_bug088_lodestone_threshold(tmp_p
     opencode_ep = model_mod.ResolvedQwenEndpoint(
         endpoint="https://opencode.ai/inference/go/openai/v1/chat/completions",
         base_url="https://opencode.ai/inference/go/openai/v1",
-        model="hy4-flash-free",
+        model="iceman-contributor-free",
         api_key="k",
     )
+    assert opencode_ep.extra_body(enable_thinking=False) == {"reasoning_effort": "low"}
+    assert model_mod.ResolvedQwenEndpoint(
+        endpoint=opencode_ep.endpoint,
+        base_url=opencode_ep.base_url,
+        model="glm-5.3",
+        api_key="k",
+    ).extra_body(enable_thinking=False) == {"reasoning_effort": "none"}
     _, limit_oc = model_mod._resolve_cross_process_concurrency(model_mod.QwenSpec(provider="hy4"), opencode_ep)
     assert limit_oc == 0
     l1 = model_mod._CrossProcessSlotLease(grp, 2, lock_dir=tmp_path)

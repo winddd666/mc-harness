@@ -73,7 +73,7 @@ MC_SYSTEM_PROMPT = """你是运行在 Minecraft Java 版 1.21.11 生存服务器
 
 MC_COMPACT_SYSTEM_PROMPT = """你是 MC 1.21.11 竞赛生存智能体。每轮末尾附最新 `[实时HUD]`（格坐标/HP/饱食/耐久/暴露方块/缺口），勿空转查状态。
 铁律：
-1. 调工具前仅输出<=20字当前真实意图（禁复读旧口号/手写JSON；思考模式仅在think内<=120字核对HUD与缺口），直接发 `tool_calls`。
+1. 优先直接发 `tool_calls`（禁止只发计划文本不调工具；若附带意图说明仅<=15字且必须同轮附带 `tool_calls`，禁复读旧口号/手写JSON）。
 2. 优先宏技能：`mc_skill_harvest_logs`、`mc_skill_craft_gear`（合成任意2x2/3x3物品与护甲工具，自动合木板木棍摆工作台穿戴）、`mc_skill_mine_dfs`（地下下井找矿/双镐切换/零挖返井口`climb_out`）、`mc_skill_mine_blocks`（采露头矿石）、`mc_skill_smelt`、`mc_skill_staircase`（爬出天坑`up`或垫高`pillar`）、`mc_skill_tunnel`（仅用于隔墙已知目标/上行绕水/下界穿墙，严禁用于地下盲挖找矿）、`mc_skill_unstick`（树冠/卡死/水上脱困）；禁止胡乱挖泥土/装饰石。
 3. 敌情与保坑：突发贴脸/苦力怕/残血撤退与掩体由小脑自动毫秒级接管，大脑无需手操逃跑！HUD标`隔墙怪`(岩壁阻隔)且未掉血时安全，继续就地采矿/熔炼并避开该方向掘进；仅当`近敌(无遮挡!)`或刚受击：若已解锁`mc_skill_combat`且有剑/斧(或盾)且HP>=12，主动接战/打苦力怕/骷髅/烈焰人优先调`mc_skill_combat(mode='auto')`（无该工具时单只僵尸/蜘蛛调`mc_attack(entity_id)`）；若同一区域反复遇险被小脑抢占，改用`mc_move_to`战略换向远离或沿矿道撤离。
 4. 硬规：仅真实入包才算取得材料；所有配方统一用`mc_skill_craft_gear`就地合成；镐级(stone/coal=木,iron/copper=石,diamond=铁,obsidian=钻)；`mc_move_to` 禁传 y；`in_water` 禁强挖先 `mc_skill_unstick`；勿重试失败坐标；虚空岛禁越界。
@@ -1004,6 +1004,7 @@ def run_mc_agent(
     stream: bool = True,
     on_event: Callable | None = None,
     inbox: InputInbox | None = None,
+    keep_inbox_open: bool = False,
     include_initial_snapshot: bool = True,
     stop_check: Callable[[], bool] | None = None,
     survival_guard: bool = False,
@@ -1242,6 +1243,7 @@ def run_mc_agent(
     run_started_mono = time.monotonic()
     episode_step = 0
     budget_warned = False
+    no_tool_nudges = 0
     chat_owner = getattr(chat_fn, "__self__", None)
     global_thinking = bool(getattr(getattr(chat_owner, "spec", None), "enable_thinking", False))
     last_task_version = 0
@@ -1575,8 +1577,8 @@ def run_mc_agent(
                 if not content.strip():
                     report["status"] = "empty_response"
                     return report
-                if not inbox.seal_if_empty():
-                    if apply_input("before_delivery") or not inbox.seal_if_empty():
+                if (inbox.has_pending() if keep_inbox_open else not inbox.seal_if_empty()):
+                    if apply_input("before_delivery") or (inbox.has_pending() if keep_inbox_open else not inbox.seal_if_empty()):
                         continue
                 if not goal_checked and episode_gate is None and target_advancement is None:
                     goal_checked = True
@@ -1593,6 +1595,15 @@ def run_mc_agent(
                             ),
                         })
                         continue
+                if (not force_final and remaining > 1
+                        and (episode_gate is not None or target_advancement is not None)
+                        and no_tool_nudges < 2
+                        and not content.strip().endswith(("完成。", "完成", "完毕。", "完毕"))
+                        and (episode_step == 0 or len(content.strip()) < 120)):
+                    no_tool_nudges += 1
+                    events.emit("harness.no_tool_nudge", attempt=no_tool_nudges, episode_step=episode_step, task_version=request_version)
+                    messages.append({"role": "user", "name": "runtime", "content": "[Harness 执行提醒] 你刚才只输出了文本，未发出任何 tool_calls 且目标未达成。禁止只说不做，立刻调用工具执行下一步！"})
+                    continue
                 report["status"] = "limit_reached" if force_final else "answered"
                 report["answer"] = content
                 events.emit("answer", content=content, task_version=request_version, forced_final=bool(force_final))
@@ -1743,7 +1754,7 @@ def run_mc_agent(
             capture_notable_events()
         except Exception:
             pass
-        remaining_items = inbox.close_events()
+        remaining_items = [] if keep_inbox_open else inbox.close_events()
         for item in remaining_items:
             if item["kind"] == "user":
                 item["status"] = "pending"

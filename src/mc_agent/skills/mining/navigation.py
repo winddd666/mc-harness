@@ -350,11 +350,12 @@ class _NavigationMixin:
             isinstance(row, dict) and row.get("slot") == 45 and row.get("name") in shield_names
             for row in (inv.get("items") or [])
         )
-        if required_tier <= 2 and not has_shield and park_pickaxe and not use_fast_rock:
+        scoped = self._budget_session
+        can_borrow_offhand = (not has_shield) or (scoped is not None)
+        if required_tier <= 2 and can_borrow_offhand and park_pickaxe and not use_fast_rock:
             low_main = [p for p in picks if not p.get("in_offhand") and int(p["tier"]) <= 2]
             high_main = [p for p in picks if not p.get("in_offhand") and int(p["tier"]) >= 3]
             high_off = [p for p in picks if p.get("in_offhand") and int(p["tier"]) >= 3]
-            scoped = self._budget_session
             original = self._offhand_item_name(inv) if not high_off else None
             handoff_reserved = low_main and (high_main or high_off) and (scoped is None or scoped.reserve_pickaxe_handoff(original))
             if handoff_reserved and high_main and not high_off:
@@ -368,8 +369,12 @@ class _NavigationMixin:
                     pass
 
         chosen = _choose_pickaxe_for_tier(picks, required_tier, prefer_stone=not (for_ore or use_fast_rock))
-        if chosen is not None and chosen.get("in_offhand") and not has_shield:
-            swap_item = self._find_offhand_swap_item(inv, max_exclude_tier=int(chosen["tier"]))
+        if chosen is not None and chosen.get("in_offhand") and can_borrow_offhand:
+            has_bag_shield = any(
+                isinstance(r, dict) and str(r.get("name") or "").removeprefix("minecraft:") == "shield" and r.get("slot") != 45
+                for r in (inv.get("items") or [])
+            )
+            swap_item = "shield" if has_bag_shield else self._find_offhand_swap_item(inv, max_exclude_tier=int(chosen["tier"]))
             if swap_item:
                 try:
                     self.bot.call("equip", {"item": swap_item, "slot": "off-hand"})
@@ -801,36 +806,43 @@ class _NavigationMixin:
         except ApiError:
             pass
         cur, on_ground = self._settled_position(min_hp=min_hp)
+        if not on_ground and math.dist((cur[0], cur[2]), (fx, fz)) <= 1.8 and abs(cur[1] - fy) <= 1.5:
+            for _ in range(2):
+                time.sleep(0.12)
+                cur, on_ground = self._settled_position(cur, min_hp=min_hp)
+                if on_ground:
+                    break
         if not on_ground:
             return False
         if _floor_pos(cur) == pt:
             self._record_corridor(pt)
             return True
 
+        if abs(cur[1] - fy) > 1.2:
+            return False
         if math.dist((cur[0], cur[2]), (fx, fz)) <= 2.6:
             need_jump = fy > cur[1] + 0.25
             ms = 540 if need_jump else 420
-            if verify_runout and not self._control_runout_is_safe(cur, pt, ms=ms, jump=need_jump):
-                return False
-            try:
-                self.bot.call("look", {"x": fx, "y": fy + 0.4, "z": fz})
-                ctrl_body: dict[str, Any] = {
-                    "forward": True,
-                    "ms": ms,
-                    "stop_on": ["hurt", "death"],
-                }
-                if need_jump:
-                    ctrl_body["jump"] = True
-                self.bot.call("control", ctrl_body)
-            except ApiError:
-                pass
-            time.sleep(0.08)
-            cur, on_ground = self._settled_position(cur, min_hp=min_hp)
-            if not on_ground:
-                return False
-            if _floor_pos(cur) == pt:
-                self._record_corridor(pt)
-                return True
+            if not verify_runout or self._control_runout_is_safe(cur, pt, ms=ms, jump=need_jump):
+                try:
+                    self.bot.call("look", {"x": fx, "y": fy + 0.4, "z": fz})
+                    ctrl_body: dict[str, Any] = {
+                        "forward": True,
+                        "ms": ms,
+                        "stop_on": ["hurt", "death"],
+                    }
+                    if need_jump:
+                        ctrl_body["jump"] = True
+                    self.bot.call("control", ctrl_body)
+                except ApiError:
+                    pass
+                time.sleep(0.08)
+                cur, on_ground = self._settled_position(cur, min_hp=min_hp)
+                if not on_ground or abs(cur[1] - fy) > 1.2:
+                    return False
+                if _floor_pos(cur) == pt:
+                    self._record_corridor(pt)
+                    return True
 
         if math.dist((cur[0], cur[2]), (fx, fz)) <= 2.6:
             try:

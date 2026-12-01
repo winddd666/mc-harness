@@ -866,27 +866,22 @@ class _EscapeUnstickMixin:
         floor_pos = [bx, by - 4, bz]
         floor_block = _block_name(floor_pos)
         if floor_block in non_solid_floor:
-            return {
-                "ok": False,
-                "reason": "unsafe_floor",
-                "floor_pos": floor_pos,
-                "floor_block": floor_block,
-            }
+            return {"ok": False, "reason": "unsafe_floor", "floor_pos": floor_pos, "floor_block": floor_block}
 
         shaft_positions = [[bx, by - 1, bz], [bx, by - 2, bz], [bx, by - 3, bz]]
         shaft_blocks: list[tuple[list[int], str]] = []
         for s_pos in shaft_positions:
             b_name = _block_name(s_pos)
             if b_name in fluid_or_bedrock:
-                return {
-                    "ok": False,
-                    "reason": "unsafe_shaft_block",
-                    "block_pos": s_pos,
-                    "block": b_name,
-                }
+                return {"ok": False, "reason": "unsafe_shaft_block", "block_pos": s_pos, "block": b_name}
             shaft_blocks.append((s_pos, b_name))
 
         if urgent:
+            for _ in range(2):
+                if st.get("on_ground") is True or not same_life(st) or st.get("in_water") or st.get("in_lava"):
+                    break
+                time.sleep(0.12)
+                st = self.bot.status()
             if st.get("on_ground") is not True:
                 return {"ok": False, "reason": "not_grounded"}
             # Never open a fluid pocket or a cave beside the standing cells (by-2, by-3); allow slope air at surface cap (by-1).
@@ -936,7 +931,7 @@ class _EscapeUnstickMixin:
                 result = self.bot.call("control", {
                     "forward": True, "sneak": True,
                     "yaw": _yaw_toward(cur[0], cur[2], bx + 0.5, bz + 0.5),
-                    "ms": 120, "stop_on": ["hurt", "death"],
+                    "ms": 120, "stop_on": ["death"] if urgent else ["hurt", "death"],
                 })
                 if result.get("interrupted_by"):
                     return {"ok": False, "requires_replan": True, "reason": "centering_interrupted", "interrupted_by": result["interrupted_by"]}
@@ -968,9 +963,8 @@ class _EscapeUnstickMixin:
             if b_name in {"air", "cave_air", "void_air"}:
                 continue
             try:
-                # An urgent bunker already has roof material. Chasing drops
-                # between each dig can add eight seconds per block.
-                result = self.bot.call("dig", {"pos": s_pos, "collect": (not urgent) or need_self_mined_roof, "stop_on": ["hurt", "death"]})
+                # Urgent bunker falls straight into the 1x1 shaft, auto-collecting drops without pathfinding.
+                result = self.bot.call("dig", {"pos": s_pos, "collect": not urgent, "stop_on": ["death"] if urgent else ["hurt", "death"]})
                 interrupted = result.get("interrupted_by")
                 if not interrupted or result.get("dug"):
                     dug.append({"pos": s_pos, "block": b_name})

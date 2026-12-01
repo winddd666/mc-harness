@@ -56,7 +56,7 @@ def test_urgent_bunker_requires_current_grounded_entry_through_sealing(monkeypat
             result = {"name": "dirt" if cell in placed else ("air" if cell in dug else "sand")}
         elif route == "dig":
             cell = body["pos"]
-            assert cell == shaft[len(dug)] and body["stop_on"] == ["hurt", "death"]
+            assert cell == shaft[len(dug)] and body["stop_on"] == ["death"]
             dug.append(cell)
             pos[1] = cell[1]
             if scene == "airborne_after_dig":

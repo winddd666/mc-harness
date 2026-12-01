@@ -41,6 +41,8 @@ DEEPSEEK_DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEEPSEEK_DEFAULT_MODEL = "deepseek-flash"
 OPENCODE_DEFAULT_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
 OPENCODE_DEFAULT_MODEL = "glm-5.3"
+OPENCODE_FREE_DEFAULT_MODEL = "iceman-contributor-free"
+OPENCODE_MIN_LOW_EFFORT_MODELS = frozenset({"iceman-contributor-free", "iceman-free"})
 RETRYABLE_HTTP_STATUSES = (429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526)
 
 
@@ -80,6 +82,8 @@ class ResolvedQwenEndpoint:
         if "dashscope.aliyuncs.com" in self.base_url:
             return {"enable_thinking": bool(enable_thinking)}
         if "opencode.ai" in self.base_url:
+            if self.model in OPENCODE_MIN_LOW_EFFORT_MODELS:
+                return {"reasoning_effort": "low"}
             return {"reasoning_effort": "low" if enable_thinking else "none"}
         return {"chat_template_kwargs": {"enable_thinking": bool(enable_thinking)}}
 
@@ -169,7 +173,7 @@ def resolve_qwen_endpoint(spec: QwenSpec) -> ResolvedQwenEndpoint:
         base_url = (
             spec.base_url_override or pick("OPENCODE_BASE_URL") or OPENCODE_DEFAULT_BASE_URL
         ).rstrip("/")
-        default_model = "hy4-flash-free" if provider == "hy4" else OPENCODE_DEFAULT_MODEL
+        default_model = OPENCODE_FREE_DEFAULT_MODEL if provider == "hy4" else OPENCODE_DEFAULT_MODEL
         model = spec.model_override or pick("OPENCODE_MODEL") or default_model
         raw_rpm = pick("OPENCODE_RPM_BUDGET")
         rpm_budget = (
