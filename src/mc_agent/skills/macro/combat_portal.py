@@ -632,7 +632,7 @@ class _CombatPortalMixin:
 
         air = {"air", "cave_air", "void_air"}
         fluids = {"lava", "flowing_lava", "water", "flowing_water"}
-        rocks = {*SHAFT_SEAL_BLOCKS, "stone", "deepslate", "blackstone", "basalt", "obsidian", "bedrock", "sandstone"}
+        rocks = {*SHAFT_SEAL_BLOCKS, "stone", "deepslate", "blackstone", "basalt", "obsidian", "bedrock", "sandstone", "grass_block", "dirt", "coarse_dirt", "podzol"}
         neighbors = ((1, 0), (-1, 0), (0, 1), (0, -1))
         x, y, z = target
         progress = session.progress
@@ -676,8 +676,14 @@ class _CombatPortalMixin:
         feet = tuple(math.floor(coord) for coord in origin[:3])
         eye = [origin[0], origin[1] + 1.62, origin[2]]
         surface = [x + 0.5, y + 1.0, z + 0.5]
-        if y >= feet[1] or math.dist(eye, surface) > 4.0 or feet[::2] == target[::2]:
-            return fail("obsidian_cast_out_of_reach", "请从 4 格内的侧边平台对准下方可见岩浆源。")
+        if (y > feet[1] or math.dist(eye, surface) > 4.0) and -2 <= feet[1] - y <= 10:
+            from ._cast_approach import try_approach_cast_platform
+            st2 = try_approach_cast_platform(session, target, origin, rocks=rocks, air=air, read_fn=read, permitted_fn=permitted)
+            if isinstance(st2, dict) and isinstance(st2.get("pos"), (list, tuple)) and len(st2["pos"]) >= 3:
+                status, origin = st2, st2["pos"]
+                feet, eye = tuple(math.floor(c) for c in origin[:3]), [origin[0], origin[1] + 1.62, origin[2]]
+        if y > feet[1] or math.dist(eye, surface) > 4.0 or feet[::2] == target[::2]:
+            return fail("obsidian_cast_out_of_reach", "请从 4 格内的侧边平台对准同层或下方可见岩浆源。")
         if not permitted(target) or not permitted(feet):
             return fail("void_geofence_blocked", "浇铸目标和站位都需要在围栏内。")
         if read((feet[0], feet[1] - 1, feet[2]))[0] not in rocks:

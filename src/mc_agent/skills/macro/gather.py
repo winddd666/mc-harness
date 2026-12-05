@@ -1082,14 +1082,14 @@ class _GatherMixin:
             out["error"] = "unreachable_targets"
             out["requires_replan"] = True
             out["message"] = (
-                "已连续 4 次未能挖到选中的原木。请用 mc_move_to 换到附近树干旁或更换站位，再采集低处原木。"
+                "已连续 4 次未能挖到选中的悬空/受阻原木。严禁原地重试或搭柱子，立即调 mc_skill_scout_surface(direction='auto', step_dist=32, max_duration_s=30) 或 mc_move_to 水平转移 24~32 格离开悬空林区再砍低处树干。"
             )
         if log_targets is not None and (skipped_logs := log_targets.skipped()):
             out["log_selection"] = skipped_logs
             if out.get("error") == "no_targets_available":
                 out.update(
                     error="unreachable_targets", stop_reason="unreachable_targets",
-                    message="候选原木悬空或树柱仍在避让期。请换站位寻找低处树干。",
+                    message="候选原木悬空或树柱仍在避让期。严禁原地重试或搭柱子，立即调 mc_skill_scout_surface(direction='auto', step_dist=32, max_duration_s=30) 或 mc_move_to 水平转移 24~32 格换低处树干。",
                 )
         if log_approach is not None:
             out["log_approach"] = log_approach

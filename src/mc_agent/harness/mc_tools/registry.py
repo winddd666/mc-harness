@@ -308,6 +308,22 @@ class _RegistryMixin:
                     concurrency="exclusive",
                 ),
                 Tool(
+                    name="mc_skill_prepare_loadout",
+                    description="出门前在村桶一键整理配装：自动将非本趟必需的高价值家底存入桶，并批量取出 withdraw_items，同时返回客观 Gate Check 结果。",
+                    parameters={
+                        "keep_items": Parameter("允许留在背包的高价值品及数量，如[{'item':'obsidian','count':10}]", kind="object_array", required=False),
+                        "withdraw_items": Parameter("需从桶里批量取出的本趟配装，如[{'item':'water_bucket','count':1},{'item':'diamond_pickaxe','count':1}]", kind="object_array", required=False),
+                        "stash_valuables": Parameter("是否自动将多余高价值家底存桶，默认 true", kind="boolean", required=False),
+                        "danger_tier": Parameter("任务危险等级 T0/T1/T2/T3，默认 T2", required=False),
+                        "block": Parameter("容器方块名，默认'barrel'", required=False),
+                        "x": Parameter("X", kind="integer", required=False),
+                        "y": Parameter("Y", kind="integer", required=False),
+                        "z": Parameter("Z", kind="integer", required=False),
+                    },
+                    handler=self.mc_skill_prepare_loadout,
+                    concurrency="exclusive",
+                ),
+                Tool(
                     name="mc_skill_cast_obsidian",
                     description="在主世界从干燥边缘将已定位的静止岩浆源浇铸成黑曜石，回收水桶并核对是否可安全采集。",
                     parameters={
@@ -531,6 +547,7 @@ class _RegistryMixin:
                         "max_duration_s": _ScoutNumberParameter("本次预算秒数，默认45，最多50", kind="scout_number", required=False),
                         "step_dist": _ScoutNumberParameter("每段距离主世界28至32格（默认28），下界16至20格（默认20）", kind="scout_number", required=False),
                         "track_ender_eye": Parameter("追眼时传 true，并使用掷眼回执的明确方向。宽绕或上岸后停下重新测向", kind="boolean", required=False),
+                        "ignore_hostiles": Parameter("空手高速探村时传 true，忽略近敌/单次受击继续直推", kind="boolean", required=False),
                     },
                     handler=self.mc_skill_scout_surface,
                     concurrency="exclusive",
@@ -605,6 +622,26 @@ class _RegistryMixin:
                     description="宏技能：按math.floor精确清理身体0.6x1.8碰撞箱占位与头顶卡死方块并前跳脱困。",
                     parameters={},
                     handler=self.mc_skill_unstick,
+                    concurrency="exclusive",
+                ),
+                Tool(
+                    name="mc_skill_bridge",
+                    description="宏技能：自动潜行防坠并逐格铺设非重力方块（圆石/下界岩等）跨过悬崖、裂谷或岩浆海，直达目标方向对岸。",
+                    parameters={
+                        "x": Parameter("对岸或目标方向X坐标", kind="integer"),
+                        "z": Parameter("对岸或目标方向Z坐标", kind="integer"),
+                        "max_steps": Parameter("最多铺桥格数(2-24)，默认16", kind="integer", required=False),
+                    },
+                    handler=self.mc_skill_bridge,
+                    concurrency="exclusive",
+                ),
+                Tool(
+                    name="mc_skill_barter_piglin",
+                    description="宏技能：自动校验金甲、避开猪灵蛮兵，向最近成年猪灵逐个投喂金锭并自动拾取以物易物产物（哭泣黑曜石/末影珍珠/黑曜石/抗火药水等）。",
+                    parameters={
+                        "gold_count": Parameter("本次投喂金锭数量(1-12)，默认4", kind="integer", required=False),
+                    },
+                    handler=self.mc_skill_barter_piglin,
                     concurrency="exclusive",
                 ),
                 Tool(

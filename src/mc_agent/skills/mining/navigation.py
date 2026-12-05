@@ -119,7 +119,7 @@ class _NavigationMixin:
             try:
                 st_chk = self._budget_session.last_status if self._budget_session is not None else self.bot.status()
                 reset_pos = _floor_pos(st_chk["pos"]) if st_chk.get("pos") else None
-                if reset_pos is not None and reset_pos[1] <= ref_y - 20:
+                if reset_pos is not None and reset_pos[1] < 58 and reset_pos[1] <= ref_y - 20:
                     now_y = reset_pos[1]
                     # Underground reset would orphan the tree with no surface anchor and no shaft
                     # to climb; live s01 burned 8 resets at y=-54 and never found ore, and s03

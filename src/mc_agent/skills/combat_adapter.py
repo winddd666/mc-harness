@@ -423,9 +423,9 @@ def run_combat_skill(
     try:
         target = None
         norm_filter = combat_v1.normalize_mob_name(target_name) if resolved_mode in {"auto", "melee", "rush"} else None
-        if resolved_mode == "auto" or (resolved_mode in {"melee", "rush"} and norm_filter in {None, "blaze"}):
+        if resolved_mode == "auto":
             sighting = adapter.call("get_entities", {
-                "radius": 32 if resolved_mode == "rush" else 24, "types": [norm_filter or "hostile"],
+                "radius": 24, "types": [norm_filter or "hostile"],
             })
             entities = [
                 entity for entity in sighting.get("entities") or []
@@ -435,7 +435,7 @@ def run_combat_skill(
                 norm_filter is None or str(entity.get("name") or "").removeprefix("minecraft:") == norm_filter
             )), None)
             observed_name = str(target.get("name") or "").removeprefix("minecraft:") if target else norm_filter
-            auto_blaze = resolved_mode == "auto" and norm_filter is None and any(
+            auto_blaze = norm_filter is None and any(
                 str(entity.get("name") or "").removeprefix("minecraft:") == "blaze" and type(entity.get("id")) is int
                 for entity in entities
             )
@@ -445,18 +445,29 @@ def run_combat_skill(
                 if nether and (observed_name == "blaze" or melee_clear_for_projectile_cover(
                     [*entities, status.get("nearest_hostile")], max_distance=_BLAZE_MELEE_CLEARANCE,
                 )):
-                    stationary_blaze = True
-                    resolved_target = "blaze"
                     raw = _fight_nether_blaze(adapter, CombatEnv(bot, geofence=geofence), status, entities)
-                    receipt = {
-                        "ok": "error" not in raw, "mode": resolved_mode, "target_name": resolved_target,
-                        "elapsed_s": round(time.monotonic() - started, 2), "result": raw,
-                    }
-                    if "error" in raw:
-                        receipt.update(requires_replan=True, error=raw["error"])
-                    return receipt
+                    err_code = str((raw.get("error") or {}).get("code") or raw.get("end_reason") or "")
+                    if "error" not in raw or err_code not in {
+                        "blocked_by_wall", "combat_visibility_unconfirmed", "no_bow", "no_arrow", "no_arrows", "shield_blocking_shot",
+                    }:
+                        stationary_blaze = True
+                        resolved_target = "blaze"
+                        receipt = {
+                            "ok": "error" not in raw, "mode": resolved_mode, "target_name": resolved_target,
+                            "elapsed_s": round(time.monotonic() - started, 2), "result": raw,
+                        }
+                        if "error" in raw:
+                            receipt.update(requires_replan=True, error=raw["error"])
+                        return receipt
+                    # Ranged blaze shot blocked/unavailable -> short bounded rush melee (<=8s), never burn 30s!
+                    resolved_mode = "rush"
+                    resolved_target = "blaze"
+                    eff_time = min(eff_time, 8.0)
         if resolved_mode == "auto":
             resolved_mode, resolved_target = _resolve_auto_mode(adapter, norm_filter, target)
+
+        if resolved_mode in {"melee", "rush"} and resolved_target == "blaze":
+            eff_time = min(eff_time, 10.0)
 
         if resolved_mode == "melee":
             raw = combat_v1.action_melee(adapter, target_name=resolved_target, max_time_s=eff_time)  # type: ignore[arg-type]

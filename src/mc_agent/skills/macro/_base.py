@@ -200,6 +200,7 @@ TABLE_RECIPES: set[str] = {
     "diamond_hoe",
     "furnace",
     "chest",
+    "barrel",
     "shield",
     "bucket",
     "iron_helmet",
@@ -277,6 +278,7 @@ _REUSABLE_CRAFT_ITEMS = frozenset({
 TOOL_WOOD_NEEDS: dict[str, tuple[int, int]] = {
     "crafting_table": (4, 0),
     "chest": (8, 0),
+    "barrel": (6, 0),
     "wooden_pickaxe": (3, 2),
     "wooden_axe": (3, 2),
     "wooden_sword": (2, 1),

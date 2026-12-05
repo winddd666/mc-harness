@@ -205,6 +205,8 @@ _COMPACT_TOOL_DESC: dict[str, str] = {
     "mc_skill_smelt": "自动放炉配燃料烧制",
     "mc_skill_collect_drops": "拾掉落",
     "mc_skill_bind_bed": "走近床设重生点",
+    "mc_skill_bridge": "潜行搭桥跨裂谷",
+    "mc_skill_barter_piglin": "与猪灵金锭易物",
     "mc_skill_unstick": "卡死/水体脱困",
     "mc_kb_lookup": "查配方/矿/成就",
     "mc_skill_bunker": "竖井避怪",

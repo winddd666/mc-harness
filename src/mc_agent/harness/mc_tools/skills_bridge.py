@@ -456,6 +456,7 @@ class _SkillsBridgeMixin:
         max_duration_s: float | str = 45.0,
         step_dist: float | str = 28.0,
         track_ender_eye: bool = False,
+        ignore_hostiles: bool = False,
     ) -> str:
         try:
             if any(isinstance(v, bool) for v in (max_duration_s, step_dist)):
@@ -481,7 +482,7 @@ class _SkillsBridgeMixin:
         return self._run_skill(
             lambda: self.skills.scout_surface(
                 direction=direction, target_types=target_types, max_duration_s=budget_s, step_dist=step,
-                track_ender_eye=track_ender_eye,
+                track_ender_eye=track_ender_eye, ignore_hostiles=bool(ignore_hostiles),
             )
         )
 
@@ -581,6 +582,20 @@ class _SkillsBridgeMixin:
 
     def mc_skill_unstick(self) -> str:
         return self._run_skill(lambda: self.skills.unstick())
+
+
+    def mc_skill_bridge(self, x: int, z: int, max_steps: int = 16) -> str:
+        from mc_agent.skills.movement import TerrainNavigator
+        if self._clamp_tool_budget(25.0, max_s=25.0)[1]:
+            return json.dumps({"ok": False, "error": "episode_deadline_imminent"}, ensure_ascii=False)
+        return self._run_skill(lambda: TerrainNavigator(self.bot).sneak_bridge(x=float(x), z=float(z), max_steps=max(2, min(24, int(max_steps)))))
+
+    def mc_skill_barter_piglin(self, gold_count: int = 4) -> str:
+        from mc_agent.skills.macro.piglin_barter import barter_with_piglin
+        budget, imminent = self._clamp_tool_budget(45.0, max_s=45.0)
+        if imminent:
+            return json.dumps({"ok": False, "error": "episode_deadline_imminent"}, ensure_ascii=False)
+        return self._run_skill(lambda: barter_with_piglin(self.bot, self.skills, gold_count=int(gold_count), max_duration_s=budget))
 
 
     def mc_skill_bunker(self) -> str:

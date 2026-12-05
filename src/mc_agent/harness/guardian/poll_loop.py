@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from mc_agent.harness.guardian.desperate_combat import maybe_run_desperate_counterattack
 from mc_agent.harness.guardian._base import (
     deepcopy,
     math,
@@ -1326,8 +1327,7 @@ class _PollLoopMixin:
                         )
                     )
                     bunker = None
-                    # Every urgent roof material is also a tactical filler. An inconclusive
-                    # inventory snapshot still goes through the macro's own check.
+                    # Every urgent roof material is also a tactical filler.
                     no_bunker_material = (
                         dimension == "overworld" and 0 < hp_val <= 6.0
                         and uses_default_bunker
@@ -1390,17 +1390,18 @@ class _PollLoopMixin:
                         and cf_result.get("moved_dist") == 0.0
                     )
                     piglin_hurt = dimension == "the_nether" and nh_name == "piglin" and hurt_src == "mob_attack"
-                    if (
+                    strike = self._try_cornered_melee_strike(status, attacker, counts, hurt_source=hurt_src) if (
                         not has_shield and has_melee_weapon and hurt_src in MELEE_HURT_SOURCES
                         and 0 < hp_val <= (CORNERED_PIGLIN_MAX_HEALTH if piglin_hurt else 8.0)
                         and not cf_result.get("ok") and not cf_result.get("respawned")
                         and cf_result.get("reason") in {"no_safe_retreat", "unsafe_landing"}
-                    ):
-                        strike = self._try_cornered_melee_strike(status, attacker, counts, hurt_source=hurt_src)
-                        if strike is not None:
-                            actions.append(strike)
-                    elif wither_cornered and 0 < hp_val <= 6.0 and cf_result.get("reason") == "no_safe_retreat":
+                    ) else None
+                    if strike is not None:
+                        actions.append(strike)
+                    if strike is None and wither_cornered and 0 < hp_val <= 6.0 and cf_result.get("reason") == "no_safe_retreat":
                         actions.extend(self._cornered_wither_skeleton_response(status, counts, nh_id))
+                    elif strike is None and (desp := maybe_run_desperate_counterattack(self, status=status, cf_result=cf_result, threat_name=nh_name, threat_id=nh_id, threat_dist=nh_dist, threat_pos=nearest.get("pos"), has_melee_weapon=has_melee_weapon, has_shield=has_shield, hp_val=hp_val)) is not None:
+                        actions.append(desp)
                     melee_retreat = cf_result.get("mode") == "flee"
                     enderman_name, _, enderman_id, _ = self._extract_hostile_info({"nearest_hostile": threat})
                     if (

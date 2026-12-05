@@ -80,7 +80,7 @@ class _SurfaceScoutBackend:
         if route == "get_block":
             return self.ok({"name": "grass_block"})
         if route in {"find_blocks", "get_entities"}:
-            assert body["radius"] == 64
+            assert body["radius"] == (128 if route == "find_blocks" else 64)
             rows = []
             if self.pos[0] > 50 and self.target in body["types"]:
                 row = {"name": self.target, "pos": [62, 64, 1], "biome": "meadow"}

@@ -110,3 +110,35 @@
   - 卫道士破盾拉扯、旋风人禁箭切近战、嘎吱无敌避让挖心、劫掠兽挡冲后撤、烈焰人“着火 3s 盾挡 -> 熄火 5s 输出”节拍控制与恶魂 64 格预警。
 - [ ] **`[L4-Sched-4]` 第 2 路 LLM 并发槽「异步只读战略参谋」**
   - 前 3 步稳定后，利用比赛 `Concurrency = 2` 的第 2 路槽位低频运行只读 `Strategic Planner`（`enable_thinking=True`），动态重排目标套餐队列与卡点止损跳线。
+
+---
+
+## 5. Stage 3 开放式经营架构与实战待办（2026-12-03 赛前 300 分收敛方案）
+
+> 前提基线：Stage 1（铁套 + 钻镐 + 地堡存货，~90% `shiny_gear`，约 110 分保底）与 Stage 2（空手寻村 + 绑床建家 + 搬家，hit 72.2% / settled 92.3% / relocated 91.7%）已趋稳封板。赛前目标锁定 **稳拿 300 分整**（候选池 > 420 分冗余），先做收敛版确定性底座 + 底层修复，有余力再开 Thinking Planner 9v9 A/B。
+
+### 5.1 统一 Stage 3 底座（收敛版）
+- [x] **`[S3-Pool]` 先验分层成就池 + 确定性/证据门控（`stage3_catalog.py`）**
+  - 已落地 [stage3_catalog.py](file:///home/xzq/projects/mc/src/mc_agent/harness/stage3_catalog.py) 并接入 `stage3_planner.py` / `stage3_prep.py`：包含核心主干、实测验证池（铁傀儡/合成器/雕纹书架）、证据驱动池与 `make_a_sign_glow` 屏蔽池。
+- [x] **`[S3-Night]` 多人服昼夜路由（夜晚主力 = 地下挖矿）**
+  - 已接入 `stage3_night_underground_mine` + `stage3_craft_spyglass`，多人服夜晚优先 T0 室内活、随后默认安全下矿并顺手扫 `amethyst_cluster`。
+- [x] **`[S3-Preempt]` 重写课表插队机制 + 0-LLM 128m 被动空间雷达**
+  - 已废除村民/岩浆静态 `PAUSE` 硬插队，收窄为 3 条极窄白名单（`axolotl`+水桶、`parrot`/`ghast`+望远镜）；新增 [passive_radar.py](file:///home/xzq/projects/mc/src/mc_agent/harness/passive_radar.py)（主世界 `find_blocks(128)` 穿透地底 + `get_entities(64)`，探村 `scout_nav.py` 提至 `radius=128`，实测 125.5m 锁村、地表直穿扫出 `Y=-14` 宝箱）。
+- [x] **`[S3-Loadout]` 配装经济学：批量存取桶技能 + Gate Check + 双阈值止损**
+  - 已新增 [loadout_skill.py](file:///home/xzq/projects/mc/src/mc_agent/skills/macro/loadout_skill.py) 并注册 `mc_skill_prepare_loadout`（含防卡门 2 次拦截上限与双阈值 Clamp）。
+
+### 5.2 战斗策略边界与底层硬卡点修复（已落地并经 7 轮短平快飞轮实测验证）
+- [x] **`[S3-Guardian-Fallback]` 小脑绝境反打兜底（[desperate_combat.py](file:///home/xzq/projects/mc/src/mc_agent/harness/guardian/desperate_combat.py)）**
+  - `combat_or_flee` 原地寸步未退失败（`no_safe_retreat`/`unsafe_landing`）且非苦力怕/末影人/纯弓手时自动切 `subcortical_combat`；近 4 轮探村切片实现 **0 死**。
+- [x] **`[S3-Combat-Gate]` `mc_skill_combat` 按需暴露**
+  - 已在 `stage3_catalog.py` 收口 `should_expose_combat_tool`，仅战斗/刷材任务暴露。
+- [x] **`[S3-Blaze]` 修复 `obtain_blaze_rod`（经 7 轮 15m 飞轮逐层剥离，已正式破冰！）**
+  - 依次修掉 5 层真凶：① `curriculum.py:816` 错参 Bug；② `l3_wild_endurance_runner.py` `_install_fortress_blaze_guidance()` 旧提示词覆盖钩子；③ `combat_adapter.py` 强行把 `mode='rush'|'melee'` 劫持成站桩弓箭的 Bug（`blocked_by_wall` 22→0）并限死近战单次 ≤10s；④ `actions.py` `mc_shoot` 拉弓前自动放盾（射击成功 0→40 发）；⑤ 强制锁定单只 `blaze_id` 集火+贴身近战。第 7 轮 `NJU_OB_1` 实测解锁 `obtain_blaze_rod` (+30)，6 路要塞 15m 均分 **204.2**（最高 **255**）。
+  - 同步将 `model.py` 默认 `max_tokens` 提至 `6144`，压低 `qfmodel` 输出截断。
+
+### 5.3 可插拔决策层与 18 路 9v9 A/B 实测验收
+- [ ] **`[S3-Planner-AB]` 可插拔决策接口 `decide_next_trip(snapshot, candidates) -> ExpeditionPlan`**
+  - 实现两套可切换决策器：
+    - **对照组（规则打分版）**：基于先验分级 + 齐料度 + 距离加权 + 昼夜路由确定性出单，零延迟；
+    - **实验组（Thinking Planner 版）**：同模型开思考档，仅在安全基地边界同步调用（30s 硬超时，超时或非法 JSON 自动秒回退规则版），支持单大目标或同地点 2~3 个 S/A 小成就动态拼趟，输出目标、危险级、配装清单与返航阈值；
+  - 使用 18 路并行跑 **9v9 A/B 实测**（同期验收 `obtain_blaze_rod` 与绝境反打补丁），以总分、死亡率、成就覆盖面和规划耗时定最终比赛配置。

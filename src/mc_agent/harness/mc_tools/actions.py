@@ -80,6 +80,11 @@ from mc_agent.harness.mc_tools._base import (
 )
 from mc_agent.harness.mc_tools.equipment import offhand_swap_item, restore_offhand_pickaxe
 from mc_agent.harness.mc_tools.attack_target import _attack_with_wall_budget, _blocked_target_error, _check_attack_target
+from mc_agent.harness.mc_tools.fluid_interact import (
+    BUCKET_ITEMS,
+    enrich_bucket_interact_error,
+    prepare_bucket_interact,
+)
 from mc_agent.skills.macro._base import PICKAXE_TIERS
 
 
@@ -800,59 +805,15 @@ class _ActionsMixin:
             )
         if item:
             payload["item"] = item
-        is_bucket = item in {"bucket", "water_bucket", "lava_bucket"}
+        is_bucket = item_name in BUCKET_ITEMS
+        bucket_ctx: dict[str, Any] = {}
         if is_bucket and x is not None and y is not None and z is not None:
-            try:
-                blk = self.bot.call("get_block", {"pos": [x, y, z]}, timeout_s=2.0)
-                if isinstance(blk, dict):
-                    bname = str(blk.get("name") or "").removeprefix("minecraft:")
-                    level = (blk.get("properties") or {}).get("level")
-                    if bname in {"lava", "water", "flowing_lava", "flowing_water"} and level is not None:
-                        if int(level) > 0:
-                            return json.dumps(
-                                {
-                                    "ok": False,
-                                    "requires_replan": True,
-                                    "error": {
-                                        "code": "interact_flowing_fluid",
-                                        "target": [x, y, z],
-                                        "block": bname,
-                                        "level": int(level),
-                                        "message": (
-                                            f"目标 {bname} 是流动流体(level={int(level)})，桶只能舀源头(level=0)。"
-                                            "请沿流体上游/中心寻找源头，或先用方块封堵流向；不要对同一格重复右键。"
-                                        ),
-                                    },
-                                },
-                                ensure_ascii=False,
-                            )
-            except (ApiError, httpx.HTTPError, TypeError, ValueError):
-                pass
-            try:
-                st = getattr(self, "_last_status", None)
-                if not isinstance(st, dict) or not st.get("pos"):
-                    st = self.bot.status()
-                pos = st.get("pos") if isinstance(st, dict) else None
-                if isinstance(pos, (list, tuple)) and len(pos) >= 3:
-                    bot_y = float(pos[1])
-                    if abs(float(y) - bot_y) >= 5.0:
-                        return json.dumps(
-                            {
-                                "ok": False,
-                                "requires_replan": True,
-                                "error": {
-                                    "code": "out_of_reach_vertical",
-                                    "message": (
-                                        f"目标方块 y={y} 与当前高度 y={bot_y:.1f} 相差 {abs(float(y) - bot_y):.1f} 格，"
-                                        "直接右键桶会寻路卡死；请先用 mc_skill_staircase 移动到接近目标高度后再调 mc_interact。"
-                                    ),
-                                },
-                            },
-                            ensure_ascii=False,
-                        )
-            except Exception:
-                pass
+            early_err, bucket_ctx = prepare_bucket_interact(self, x, y, z, item_name)
+            if early_err is not None:
+                return early_err
         raw = self._call_json("interact", payload)
+        if is_bucket:
+            raw = enrich_bucket_interact_error(raw, x, y, z, item_name, bucket_ctx)
         is_bottle = "pos" in payload and item_name == "glass_bottle"
         if not (is_bucket or is_bottle):
             return raw
@@ -1123,7 +1084,23 @@ class _ActionsMixin:
             )
         if charge_ms is not None:
             payload["charge_ms"] = max(200, min(5000, int(charge_ms)))
-        return self._call_json("shoot", payload)
+        was_blocking = False
+        if weapon in {"bow", "crossbow"}:
+            try:
+                st = self.bot.call("status", method="GET", timeout_s=1.0)
+                if isinstance(st, dict) and st.get("blocking") is True:
+                    was_blocking = True
+                    self.bot.call("posture", {"shield": False}, timeout_s=1.0)
+            except Exception:
+                pass
+        try:
+            return self._call_json("shoot", payload)
+        finally:
+            if was_blocking:
+                try:
+                    self.bot.call("posture", {"shield": True}, timeout_s=1.0)
+                except Exception:
+                    pass
 
 
     def mc_window_view(
@@ -1343,6 +1320,35 @@ class _ActionsMixin:
                 z=z,
                 dim=self._last_dimension,
                 verify_target=True,
+            )
+        )
+
+
+    def mc_skill_prepare_loadout(
+        self,
+        keep_items: list[dict[str, Any]] | None = None,
+        withdraw_items: list[dict[str, Any]] | None = None,
+        stash_valuables: bool = True,
+        danger_tier: str = "T2",
+        block: str = "barrel",
+        x: int | None = None,
+        y: int | None = None,
+        z: int | None = None,
+    ) -> str:
+        from mc_agent.skills.macro.loadout_skill import run_prepare_loadout
+
+        return self._run_skill(
+            lambda: run_prepare_loadout(
+                self.skills,
+                x=x,
+                y=y,
+                z=z,
+                block=block,
+                keep_items=keep_items,
+                withdraw_items=withdraw_items,
+                stash_valuables=stash_valuables,
+                danger_tier=danger_tier,
+                dim=self._last_dimension,
             )
         )
 

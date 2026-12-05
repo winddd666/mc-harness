@@ -104,12 +104,18 @@ def emergency_death_loop_shelter(
         if reason in {"shelter_not_sealed", "shelter_footing_unconfirmed"}:
             scoped.descend_canopy()
             status = _checked_status(prep, status)
+            nearest = status.get("nearest_hostile")
+            hostile_close = isinstance(nearest, dict) and isinstance(nearest.get("dist"), (int, float)) and float(nearest["dist"]) <= 8.0
+            if hostile_close:
+                flee = scoped.flee_hostiles(distance=20.0, urgent=True)
+                status = _checked_status(prep, status)
             bunker = scoped.dig_safety_bunker(urgent=True)
             _check_bunker_life(bunker)
             status = _checked_status(prep, status)
             if not bunker.get("ok"):
-                flee = scoped.flee_hostiles(distance=16.0, urgent=True)
-                status = _checked_status(prep, status)
+                if not hostile_close:
+                    flee = scoped.flee_hostiles(distance=20.0, urgent=True)
+                    status = _checked_status(prep, status)
                 bunker = scoped.dig_safety_bunker(urgent=True)
                 _check_bunker_life(bunker)
                 status = _checked_status(prep, status)

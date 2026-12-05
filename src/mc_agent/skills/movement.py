@@ -309,9 +309,14 @@ class TerrainNavigator:
         return self.trail.note_status(st)
 
     def _block(self, pos: Iterable[int]) -> str:
+        from mc_agent.skills.section_cache import get_section_cache
         p = list(pos)
+        ix, iy, iz = int(p[0]), int(p[1]), int(p[2])
+        sec_name = get_section_cache(self.bot).get_block_name(ix, iy, iz, occluded_as="stone")
+        if sec_name is not None:
+            return sec_name
         try:
-            res = self.bot.call("get_block", {"pos": [int(p[0]), int(p[1]), int(p[2])]})
+            res = self.bot.call("get_block", {"pos": [ix, iy, iz]})
         except ApiError:
             return "unknown"
         return _clean(res.get("name") or res.get("block") or "air")

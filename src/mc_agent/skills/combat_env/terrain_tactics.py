@@ -63,14 +63,17 @@ class _TerrainTacticsMixin:
         if cached is not None and (now - cached[1]) <= self.block_cache_ttl:
             name = cached[0]
         else:
-            try:
-                transport = {"timeout_s": min(0.35, deadline - now), "allow_reauth": False} if deadline is not None else {}
-                res = self.bot.call("get_block", {"pos": [key[0], key[1], key[2]]}, **transport)
-                name = _clean_block_name(res) if res.get("name") or res.get("type") else ""
-            except Exception as error:
-                if _is_control_signal(error):
-                    raise
-                name = None
+            from mc_agent.skills.section_cache import get_section_cache
+            name = get_section_cache(self.bot, ttl_s=self.block_cache_ttl).get_block_name(key[0], key[1], key[2], timeout_s=(min(0.35, deadline - now) if deadline is not None else 0.45), occluded_as="stone")
+            if name is None:
+                try:
+                    transport = {"timeout_s": min(0.35, deadline - now), "allow_reauth": False} if deadline is not None else {}
+                    res = self.bot.call("get_block", {"pos": [key[0], key[1], key[2]]}, **transport)
+                    name = _clean_block_name(res) if res.get("name") or res.get("type") else ""
+                except Exception as error:
+                    if _is_control_signal(error):
+                        raise
+                    name = None
             self._block_cache[key] = (name, now)
         if deadline is not None and (not name or time.monotonic() >= deadline):
             raise _TerrainProbeExpired

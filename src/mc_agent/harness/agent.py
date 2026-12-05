@@ -164,6 +164,10 @@ def _infer_extra_tools_for_task(task: str, explicit: set[str] | list[str] | tupl
         extras.add("mc_skill_stonecutter")
     if any(k in low for k in ("crafter", "合成器", "window", "战利品")):
         extras.update({"mc_window_view", "mc_window_act"})
+    if any(k in low for k in ("下界", "nether", "要塞", "fortress", "堡垒", "bastion", "烈焰", "blaze", "搭桥", "bridge", "裂谷")):
+        extras.add("mc_skill_bridge")
+    if any(k in low for k in ("猪灵", "piglin", "堡垒", "bastion", "哭泣", "crying_obsidian", "易物", "barter")):
+        extras.add("mc_skill_barter_piglin")
     if any(k in low for k in ("床", "bed", "睡觉", "重生")):
         extras.add("mc_skill_bind_bed")
     if any(k in low for k in ("公屏", "聊天", "chat")):
@@ -1161,9 +1165,8 @@ def run_mc_agent(
                     "Bot 与服务器连接中断（连续多次读不到真实状态）；可用 mc-bot login 恢复后重新开跑。"
                 )
             if incident is not None and incident.get("requires_replan", True):
-                inc_reasons = set(incident.get("reasons") or ())
-                critical_reasons = {"death_or_connection_changed", "in_lava", "water_float", "water_avoid_cooldown"}
-                if consecutive_cancelled_generations >= 2 and not (inc_reasons & critical_reasons):
+                from .guardian.desperate_combat import should_cancel_generation_for_incident
+                if not should_cancel_generation_for_incident(incident, consecutive_cancelled=consecutive_cancelled_generations):
                     return False
                 pending_guard_incident = incident
                 return True

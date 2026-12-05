@@ -400,3 +400,26 @@ class _UtilityNicheMixin:
         if all(self._get_block_name(cell, cache) in _NICHE_WALLS for cell in shell):
             return placement
         return None
+
+    def _stance_interrupt_message(self, last_st: dict[str, Any]) -> str:
+        """Return concrete recovery guidance for movement/grounding mining interruptions."""
+        if last_st.get("in_water") or last_st.get("submerged"):
+            return "当前正处于水中/浮水状态，无法直接下井或掘进。请先调用 mc_skill_unstick 或 mc_move_to 游上附近干燥平地，严禁在水中重复调用 mc_skill_mine_dfs。"
+        if last_st.get("in_lava"):
+            return "当前接触熔岩，请立即撤离至安全干燥平地并恢复血量。"
+        if last_st.get("on_ground") is False:
+            return "当前未落地站稳(on_ground=False)，请先 mc_skill_unstick 或移动到附近干燥实地上站稳再继续 mc_skill_mine_dfs。"
+        return "本轮采矿已中断。请核对当前站位和背包，再决定如何继续。"
+
+    def _try_surface_collar_relocation(
+        self, cur_pos: tuple[int, int, int], *, geofence: Any, deadline: float, min_hp_ref: list[float],
+    ) -> bool:
+        """Archive exhausted shaft and anchor a fresh collar when currently at surface height."""
+        self._archive_current_shaft_to_ledger(mark_exhausted=True)
+        new_site = self._relocate_to_fresh_collar_site(cur_pos, geofence=geofence, deadline=deadline, min_hp_ref=min_hp_ref)
+        new_dirs = self._probe_collar_dirs(new_site, geofence=geofence)
+        if new_site != cur_pos and new_dirs:
+            self._clear_active_tree_only()
+            self._init_collar(new_site, target_y=self.target_y, geofence=geofence, viable_dirs=new_dirs)
+            return True
+        return False

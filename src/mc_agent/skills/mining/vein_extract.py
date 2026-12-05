@@ -848,7 +848,7 @@ class _VeinExtractMixin:
         """Recraft a stone burner pickaxe when durability is low, only wooden remains (BUG-091), or we would burn iron/diamond on rock."""
         if total_rem <= RECRAFT_PICK_DURABILITY:
             return True
-        if in_deepslate and chosen_rock is not None and int(chosen_rock.get("tier", 1)) >= 3 and total_rem > 160:
+        if in_deepslate and chosen_rock is not None and int(chosen_rock.get("tier", 1)) >= 3 and total_rem > 300:
             return False
         if chosen_rock is not None and int(chosen_rock.get("tier", 1)) != 2:
             return True

@@ -341,3 +341,208 @@ def test_brew_no_window_reports_wrong_block_at_coordinates() -> None:
     assert calls[0].endswith("/window/act")
     assert calls[1].endswith("/get_block")
 
+
+def test_merchant_trade_chases_moving_villager_over_multiple_attempts() -> None:
+    from mc_agent.harness.mc_tools import McToolset
+
+    pos = [0.0, 64.0, 0.0]
+    villager = [6.0, 64.0, 0.0]
+    move_calls = 0
+
+    def handler(request):
+        nonlocal move_calls
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "get_entities":
+            assert body.get("radius") == 64
+            return httpx.Response(200, json={"ok": True, "result": {"entities": [
+                {"id": 17, "name": "villager", "pos": list(villager), "dist": math.dist(pos, villager)},
+            ]}})
+        if route == "status":
+            return httpx.Response(200, json={"ok": True, "result": {"pos": list(pos), "alive": True}})
+        if route == "move_to":
+            move_calls += 1
+            if move_calls == 1:
+                # Villager keeps walking away during first approach -> still 4.2m apart
+                pos[0] = 5.0
+                villager[0] = 9.2
+            else:
+                # Second chase catches up within 1.5m
+                pos[0] = villager[0] - 1.4
+            return httpx.Response(200, json={"ok": True, "result": {"pos": list(pos)}})
+        if route == "view":
+            return httpx.Response(200, json={"ok": True, "result": {
+                "window": "merchant",
+                "options": [{"index": 0, "give": [{"name": "wheat", "count": 20}], "get": {"name": "emerald", "count": 1}, "available": True}],
+            }})
+        if route == "act":
+            return httpx.Response(200, json={"ok": True, "result": {"done": [{"op": "select", "times": 1}]}})
+        raise AssertionError(route)
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        res = json.loads(McToolset(bot).mc_skill_trade(entity_id=17))
+
+    assert res["ok"] is True
+    assert res["entity_id"] == 17
+    assert move_calls == 2
+
+
+def test_merchant_trade_observes_villager_beyond_32m() -> None:
+    from mc_agent.harness.mc_tools import McToolset
+
+    pos = [0.0, 64.0, 0.0]
+    villager = [40.0, 64.0, 0.0]
+
+    def handler(request):
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "get_entities":
+            assert body.get("radius") == 64
+            return httpx.Response(200, json={"ok": True, "result": {"entities": [
+                {"id": 42, "name": "villager", "pos": list(villager), "dist": math.dist(pos, villager)},
+            ]}})
+        if route == "status":
+            return httpx.Response(200, json={"ok": True, "result": {"pos": list(pos), "alive": True}})
+        if route == "move_to":
+            pos[0] = villager[0] - 1.5
+            return httpx.Response(200, json={"ok": True, "result": {"pos": list(pos)}})
+        if route == "view":
+            return httpx.Response(200, json={"ok": True, "result": {
+                "window": "merchant",
+                "options": [{"index": 0, "give": [{"name": "stick", "count": 32}], "get": {"name": "emerald", "count": 1}, "available": True}],
+            }})
+        if route == "act":
+            return httpx.Response(200, json={"ok": True, "result": {"done": [{"op": "select", "times": 1}]}})
+        raise AssertionError(route)
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        res = json.loads(McToolset(bot).mc_skill_trade(entity_id=42))
+
+    assert res["ok"] is True
+    assert res["entity_id"] == 42
+
+
+@pytest.mark.parametrize("primary_failure", ["no_window", "no_affordable_trade"])
+def test_merchant_trade_falls_back_to_nearby_villager_when_unspecified(primary_failure: str) -> None:
+    from mc_agent.harness.mc_tools import McToolset
+
+    pos = [0.0, 64.0, 0.0]
+    villagers = {
+        17: [1.5, 64.0, 0.0],
+        18: [8.0, 64.0, 0.0],
+    }
+
+    def handler(request):
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "get_entities":
+            ents = [
+                {"id": vid, "name": "villager", "pos": list(vpos), "dist": math.dist(pos, vpos)}
+                for vid, vpos in villagers.items()
+            ]
+            return httpx.Response(200, json={"ok": True, "result": {"entities": ents}})
+        if route == "status":
+            return httpx.Response(200, json={"ok": True, "result": {"pos": list(pos), "alive": True}})
+        if route == "move_to":
+            eid = body["entity_id"]
+            pos[0] = villagers[eid][0] - 1.2
+            return httpx.Response(200, json={"ok": True, "result": {"pos": list(pos)}})
+        if route == "inventory":
+            return httpx.Response(200, json={"ok": True, "result": {"items": [{"name": "stick", "count": 32}]}})
+        if route == "view":
+            eid = body["target"]["entity_id"]
+            if eid == 17:
+                if primary_failure == "no_window":
+                    return httpx.Response(200, json={"ok": False, "error": {"code": "no_window", "message": "unemployed"}})
+                return httpx.Response(200, json={"ok": True, "result": {
+                    "window": "merchant",
+                    "options": [{"index": 0, "give": [{"name": "emerald", "count": 3}], "get": {"name": "cod_bucket", "count": 1}, "available": False}],
+                }})
+            return httpx.Response(200, json={"ok": True, "result": {
+                "window": "merchant",
+                "options": [{"index": 0, "give": [{"name": "stick", "count": 32}], "get": {"name": "emerald", "count": 1}, "available": True}],
+            }})
+        if route == "act":
+            assert body["target"]["entity_id"] == 18
+            return httpx.Response(200, json={"ok": True, "result": {"done": [{"op": "select", "times": 1}]}})
+        raise AssertionError(route)
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        res = json.loads(McToolset(bot).mc_skill_trade(entity_id=17))
+
+    assert res["ok"] is True
+    assert res["entity_id"] == 18
+    assert res["switched_from_entity_id"] == 17
+    assert res["tried_entity_ids"] == [17, 18]
+
+
+def test_merchant_trade_does_not_switch_when_option_is_explicit() -> None:
+    from mc_agent.harness.mc_tools import McToolset
+
+    pos = [0.0, 64.0, 0.0]
+
+    def handler(request):
+        route = request.url.path.rsplit("/", 1)[-1]
+        if route == "get_entities":
+            return httpx.Response(200, json={"ok": True, "result": {"entities": [
+                {"id": 17, "name": "villager", "pos": [1.5, 64.0, 0.0], "dist": 1.5},
+                {"id": 18, "name": "villager", "pos": [2.0, 64.0, 0.0], "dist": 2.0},
+            ]}})
+        if route == "status":
+            return httpx.Response(200, json={"ok": True, "result": {"pos": list(pos), "alive": True}})
+        if route == "view":
+            return httpx.Response(200, json={"ok": False, "error": {"code": "no_window", "message": "unemployed"}})
+        raise AssertionError(route)
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        res = json.loads(McToolset(bot).mc_skill_trade(entity_id=17, option=0))
+
+    assert res["ok"] is False
+    assert res["error"] == "no_window"
+
+
+def test_merchant_trade_unaffordable_reports_exact_craft_actions_and_emerald_only_hint() -> None:
+    from mc_agent.harness.mc_tools import McToolset
+
+    pos = [0.0, 64.0, 0.0]
+
+    def handler(request):
+        route = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        if route == "get_entities":
+            return httpx.Response(200, json={"ok": True, "result": {"entities": [
+                {"id": 17, "name": "villager", "pos": [1.5, 64.0, 0.0], "dist": 1.5},
+                {"id": 18, "name": "villager", "pos": [2.0, 64.0, 0.0], "dist": 2.0},
+            ]}})
+        if route == "status":
+            return httpx.Response(200, json={"ok": True, "result": {"pos": list(pos), "alive": True}})
+        if route == "inventory":
+            return httpx.Response(200, json={"ok": True, "result": {"items": [
+                {"name": "wheat", "count": 8},
+                {"name": "hay_block", "count": 2},
+            ]}})
+        if route == "view":
+            eid = body["target"]["entity_id"]
+            if eid == 17:
+                return httpx.Response(200, json={"ok": True, "result": {
+                    "window": "merchant",
+                    "options": [{"index": 0, "give": [{"name": "emerald", "count": 3}], "get": {"name": "cod_bucket", "count": 1}, "available": False}],
+                }})
+            return httpx.Response(200, json={"ok": True, "result": {
+                "window": "merchant",
+                "options": [{"index": 0, "give": [{"name": "wheat", "count": 20}], "get": {"name": "emerald", "count": 1}, "available": False}],
+            }})
+        raise AssertionError(route)
+
+    with BotSession("offline", transport=httpx.MockTransport(handler)) as bot:
+        res = json.loads(McToolset(bot).mc_skill_trade(entity_id=17))
+
+    assert res["ok"] is False
+    assert res["error"] == "no_affordable_trade"
+    # Prefers villager 18 because it has actionable craft_actions
+    assert res["entity_id"] == 18
+    assert res["craft_actions"] == [{"item": "wheat", "count": 18, "source": "hay_block"}]
+    assert res["relevant_inventory"] == {"wheat": 8, "hay_block": 2}
+    assert len(res["tried_merchants"]) == 2
+
+

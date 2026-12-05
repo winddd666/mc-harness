@@ -197,7 +197,7 @@ class _RunnerMixin:
                 "message": (
                     "本片已实质下探推进，末尾轻微蹭边已归档节点。请直接继续 mc_skill_mine_dfs(action='explore')，严禁调 return_collar 弃井。"
                     if made_real_progress
-                    else "本轮采矿已中断。请核对当前站位和背包，再决定如何继续。"
+                    else self._stance_interrupt_message(last_st)
                 ),
                 "tree": self.snapshot() if self._can_use_spatial_state(scoped.last_status) else {},
             }
@@ -1397,6 +1397,9 @@ class _RunnerMixin:
                         continue
                     if self._retry_spine_descent_at_depth(node, edge, geofence=geofence, min_hp_ref=min_hp_ref):
                         continue
+                    if cur_pos[1] >= 55 and not self._below_collar_relocation_height(cur_pos[1]) and auto_relocations_this_slice < 1 and time.monotonic() + 8.0 < deadline and self._try_surface_collar_relocation(cur_pos, geofence=geofence, deadline=deadline, min_hp_ref=min_hp_ref):
+                        auto_relocations_this_slice += 1
+                        continue
                     stop_reason = "shaft_rejoin_blocked"
                     break
                 ok_bt, err_bt = self._walk_waypoints(
@@ -1895,7 +1898,7 @@ class _RunnerMixin:
         if stop_reason == "dig_cell_avoided":
             out_res["message"] = "当前可走分支的挖掘格处于超时冷却。请先处理障碍，或改从同层的安全站位进矿。"
         if stop_reason == "shaft_rejoin_blocked":
-            out_res["message"] = "当前深度没有可安全接续的已知分支。请从同层安全位置继续探矿，或调用 climb_out 回撤。"
+            out_res["message"] = "旧矿井不可接续且当前已在地面，请水平移动 8~12 格到干燥平地直接重新 mc_skill_mine_dfs 开新井（勿再 climb_out）。" if (st_end.get("pos") and st_end["pos"][1] >= 55) else "当前深度没有可安全接续的已知分支。请从同层安全位置继续探矿，或调用 climb_out 回撤。"
         if stop_reason == "no_progress":
             if self._active_deep_branch_pending():
                 out_res["message"] = "已保留当前深度的矿道和待挖分支。请在同层确认安全站位，再继续 explore。"

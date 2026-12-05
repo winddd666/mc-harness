@@ -3,46 +3,15 @@
 from __future__ import annotations
 
 from mc_agent.skills.macro._base import (
-    copy,
-    partial,
-    inspect,
-    math,
-    re,
-    time,
-    SimpleNamespace,
-    Any,
-    Callable,
-    httpx,
-    BotSession,
-    ApiError,
-    AuthError,
-    DeathLoopCooldownError,
-    RECIPES_1_21,
-    assess_world_target,
-    normalize_dimension,
-    resolve_item_alias,
-    check_and_stabilize,
-    material_shortage,
-    explain_craft_error,
-    MAX_LOCAL_RECOVERY_ATTEMPTS,
-    LOG_TYPES,
-    NETHER_STEM_TYPES,
-    BED_BLOCK_TYPES,
-    VILLAGE_LANDMARK_BLOCKS,
-    VILLAGE_SURVEY_CLUTTER,
-    SURFACE_SCOUT_DIRECTIONS,
-    SURFACE_SCOUT_ENTITIES,
-    SURFACE_SCOUT_LANDMARKS,
-    NETHER_SCOUT_TARGET_BLOCKS,
-    NETHER_SCOUT_TARGET_ENTITIES,
-    NETHER_TUNNEL_UNSUPPORTED_FLOORS,
-    SURFACE_SCOUT_PATH_ERRORS,
-    rejected_find_block,
-    AXE_PRIORITY,
-    PICKAXE_TIERS,
-    STAIR_FILLER_BLOCKS,
-    BLOCK_MIN_PICKAXE_TIER,
-    ORE_COUNTERPARTS,
+    copy, partial, inspect, math, re, time, SimpleNamespace, Any, Callable, httpx,
+    BotSession, ApiError, AuthError, DeathLoopCooldownError, RECIPES_1_21,
+    assess_world_target, normalize_dimension, resolve_item_alias, check_and_stabilize,
+    material_shortage, explain_craft_error, MAX_LOCAL_RECOVERY_ATTEMPTS,
+    LOG_TYPES, NETHER_STEM_TYPES, BED_BLOCK_TYPES, VILLAGE_LANDMARK_BLOCKS, VILLAGE_SURVEY_CLUTTER,
+    SURFACE_SCOUT_DIRECTIONS, SURFACE_SCOUT_ENTITIES, SURFACE_SCOUT_LANDMARKS,
+    NETHER_SCOUT_TARGET_BLOCKS, NETHER_SCOUT_TARGET_ENTITIES, NETHER_TUNNEL_UNSUPPORTED_FLOORS,
+    SURFACE_SCOUT_PATH_ERRORS, rejected_find_block, AXE_PRIORITY, PICKAXE_TIERS,
+    STAIR_FILLER_BLOCKS, BLOCK_MIN_PICKAXE_TIER, ORE_COUNTERPARTS,
     EXPECTED_BLOCK_DROPS,
     _expected_drops_for_blocks,
     TABLE_RECIPES,
@@ -123,6 +92,7 @@ class _ScoutNavMixin:
         step_dist: float = 28.0,
         *,
         track_ender_eye: bool = False,
+        ignore_hostiles: bool = False,
     ) -> dict[str, Any]:
         """Scout in bounded hops, measuring horizontal distance between observed positions."""
         direction = direction.strip().lower()
@@ -181,7 +151,7 @@ class _ScoutNavMixin:
             ):
                 if not types or (types is paths and found_target):
                     continue
-                query = {"radius": 64, "types": types}
+                query = {"radius": 128 if route == "find_blocks" else 64, "types": types}
                 if key == "blocks":
                     query["limit"] = 20 if types is chests else 6
                 while types:
@@ -214,7 +184,7 @@ class _ScoutNavMixin:
                 for row in matches:
                     name = row["name"]
                     height_delta = row["pos"][1] - status["pos"][1]
-                    is_target = name in targets and (not default_village_search or abs(height_delta) <= 12)
+                    is_target = (name in targets or (default_village_search and name == "dirt_path")) and (not default_village_search or (name != "chest" and abs(height_delta) <= 12))
                     key_pos = (name, *row["pos"]) if name in targets else (name,)
                     receipt = {
                         "name": row["name"],
@@ -259,19 +229,17 @@ class _ScoutNavMixin:
             x, y, z = status["pos"]
             shore = dry_origin
             if shore is None or math.hypot(x - shore[0], z - shore[2]) > 8.0 or not fence_allows(shore[0], shore[2]):
-                shore = CombatEnv(session, geofence=self.geofence)._find_walkable_shore_target(
-                    status["pos"], block_types=SHORE_LAND_BLOCKS, max_radius=10,
-                    min_y=math.floor(y) - 2, max_y=math.floor(y) + 1, max_candidates=6,
-                )
+                env = CombatEnv(session, geofence=self.geofence)
+                shore = env._find_walkable_shore_target(status["pos"], block_types=SHORE_LAND_BLOCKS, max_radius=10, min_y=math.floor(y) - 2, max_y=math.floor(y) + 1, max_candidates=6) or env._find_walkable_shore_target(status["pos"], block_types=SHORE_LAND_BLOCKS, max_radius=16, min_y=math.floor(y) - 2, max_y=math.floor(y) + 1, max_candidates=6)
                 session._remaining()
-            if shore is None or math.hypot(x - shore[0], z - shore[2]) > 8.0 or not fence_allows(shore[0], shore[2]):
+            if shore is None or math.hypot(x - shore[0], z - shore[2]) > 16.0 or not fence_allows(shore[0], shore[2]):
                 return "in_water"
             health_before = status.get("health")
-            error = self._scout_move(session, shore[0], shore[2], seconds=5.0, range_m=0.5, y=shore[1])
+            error = self._scout_move(session, shore[0], shore[2], seconds=8.0, range_m=0.5, y=shore[1])
             if error == "move_timeout_unreleased":
                 return error
             status = observe()
-            danger = self._scout_danger(status, health_before=health_before, dimension=dimension)
+            danger = self._scout_danger(status, health_before=health_before, dimension=dimension, ignore_hostiles=ignore_hostiles)
             if danger:
                 return danger
             if error and error not in SURFACE_SCOUT_PATH_ERRORS:
@@ -309,13 +277,11 @@ class _ScoutNavMixin:
                 ):
                     return "scout_route_cooldown"
             health_before = status.get("health")
-            move_error = self._scout_move(
-                session, tx, tz, seconds=10.0, y=landing_y, range_m=0.5 if nether else 1.5,
-            )
+            move_error = self._scout_move(session, tx, tz, seconds=10.0, y=landing_y, range_m=0.5 if nether else 1.5, allow_partial=not nether)
             if move_error == "move_timeout_unreleased":
                 return move_error
             status = observe()
-            danger = self._scout_danger(status, health_before=health_before, dimension=dimension)
+            danger = self._scout_danger(status, health_before=health_before, dimension=dimension, ignore_hostiles=ignore_hostiles)
             if danger:
                 if nether and danger == "nearby_hostile" and scan(status):
                     return "target_found"
@@ -332,7 +298,9 @@ class _ScoutNavMixin:
                     return "remeasure_after_detour"
             if move_error:
                 if move_error in {"path_not_found", "no_path"} and math.dist((x, y, z), (px, py, pz)) < 1.0:
-                    self._failed_scout_routes[route_key] = ((x, y, z), length, time.monotonic() + 180.0)
+                    from ._terrain_escape import try_descend_from_treetop
+                    if nether or not try_descend_from_treetop(session, (px, py, pz)):
+                        self._failed_scout_routes[route_key] = ((x, y, z), length, time.monotonic() + 45.0)
                 return move_error
             if nether_probe is not None:
                 if status.get("on_ground") is not True or abs(py - landing_y) > 0.75:
@@ -342,9 +310,10 @@ class _ScoutNavMixin:
                 if landing is None:
                     return "unsafe_nether_landing"
             arrival_tolerance = 0.75 if length == short_nether_hop else 3.0
-            if math.hypot(px - tx, pz - tz) > arrival_tolerance:
+            if math.hypot(px - tx, pz - tz) > arrival_tolerance and (nether or math.hypot(px - x, pz - z) < 6.0):
                 return "stalled"
-            direction = SURFACE_SCOUT_DIRECTIONS[heading]
+            if not ignore_hostiles:
+                direction = SURFACE_SCOUT_DIRECTIONS[heading]
             result["segments_completed"] += 1
             return "target_found" if scan(status) else "segment_completed"
 
@@ -402,7 +371,7 @@ class _ScoutNavMixin:
             entities = [name for name in targets if name in known_entities] or list(default_entities)
             landmarks = [name for name in SURFACE_SCOUT_LANDMARKS if name not in blocks]
             step = max(16.0, min(20.0, step_dist)) if nether else max(28.0, min(32.0, step_dist))
-            danger = self._scout_danger(status, dimension=dimension)
+            danger = self._scout_danger(status, dimension=dimension, ignore_hostiles=ignore_hostiles)
             if not danger and (status.get("in_water") or status.get("submerged")):
                 danger = reach_dry_bank()
             if danger:
@@ -420,10 +389,10 @@ class _ScoutNavMixin:
                         name for name in preferences
                         if fence_allows(*waypoint(SURFACE_SCOUT_DIRECTIONS.index(name), 2 * step if nether else 40.0))
                     ), preferences[0])
-                for _ in range(5):
+                for _ in range(8 if (not nether and ignore_hostiles) else 5):
                     health_before = status.get("health")
                     status = observe()
-                    danger = self._scout_danger(status, health_before=health_before, dimension=dimension)
+                    danger = self._scout_danger(status, health_before=health_before, dimension=dimension, ignore_hostiles=ignore_hostiles)
                     if not danger and (status.get("in_water") or status.get("submerged")):
                         danger = reach_dry_bank()
                     if danger:
@@ -433,10 +402,13 @@ class _ScoutNavMixin:
                     reason = advance(heading, step)
                     if reason in detour_reasons:
                         record_blocked(heading, reason)
-                    short_blocks = nether_route_blocks if nether else {"liquid_ahead"}
+                    short_blocks = nether_route_blocks if nether else ({"liquid_ahead", "path_not_found"} if ignore_hostiles else {"liquid_ahead"})
                     try_short_hop = not track_ender_eye and reason in short_blocks
                     explore_wider = reason in terrain_blocks
-                    base_offsets = (-2, 2, -3, 3, -1, 1, 4) if explore_wider else (-1, 1, -2, 2, -3, 3, 4)
+                    if ignore_hostiles and not nether:
+                        base_offsets = (-1, 1, -2, 2)
+                    else:
+                        base_offsets = (-2, 2, -3, 3, -1, 1, 4) if explore_wider else (-1, 1, -2, 2, -3, 3, 4)
                     if not nether and not track_ender_eye and status.get("pos") is not None and hasattr(memory, "score_direction_novelty"):
                         # Keep eligible 45° detours ahead of wider turns until a terrain block permits wider turns (BUG-071).
                         offsets = tuple(
@@ -504,22 +476,19 @@ class _ScoutNavMixin:
         )
         if blocked_dirs:
             result["blocked_directions"] = blocked_dirs[:4]
-        if (
-            result["final_pos"] is not None
-            and not result.get("ok")
-            and normalize_dimension(locals().get("dimension", "overworld")) == "overworld"
-            and hasattr(memory, "unexplored_directions_8")
-        ):
-            rec_dirs = memory.unexplored_directions_8(
-                result["final_pos"], dim="overworld", exclude=set(blocked_dirs),
-            )
-            if rec_dirs:
-                result["unexplored_directions"] = rec_dirs[:3]
+        from ...harness.stage2_scout import attach_overworld_ring_steering
+        attach_overworld_ring_steering(
+            result, memory, direction=direction, blocked_dirs=blocked_dirs,
+            found_target=found_target, dimension=normalize_dimension(locals().get("dimension", "overworld")),
+        )
         if not result["ok"]:
             result["requires_replan"] = True
             result.setdefault("error", {"code": reason})
-        if reason == "scout_route_cooldown":
+            if result["final_pos"] is not None and float(result["final_pos"][1]) < 60.0 and normalize_dimension(locals().get("dimension", "overworld")) == "overworld" and reason in {"path_not_found", "no_path", "scout_route_cooldown", "stalled"} and distance < 5.0:
+                result["error"]["message"] = f"当前身处低洼/地裂(y={int(result['final_pos'][1])})且水平探路受阻，严禁原地重复 mc_skill_scout_surface！请立即调 mc_skill_staircase(direction='east', vertical='up', steps={max(6, min(14, 65 - int(result['final_pos'][1])))}) 爬回地表平层后再继续寻村。"
+        if reason == "scout_route_cooldown" and "message" not in result["error"]:
             result["error"]["message"] = "当前位置的候选航线刚刚寻路失败。请先用 mc_skill_unstick 或安全的短距移动换站位，再启动斥候。"
+        if reason == "unsafe_nether_route" and "message" not in result["error"]: result["error"]["message"] = "下界前方为裂谷/岩浆险路，勿重复侦察；若有圆石/下界岩请调 mc_skill_bridge 潜行搭桥，或换向 mc_skill_tunnel。"
         if reason == "remeasure_after_detour":
             final = result["final_pos"]
             result["pos_before"] = origin
@@ -539,7 +508,7 @@ class _ScoutNavMixin:
 
     @staticmethod
     def _scout_danger(
-        status: dict[str, Any], *, dimension: str, health_before: float | None = None
+        status: dict[str, Any], *, dimension: str, health_before: float | None = None, ignore_hostiles: bool = False
     ) -> str | None:
         if normalize_dimension(status.get("dimension")) != dimension:
             return "dimension_changed"
@@ -548,12 +517,14 @@ class _ScoutNavMixin:
         health = status.get("health")
         if status.get("alive") is False or (health is not None and health <= 0):
             return "dead"
-        if health_before is not None and health is not None and health < health_before:
-            return "hurt"
-        hostile = status.get("nearest_hostile") or {}
-        distance = hostile.get("dist")
-        if isinstance(distance, (int, float)) and distance <= 8.0:
-            return "nearby_hostile"
+        if not ignore_hostiles:
+            if health_before is not None and health is not None and health < health_before:
+                return "hurt"
+            hostile = status.get("nearest_hostile") or {}
+            distance = hostile.get("dist")
+            if isinstance(distance, (int, float)) and distance <= 8.0:
+                if not (hostile.get("name") == "spider" and status.get("is_day") is True and distance > 3.5):
+                    return "nearby_hostile"
         if status.get("ready") is False or not status.get("pos"):
             return "not_ready"
         if status.get("busy"):
@@ -580,13 +551,13 @@ class _ScoutNavMixin:
 
     @staticmethod
     def _scout_move(
-        session: _SkillBudgetSession, x: float, z: float, *, seconds: float, range_m: float = 1.5, y: float | None = None
+        session: _SkillBudgetSession, x: float, z: float, *, seconds: float, range_m: float = 1.5, y: float | None = None, allow_partial: bool = False
     ) -> str | None:
         # Ask pathfinder to finish before the client timeout so it can release the action.
         request_s = min(seconds + 1.0, session._remaining())
         if request_s <= 1.0:
             raise _SkillDeadline()
-        payload = {"x": x, "z": z, "range": range_m, "timeout": int((request_s - 0.75) * 1000), "stop_on": ["hurt", "death"]}
+        payload: dict[str, Any] = {"x": x, "z": z, "range": range_m, "timeout": int((request_s - 0.75) * 1000), "stop_on": ["hurt", "death"], **({"allow_partial": True} if allow_partial else {})}
         if y is not None:
             payload["y"] = y
         try:

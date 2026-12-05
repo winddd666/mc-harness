@@ -61,7 +61,7 @@ class QwenSpec:
     model_override: str | None = None
     rpm_budget_override: int | None = None
     enable_thinking: bool = False
-    max_tokens: int = 2048
+    max_tokens: int = 6144
     temperature: float = 0.0
     timeout_s: float = 135.0
     post_cancel_cooldown_s: float = 4.0
@@ -192,6 +192,17 @@ def resolve_qwen_endpoint(spec: QwenSpec) -> ResolvedQwenEndpoint:
             rpm_budget=rpm_budget,
             extra_headers=(("x-opencode-session", session_id),),
         )
+
+    if provider in {"kimi", "moonshot"}:
+        api_key = pick("KIMI_API_KEY", "MOONSHOT_API_KEY")
+        if not api_key:
+            raise ConfigError("未配置 Kimi API 密钥：请在 .env.local 中设置 KIMI_API_KEY（或 MOONSHOT_API_KEY）。")
+        base_url = (spec.base_url_override or pick("KIMI_BASE_URL", "MOONSHOT_BASE_URL") or "https://api.moonshot.cn/v1").rstrip("/")
+        model = spec.model_override or pick("KIMI_MODEL", "MOONSHOT_MODEL") or "kimi-k2.6"
+        raw_rpm = pick("KIMI_RPM_BUDGET", "MOONSHOT_RPM_BUDGET")
+        rpm_budget = spec.rpm_budget_override if spec.rpm_budget_override is not None else (int(raw_rpm) if raw_rpm else 0)
+        endpoint = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+        return ResolvedQwenEndpoint(endpoint=endpoint, base_url=base_url, model=model, api_key=api_key, rpm_budget=rpm_budget)
 
     if provider == "deepseek":
         api_key = _load_local_deepseek_key(merged)
@@ -715,10 +726,16 @@ def _chat_direct(
     cancel_event: threading.Event | None = None,
 ):
     resolved = resolve_qwen_endpoint(spec)
+    send_messages = messages
+    if ("deepseek.com" in resolved.base_url or "deepseek" in resolved.model.lower()) and spec.enable_thinking:
+        send_messages = [
+            ({**m, "reasoning_content": str(m.get("reasoning_content") or "")} if m.get("role") == "assistant" else m)
+            for m in messages
+        ]
     body = {
         "model": resolved.model,
-        "messages": messages,
-        "temperature": spec.temperature,
+        "messages": send_messages,
+        "temperature": 1.0 if ("moonshot." in resolved.base_url or resolved.model.startswith("kimi-")) else spec.temperature,
         "max_tokens": spec.max_tokens,
         "stream": stream,
         **resolved.extra_body(enable_thinking=spec.enable_thinking),

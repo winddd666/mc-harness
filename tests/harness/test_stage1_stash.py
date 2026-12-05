@@ -41,6 +41,8 @@ class _Stage1Bot:
 
 
 def test_stage1_stash_chest_dispatched_before_day2_village_search_and_skipped_after_stash(monkeypatch, tmp_path) -> None:
+    from mc_agent.harness.stage1_stash import has_stashed_diamond_pickaxe
+
     monkeypatch.setattr(cur, "compute_advancement_frontier", lambda bot, limit: {
         "completed_ids": ["minecraft:story/iron_tools", "minecraft:story/shiny_gear"],
         "frontier": [],
@@ -56,11 +58,22 @@ def test_stage1_stash_chest_dispatched_before_day2_village_search_and_skipped_af
             {"name": "iron_ingot", "count": 5},
         ],
     )
-    t1, _ = cur.select_next_target(bot, now=100.0, world_memory=wm, enable_island_recon=True, recon_done=True)
-    assert t1.key == "stage1_stash_chest"
+    t0, _ = cur.select_next_target(bot, now=100.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t0.key == "stage1_diamond_pickaxe"
 
-    wm.update_container([2, 64, 0], {"diamond": 2, "iron_ingot": 5}, block_name="chest", dim="overworld")
-    bot.items = [{"name": "iron_pickaxe", "count": 1}, {"name": "diamond_boots", "count": 1}]
+    bot.items = [
+        {"name": "iron_pickaxe", "count": 1},
+        {"name": "diamond_pickaxe", "count": 1},
+        {"name": "diamond_boots", "count": 1},
+        {"name": "iron_ingot", "count": 5},
+    ]
+    t1, _ = cur.select_next_target(bot, now=110.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t1.key == "stage1_stash_chest"
+    assert "diamond_boots x" not in t1.task
+
+    wm.update_container([2, 64, 0], {"diamond_pickaxe": 1, "iron_ingot": 5}, block_name="barrel", dim="overworld")
+    assert has_stashed_diamond_pickaxe(wm) is True
+    bot.items = [{"name": "stone_sword", "count": 1}, {"name": "stone_pickaxe", "count": 1}, {"name": "shield", "count": 1}, {"name": "diamond_boots", "count": 1}]
     t2, _ = cur.select_next_target(bot, now=120.0, world_memory=wm, enable_island_recon=True, recon_done=True)
     assert t2.key == "day2_village_search"
 
@@ -553,6 +566,7 @@ def test_stage2_scout_suppression_ring_resources_and_daytime_relocation(monkeypa
 
     wm.update_container([2, 64, 0], {"diamond_boots": 1, "iron_ingot": 5}, block_name="barrel", dim="overworld")
     wm.update_container([302, 64, 12], {"hay_block": 4}, block_name="barrel", dim="overworld")
+    wm.record_bed_spawn([301, 64, 12], dim="overworld")
     t_rel, _ = cur.select_next_target(bot, now=120.0, world_memory=wm, enable_island_recon=True, recon_done=True)
     assert t_rel.key == "stage2_relocate_stash"
     bot.st["is_day"] = False
@@ -616,6 +630,7 @@ def test_stage2_night_dig3_shelter_gating(monkeypatch, tmp_path) -> None:
         "frontier": [],
     })
     wm = WorldMemory(path=tmp_path / "wm.json")
+    wm.update_container([0, 64, 0], {"diamond_pickaxe": 1}, block_name="barrel", dim="overworld")
     bot = _Stage1Bot(pos=[310.5, 64.0, 12.5], is_day=False, items=[{"name": "stone_sword", "count": 1}, {"name": "stone_pickaxe", "count": 1}, {"name": "shield", "count": 1}])
     t_night, _ = cur.select_next_target(bot, now=100.0, world_memory=wm, enable_island_recon=True, recon_done=True)
     assert t_night.key == "stage2_night_dig3_shelter"
@@ -691,3 +706,93 @@ def test_harvest_logs_unsafe_landing_emits_escape_approach_hint() -> None:
     assert res["stop_reason"] == "unreachable_targets"
     assert "approach_hint" in res
     assert "mc_skill_staircase" in res["approach_hint"] or "mc_move_to" in res["approach_hint"]
+
+
+def test_stage1_empty_chest_and_diamond_pickaxe_graduation_gate(monkeypatch, tmp_path) -> None:
+    from mc_agent.harness.stage1_stash import has_overworld_stash, has_stashed_diamond_pickaxe
+
+    monkeypatch.setattr(cur, "compute_advancement_frontier", lambda bot, limit: {
+        "completed_ids": ["minecraft:story/iron_tools", "minecraft:story/shiny_gear"],
+        "frontier": [],
+    })
+    wm = WorldMemory(path=tmp_path / "wm.json")
+    bot = _Stage1Bot(
+        pos=[0.5, 64.0, 0.5],
+        is_day=True,
+        items=[{"name": "iron_pickaxe", "count": 1}, {"name": "diamond_boots", "count": 1}, {"name": "diamond", "count": 2}],
+    )
+    t_mine, _ = cur.select_next_target(bot, now=100.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t_mine.key == "stage1_diamond_pickaxe"
+    bot.items = [{"name": "stone_pickaxe", "count": 1}, {"name": "stone_sword", "count": 1}, {"name": "diamond_boots", "count": 1}, {"name": "diamond", "count": 2}, {"name": "raw_iron", "count": 3}]
+    t_smelt_pick, _ = cur.select_next_target(bot, now=102.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t_smelt_pick.key == "stage1_diamond_pickaxe" and "mc_skill_smelt" in t_smelt_pick.task
+    bot.items = [{"name": "stone_pickaxe", "count": 1}, {"name": "stone_sword", "count": 1}, {"name": "diamond_boots", "count": 1}, {"name": "diamond", "count": 2}]
+    t_need_iron, _ = cur.select_next_target(bot, now=104.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t_need_iron.key == "stage1_diamond_pickaxe" and "target='iron'" in t_need_iron.task and "target='diamond', target_y=-54" not in t_need_iron.task
+
+    # Simulate empty-container bug: chest recorded without diamond_pickaxe must NOT graduate Stage 1.
+    wm.update_container([1, 64, 0], {}, block_name="chest", dim="overworld")
+    assert has_overworld_stash(wm) is True
+    assert has_stashed_diamond_pickaxe(wm) is False
+    bot.items = [
+        {"name": "iron_pickaxe", "count": 1},
+        {"name": "diamond_pickaxe", "count": 1},
+        {"name": "diamond_boots", "count": 1},
+    ]
+    t_stash, _ = cur.select_next_target(bot, now=110.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t_stash.key == "stage1_stash_chest"
+    assert "diamond_boots x" not in t_stash.task
+    assert "stone_pickaxe" in t_stash.task
+
+    # Once barrel genuinely holds diamond_pickaxe, daytime transitions to day2_village_search and night to shelter.
+    wm.update_container([0, 64, 0], {"diamond_pickaxe": 1}, block_name="barrel", dim="overworld")
+    assert has_stashed_diamond_pickaxe(wm) is True
+    bot.items = [{"name": "stone_sword", "count": 1}, {"name": "stone_pickaxe", "count": 1}, {"name": "shield", "count": 1}, {"name": "diamond_boots", "count": 1}]
+    t_day, _ = cur.select_next_target(bot, now=120.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t_day.key == "day2_village_search"
+    bot.st["is_day"] = False
+    bot.st["time_of_day"] = 14000
+    t_night, _ = cur.select_next_target(bot, now=130.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t_night.key == "stage2_night_dig3_shelter"
+
+
+def test_stage1_layer_stash_banks_iron_layer_and_reuses_base_barrel(monkeypatch, tmp_path) -> None:
+    from mc_agent.harness.stage1_stash import check_stage1_stash_episode_complete
+
+    adv_state = {"completed": ["minecraft:story/iron_tools"], "frontier": [{"id": "minecraft:story/shiny_gear"}]}
+    monkeypatch.setattr(cur, "compute_advancement_frontier", lambda bot, limit: {"completed_ids": adv_state["completed"], "frontier": adv_state["frontier"]})
+    wm = WorldMemory(path=tmp_path / "wm.json")
+    bot = _Stage1Bot(
+        pos=[0.5, 16.0, 0.5],
+        is_day=True,
+        items=[{"name": "iron_pickaxe", "count": 2}, {"name": "iron_ingot", "count": 5}, {"name": "raw_iron", "count": 9}, {"name": "coal", "count": 24}],
+    )
+    t_iron, _ = cur.select_next_target(bot, now=100.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t_iron.key == "stage1_layer_stash"
+    assert "iron_pickaxe" in t_iron.task and "1x iron_pickaxe" in t_iron.task
+
+    bot.st["pos"] = [0.5, -54.0, 0.5]
+    bot.items = [{"name": "iron_pickaxe", "count": 1}, {"name": "diamond", "count": 2}]
+    t_deep, _ = cur.select_next_target(bot, now=110.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t_deep.key != "stage1_layer_stash"
+
+    bot.st["pos"] = [0.5, 16.0, 0.5]
+    bot.items = [{"name": "iron_pickaxe", "count": 1}, {"name": "diamond", "count": 4}]
+    t_boots, _ = cur.select_next_target(bot, now=120.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t_boots.key != "stage1_layer_stash"
+
+    wm.update_container([4, 64, 2], {"iron_pickaxe": 1, "iron_ingot": 5, "raw_iron": 4}, block_name="barrel", dim="overworld")
+    bot.items = [{"name": "iron_pickaxe", "count": 1}, {"name": "stone_pickaxe", "count": 1}, {"name": "shield", "count": 1}, {"name": "coal", "count": 16}]
+    bag = {"iron_pickaxe": 1, "stone_pickaxe": 1, "shield": 1, "coal": 16}
+    assert check_stage1_stash_episode_complete("stage1_layer_stash", wm, bag, set(adv_state["completed"])) == "stage1_layer_stash_deposited"
+    t_next, _ = cur.select_next_target(bot, now=130.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t_next.key == "minecraft:story/shiny_gear"
+
+    adv_state["completed"] = ["minecraft:story/iron_tools", "minecraft:story/shiny_gear"]
+    adv_state["frontier"] = []
+    bot.st["pos"] = [0.5, 64.0, 0.5]
+    bot.items = [{"name": "diamond_pickaxe", "count": 1}, {"name": "diamond_boots", "count": 1}, {"name": "stone_pickaxe", "count": 1}, {"name": "stone_sword", "count": 1}, {"name": "shield", "count": 1}]
+    t_grad, _ = cur.select_next_target(bot, now=140.0, world_memory=wm, enable_island_recon=True, recon_done=True)
+    assert t_grad.key == "stage1_stash_chest"
+    assert "[4, 64, 2]" in t_grad.task
+    assert "iron_ingot x5" not in t_grad.task

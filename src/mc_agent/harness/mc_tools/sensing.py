@@ -796,7 +796,11 @@ class _SensingMixin:
             payload["types"] = types
         if mature is not None:
             norm_types = [str(t).removeprefix("minecraft:").strip().lower() for t in (types or [])]
-            if not norm_types or any(t in self._CROP_BLOCK_TYPES for t in norm_types):
+            if not norm_types:
+                if mature:
+                    payload["types"] = sorted(self._CROP_BLOCK_TYPES)
+                    payload["mature"] = True
+            elif any(t in self._CROP_BLOCK_TYPES for t in norm_types):
                 payload["mature"] = mature
         radius_fallback_done = False
         while True:
@@ -913,7 +917,16 @@ class _SensingMixin:
 
 
     def mc_get_block(self, x: int, y: int, z: int) -> str:
-        return self._call_json("get_block", {"pos": [x, y, z]})
+        raw = self._call_json("get_block", {"pos": [x, y, z]})
+        self._get_block_streak = int(getattr(self, "_get_block_streak", 0)) + 1
+        if self._get_block_streak >= 12 and self._get_block_streak % 4 == 0:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    parsed["anti_spam_hint"] = f"已连续逐格查方块 {self._get_block_streak} 次！严禁再手工 mc_get_block，请改用宏技能(mc_skill_cast_obsidian/build_portal/mine_blocks/tunnel/bridge)推进！"
+                    return json.dumps(parsed, ensure_ascii=False)
+            except ValueError: pass
+        return raw
 
 
     def mc_get_entities(self, radius: int = 32, types: list[str] | None = None) -> str:

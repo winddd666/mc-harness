@@ -195,6 +195,14 @@ class _MiningContainerMixin:
             except ApiError:
                 pass
 
+        avoid_water = not (bool(block_types) and set(block_types) <= {"obsidian", "crying_obsidian"})
+        if not avoid_water:
+            try:
+                p_o = (self.bot.status() or {}).get("pos")
+                if isinstance(p_o, (list, tuple)) and len(p_o) >= 3 and str((self.bot.call("get_block", {"pos": [math.floor(float(p_o[0])), math.floor(float(p_o[1]) + 0.05) - 1, math.floor(float(p_o[2]))]}) or {}).get("name") or "").endswith("magma_block"):
+                    self.bot.call("posture", {"sneak": True})
+            except Exception:
+                pass
         res = self._dig_target_blocks(
             block_types=block_types,
             count=count,
@@ -203,7 +211,7 @@ class _MiningContainerMixin:
             below_tol=1.5,
             above_tol=2.5,
             inv_before=counts,
-            avoid_water=True,
+            avoid_water=avoid_water,
         )
         if res.get("error") == "protected_region" or res.get("stop_reason") in {"time_budget", "unreachable_targets", "pickup_interrupted"}:
             return {**res, **skipped}
@@ -214,15 +222,10 @@ class _MiningContainerMixin:
             and res.get("error") == "no_targets_available"
             and not self.temporary_avoidance
         ):
-            alt_types = list(
-                dict.fromkeys(
-                    alt
-                    for b in block_types
-                    if (alt := ORE_COUNTERPARTS.get(b))
-                    and alt not in block_types
-                    and BLOCK_MIN_PICKAXE_TIER.get(alt, 0) <= best_tier
-                )
-            )
+            alt_types = list(dict.fromkeys(
+                alt for b in block_types
+                if (alt := ORE_COUNTERPARTS.get(b)) and alt not in block_types and BLOCK_MIN_PICKAXE_TIER.get(alt, 0) <= best_tier
+            ))
             if alt_types:
                 alt_res = self._dig_target_blocks(
                     block_types=alt_types,
@@ -232,7 +235,7 @@ class _MiningContainerMixin:
                     below_tol=1.5,
                     above_tol=2.5,
                     inv_before=counts,
-                    avoid_water=True,
+                    avoid_water=avoid_water,
                 )
                 if int(alt_res.get("dug_count") or 0) > 0 or alt_res.get("error") != "no_targets_available":
                     res = {**alt_res, "auto_paired_types": alt_types}
@@ -263,7 +266,7 @@ class _MiningContainerMixin:
                     below_tol=1.5,
                     above_tol=2.5,
                     inv_before=counts,
-                    avoid_water=True,
+                    avoid_water=avoid_water,
                 )
                 if int(res2.get("dug_count") or 0) > 0 or res2.get("error") in {"in_water", "underwater_targets_skipped"}:
                     return {
@@ -511,17 +514,28 @@ class _MiningContainerMixin:
         except ApiError:
             return "overworld"
 
-    def _resolve_nearby_container_pos(self, block: str | None = None, *, radius: int = 16) -> list[int] | None:
+    def _resolve_nearby_container_pos(self, block: str | None = None, *, radius: int = 16, dim: str | None = None) -> list[int] | None:
         names = [str(block).removeprefix("minecraft:")] if block else list(_CONTAINER_TYPES)
         try:
             found = self.bot.call("find_blocks", {"radius": max(4, min(48, int(radius))), "types": names, "limit": 8})
         except ApiError:
-            return None
+            found = {}
         blocks = [b for b in (found.get("blocks") or []) if isinstance(b, dict) and isinstance(b.get("pos"), list)]
-        if not blocks:
+        if blocks:
+            return [int(v) for v in min(blocks, key=lambda b: float(b.get("dist") or 99))["pos"][:3]]
+        cur_dim = self._current_dim(dim)
+        cands = [list(p) for (edim, p), eb in (getattr(self, "_placed_storage", None) or {}).items() if edim == cur_dim and eb in names]
+        if not cands:
             return None
-        nearest = min(blocks, key=lambda b: float(b.get("dist") or 99))
-        return [int(v) for v in nearest["pos"][:3]]
+        try:
+            bpos = self.bot.status().get("pos")
+        except ApiError:
+            bpos = None
+        if isinstance(bpos, (list, tuple)) and len(bpos) >= 3:
+            cands = sorted((p for p in cands if math.dist(p, bpos[:3]) <= max(radius, 16) + 4), key=lambda p: math.dist(p, bpos[:3]))
+        else:
+            cands.reverse()
+        return next(([int(v) for v in c[:3]] for c in cands if self._container_block_at(c) in names), None)
 
     def _container_block_at(self, pos: list[int]) -> str | None:
         try:
@@ -551,7 +565,7 @@ class _MiningContainerMixin:
             if isinstance(raw, (list, tuple)) and len(raw) >= 3:
                 resolved_pos = [int(raw[0]), int(raw[1]), int(raw[2])]
         if resolved_pos is None and block:
-            resolved_pos = self._resolve_nearby_container_pos(block)
+            resolved_pos = self._resolve_nearby_container_pos(block, dim=dim)
         mem = self._get_world_memory()
         try:
             synced = bool(
@@ -664,7 +678,7 @@ class _MiningContainerMixin:
             result = self.bot.call("window/act", {"target": target, "ops": ops})
         except ApiError as err:
             if pos is None:
-                pos = self._resolve_nearby_container_pos(block)
+                pos = self._resolve_nearby_container_pos(block, dim=dim)
             failure = self._window_api_error(err, pos=pos, block=block, dim=dim)
             done = failure.get("done")
             if isinstance(done, list) and any(
@@ -677,7 +691,13 @@ class _MiningContainerMixin:
             return failure
 
         if pos is None:
-            pos = self._resolve_nearby_container_pos(block)
+            win = result.get("window") if isinstance(result.get("window"), dict) else {}
+            tgt = win.get("target") if isinstance(win.get("target"), dict) else {}
+            raw_pos = result.get("pos") or win.get("pos") or tgt.get("pos")
+            if isinstance(raw_pos, (list, tuple)) and len(raw_pos) >= 3:
+                pos = [int(v) for v in raw_pos[:3]]
+            else:
+                pos = self._resolve_nearby_container_pos(block, dim=dim)
         synced = self._sync_container_window(result, pos=pos, block=block, dim=dim)
         return {
             "ok": True,

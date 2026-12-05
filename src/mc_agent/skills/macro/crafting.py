@@ -456,6 +456,18 @@ class _CraftingMixin:
             return {"method": "cleanup_failed", "error": getattr(error, "code", type(error).__name__)}
 
 
+    def _ensure_wooden_slabs_for_barrel(self, count: int) -> None:
+        needed_slabs = 2 * count
+        slabs = {p.replace("_planks", "_slab") for p in _PLANK_LOG_SOURCES}
+        counts = _inventory_counts(self.bot)
+        if sum(counts.get(s, 0) for s in slabs) >= needed_slabs:
+            return
+        counts = self._ensure_planks_and_sticks(max(3, 9 * count), 0)
+        best_plank = max(_PLANK_LOG_SOURCES, key=lambda p: counts.get(p, 0), default="")
+        if best_plank and counts.get(best_plank, 0) >= 3:
+            self._safe_craft(best_plank.replace("_planks", "_slab"), 6)
+
+
     def _craft_gear(
         self, item: str, count: int, temporary_tables: list[list[int]], storage: dict[str, Any],
     ) -> dict[str, Any]:
@@ -599,7 +611,18 @@ class _CraftingMixin:
             table_res = self.ensure_crafting_table(target_item=item, temporary_tables=temporary_tables)
             if not table_res.get("ok"):
                 return table_res
-            # Re-ensure planks if crafting table consumed some
+            if item == "barrel":
+                try:
+                    self._ensure_wooden_slabs_for_barrel(count)
+                except ApiError as err:
+                    return {
+                        "ok": False,
+                        "error": err.code,
+                        "requires_replan": True,
+                        "message": err.message,
+                        **err.context,
+                    }
+            # Re-ensure planks if crafting table or slabs consumed some
             if planks_per > 0:
                 try:
                     self._ensure_planks_and_sticks(planks_per * count, sticks_needed)

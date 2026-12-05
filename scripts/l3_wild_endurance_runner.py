@@ -1034,6 +1034,7 @@ def prepare_scene_ground(
                 f"execute in minecraft:overworld run item replace block {ix + 1} {iy} {iz} container.0 with minecraft:iron_pickaxe 1",
                 f"execute in minecraft:overworld run item replace block {ix + 1} {iy} {iz} container.1 with minecraft:iron_ingot 6",
                 f"execute in minecraft:overworld run item replace block {ix + 1} {iy} {iz} container.2 with minecraft:oak_log 8",
+                f"execute in minecraft:overworld run item replace block {ix + 1} {iy} {iz} container.3 with minecraft:diamond_pickaxe 1",
             ])
     if dim == "the_nether":
         # Lava-proof ledge with a lit shelter and a charged anchor for in-Nether respawns.
@@ -1150,6 +1151,9 @@ def prepare_scene_ground(
             f"{pre} tp {bot_name} {ix + 0.5} {py:.1f} {iz + 0.5}",
             f"{pre} spawnpoint {bot_name} {ix} {py} {iz}",
         ]
+    if stage in {"village", "village_nether", "overworld_portal_nether"}:
+        from l3_scene_presets import village_chest_ground_cmds
+        return village_chest_ground_cmds(bot_name, stage, ix, iy, iz)
     if stage == "probe_obsidian_portal":
         # Keep lava under the mineable sheet, with solid sides and a floor below it.
         pre = "execute in minecraft:overworld run"
@@ -1282,36 +1286,9 @@ def stage_loadout_cmds(bot_name: str, stage: str, sx: float, sy: float, sz: floa
                 f"give {bot_name} minecraft:cobblestone 32",
             ]
         )
-    elif stage == "village":
-        cmds.extend(
-            [
-                f"advancement grant {bot_name} only minecraft:story/mine_stone",
-                f"advancement grant {bot_name} only minecraft:story/upgrade_tools",
-                f"advancement grant {bot_name} only minecraft:story/smelt_iron",
-                f"advancement grant {bot_name} only minecraft:story/iron_tools",
-                f"advancement grant {bot_name} only minecraft:story/mine_diamond",
-                f"advancement grant {bot_name} only minecraft:story/shiny_gear",
-                f"xp set {bot_name} 15 levels",
-                f"give {bot_name} minecraft:diamond_pickaxe 1",
-                f"give {bot_name} minecraft:iron_sword 1",
-                f"give {bot_name} minecraft:shield 1",
-                f"give {bot_name} minecraft:diamond_boots 1",
-                f"give {bot_name} minecraft:iron_chestplate 1",
-                f"give {bot_name} minecraft:emerald 16",
-                f"give {bot_name} minecraft:iron_block 4",
-                f"give {bot_name} minecraft:shears 1",
-                f"give {bot_name} minecraft:obsidian 4",
-                f"give {bot_name} minecraft:book 2",
-                f"give {bot_name} minecraft:diamond 4",
-                f"give {bot_name} minecraft:lapis_lazuli 12",
-                f"give {bot_name} minecraft:wheat 24",
-                f"give {bot_name} minecraft:paper 24",
-                f"give {bot_name} minecraft:coal 20",
-                f"give {bot_name} minecraft:bucket 1",
-                f"give {bot_name} minecraft:oak_log 16",
-                f"give {bot_name} minecraft:cooked_beef 16",
-            ]
-        )
+    elif stage in {"village", "village_nether", "overworld_portal_nether"}:
+        from l3_scene_presets import village_chest_advancement_cmds
+        cmds.extend(village_chest_advancement_cmds(bot_name, stage))
     elif stage == "nether":
         cmds.extend(
             [
@@ -2989,24 +2966,12 @@ def _install_fortress_blaze_guidance() -> None:
     from mc_agent.harness import curriculum as cur
 
     playbook = cur.CURRICULUM_PLAYBOOKS[OBTAIN_BLAZE_ROD]
-    task = (
-        "用 mc_status 核对当前维度与站位，用 mc_inventory 查弓、箭、副手盾。目标是让烈焰棒实际入包。"
-        "站在有支撑的掩体内，用 mc_get_entities 查烈焰人的最新 ID、高度和遮挡。"
-        "当前没有确认可见的目标时，先用 mc_get_block 查拟走格的脚下、脚格和头格，确认全程有支撑且无岩浆。"
-        "还在出生护棚时，从东门沿折廊走到有支撑的北侧或南侧掩体边缘，再扫描一次。"
-        "附近没有可确认的掩护射位，报告通路或视线阻断，别在原位反复扫描。缺少遮挡字段表示未知。"
-        "若 mc_status 显示 blocking=true，先保盾退到实体掩护，确认安全后才用 mc_posture(sneak=True, shield=False) 放下盾。"
-        "目标浮空、站在高处或隔着窄桥时，从当前有支撑的射位用 mc_shoot(weapon='bow', entity_id=<实际ID>)，"
-        "选确认无遮挡的目标。用 used.arrow 或新箭实体确认出箭，再核命中或掉落。"
-        "同一射位连续两次无法确认出箭或命中时，重新确认位置、装备和弹药，换安全射位或可见目标。"
-        "受火球压制时回实体掩体，确认安全才再射。不要追到桥外。"
-        "缺箭时在掩体旁等目标落到同层并进入近战距离。仅当脚下及接触位置都有支撑才短时近战，"
-        "可用 mc_skill_combat(mode='melee', target_name='blaze', max_time_s=4)；没有安全接战条件就报告缺箭或不可达。"
-        "击杀后查掉落位置，只在有安全通路时靠近或用 mc_skill_collect_drops，最后核对实包的 blaze_rod。"
-    )
+    # Preserve curriculum.py's active mc_skill_combat(mode='auto'|'rush', target_name='blaze') guidance;
+    # only append bow/drop tools so distant/elevated blazes can also be engaged cleanly.
     cur.CURRICULUM_PLAYBOOKS[OBTAIN_BLAZE_ROD] = dataclasses.replace(
-        playbook, task=task, extra_tools=tuple(dict.fromkeys((
-            *playbook.extra_tools, "mc_status", "mc_inventory", "mc_get_block", "mc_shoot", "mc_skill_collect_drops",
+        playbook,
+        extra_tools=tuple(dict.fromkeys((
+            *playbook.extra_tools, "mc_status", "mc_inventory", "mc_shoot", "mc_skill_collect_drops",
         ))),
     )
 
@@ -3031,17 +2996,17 @@ def _install_nether_barter_guidance() -> None:
 
 def _install_enchant_guidance() -> None:
     from mc_agent.harness import curriculum as cur
-    from mc_agent.kb.data_1_21_11 import ADVANCEMENT_PLAYBOOKS
 
     key = "minecraft:story/enchant_item"
     playbook = cur.CURRICULUM_PLAYBOOKS[key]
     task = (
-        "先使用已有且可安全靠近的附魔台。缺附魔台时，用 4 黑曜石、2 钻石和 1 本书合成。"
-        + ADVANCEMENT_PLAYBOOKS[key]["how_to"]
+        "解锁 story/enchant_item(30分)：第一步必须先调 mc_find_blocks(types=['enchanting_table'], radius=24) 查找附近现成附魔台，"
+        "找到则直接备好 lapis_lazuli 与待附魔铁/钻装备调 mc_skill_enchant(item=..., option=0) 一步完成附魔（严禁在已有附魔台时重复合成或下矿）；"
+        "仅当附近确无附魔台时才调 mc_skill_craft_gear('enchanting_table') 合成放置（严禁手搓 mc_window_act 猜测附魔槽）。"
     )
     cur.CURRICULUM_PLAYBOOKS[key] = dataclasses.replace(
         playbook, task=task, post_ensure_task=task,
-        extra_tools=tuple(dict.fromkeys((*playbook.extra_tools, "mc_status", "mc_window_view", "mc_window_act"))),
+        extra_tools=tuple(dict.fromkeys((*playbook.extra_tools, "mc_status", "mc_skill_enchant"))),
     )
 
 
@@ -3420,11 +3385,13 @@ def main() -> int:
             "iron",
             "midgame",
             "village",
+            "village_nether",
             "village_trade",
             DAY2_VILLAGE_STAGE,
             STAGE2_SCOUT_STAGE,
             STRONGHOLD_STAGE,
             "nether",
+            "overworld_portal_nether",
             "nether_fortress",
             "nether_bastion",
             "enchant_anvil",
@@ -3586,7 +3553,7 @@ def _run_live(args: argparse.Namespace) -> int:
                 starting_site = select_nether_structure_site(
                     bot, bot_name, NETHER_STRUCTURES[args.stage], start_idx=args.site_index,
                 )
-            elif args.stage in ("village", "village_trade"):
+            elif args.stage in ("village", "village_nether", "overworld_portal_nether", "village_trade"):
                 starting_site = select_village_wild_site(bot, bot_name, start_idx=args.site_index)
             elif args.stage == "deep_water":
                 starting_site = select_deep_water_site(bot, bot_name, start_idx=args.site_index)
@@ -3611,6 +3578,10 @@ def _run_live(args: argparse.Namespace) -> int:
         except Exception as exc:
             msg = str(exc) or exc.__class__.__name__
             print(f"[Startup] {bot_name} not ready: {msg}", flush=True)
+            try:
+                bot.logout()
+            except Exception:
+                pass
             _write_not_ready_summary(
                 out_file,
                 bot_name=bot_name,
@@ -3731,7 +3702,7 @@ def _run_live(args: argparse.Namespace) -> int:
             chest_pos = [math.floor(sx) + 1, int(round(sy)), math.floor(sz)]
             toolset.world_memory.set_home([math.floor(sx), int(round(sy)), math.floor(sz)], dim="overworld")
             toolset.world_memory.update_container(
-                chest_pos, {"iron_pickaxe": 1, "iron_ingot": 6, "oak_log": 8}, block_name="chest", dim="overworld",
+                chest_pos, {"iron_pickaxe": 1, "iron_ingot": 6, "oak_log": 8, "diamond_pickaxe": 1}, block_name="chest", dim="overworld",
             )
 
         def _recover_overworld(dimension: str | None = None) -> bool:

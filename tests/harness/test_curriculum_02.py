@@ -505,7 +505,7 @@ def test_bug042_150_cross_process_slot_gate_and_bug088_lodestone_threshold(tmp_p
     assert "仅缺 3 个" in pb_part.task
 
 
-def test_bug030_051_084_102_shiny_gear_duration_underground_village_gate_and_recon_completion() -> None:
+def test_bug030_051_084_102_shiny_gear_duration_underground_village_gate_and_recon_completion(tmp_path) -> None:
     """Regression for BUG-030 (shiny_gear post_ensure_task specifies max_duration_s=90),
     BUG-051 (day2_village_search blocked underground at Y<58), and BUG-084/102."""
     from mc_agent.harness.curriculum import CURRICULUM_PLAYBOOKS, select_next_target
@@ -544,10 +544,12 @@ def test_bug030_051_084_102_shiny_gear_duration_underground_village_gate_and_rec
             return httpx.Response(200, json={"ok": True, "result": {"blocks": [{"name": "grass_block", "pos": [x, y-1, z]}]}})
         return httpx.Response(200, json={"ok": True, "result": {}})
 
+    wm = WorldMemory(path=tmp_path / "wm.json")
+    wm.update_container([0, 64, 0], {"diamond_pickaxe": 1}, block_name="barrel", dim="overworld")
     with BotSession("tok", bot_username="Bug051", transport=httpx.MockTransport(handler)) as bot_u:
-        t_ug, _ = select_next_target(bot_u, world_memory=WorldMemory(), enable_island_recon=True, recon_done=True)
+        t_ug, _ = select_next_target(bot_u, world_memory=wm, enable_island_recon=True, recon_done=True)
         assert t_ug.key != "day2_village_search"
         state["pos"] = [0.5, 65.0, 0.5]
-        t_surf, _ = select_next_target(bot_u, world_memory=WorldMemory(), enable_island_recon=True, recon_done=True)
+        t_surf, _ = select_next_target(bot_u, world_memory=wm, enable_island_recon=True, recon_done=True)
         assert t_surf.key == "day2_village_search"
 

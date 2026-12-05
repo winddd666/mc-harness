@@ -508,7 +508,7 @@ def test_episode_gate_shiny_gear_bonus_window_durability_floor_and_abort(tmp_pat
         s1 = sup.run(max_episodes=1)
         assert s1["episodes"][0]["target"] == "minecraft:story/shiny_gear"
         assert s1["episodes"][0]["actor_requests"] == 2
-        assert "顺手摸奖窗口" in seen_notes[1]
+        assert "顺采窗口" in seen_notes[1]
 
         # Test `ABORT` gate when `iron_pickaxe` breaks/disappears mid-episode on `mine_diamond`
         world.completed_advs.add("minecraft:story/iron_tools")

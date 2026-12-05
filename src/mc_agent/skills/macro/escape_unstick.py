@@ -1066,7 +1066,7 @@ class _EscapeUnstickMixin:
                 if dimension == "the_nether":
                     if floor in AIR:
                         res["stop_reason"] = "bridge_gap_ahead"
-                        res["hint"] = "前方脚下是空隙。请沿有支撑的路线改向，或退回上一处安全落脚点。"
+                        res["hint"] = "前方脚下是空隙。若背包有圆石/下界岩且无恶魂瞄准，可直接调 mc_skill_bridge(x, z, max_steps=12) 潜行搭桥跨过裂谷，或沿有支撑的路线改向。"
                     else:
                         res["stop_reason"] = "nether_tunnel_floor_unsupported"
                         res["hint"] = f"水平矿道当前不支持以 {floor} 为支撑。请改走已确认安全的实心通路，或换方向侦察。"

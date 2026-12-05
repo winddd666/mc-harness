@@ -3,148 +3,278 @@
 from __future__ import annotations
 
 from mc_agent.skills.macro._base import (
-    copy,
-    partial,
-    inspect,
-    math,
-    re,
-    time,
-    SimpleNamespace,
     Any,
-    Callable,
-    httpx,
-    BotSession,
     ApiError,
-    AuthError,
-    DeathLoopCooldownError,
-    RECIPES_1_21,
-    assess_world_target,
+    _inventory_counts,
+    _plank_equivalent,
+    _window_item_entries,
+    math,
     normalize_dimension,
     resolve_item_alias,
-    check_and_stabilize,
-    material_shortage,
-    explain_craft_error,
-    MAX_LOCAL_RECOVERY_ATTEMPTS,
-    LOG_TYPES,
-    NETHER_STEM_TYPES,
-    BED_BLOCK_TYPES,
-    VILLAGE_LANDMARK_BLOCKS,
-    VILLAGE_SURVEY_CLUTTER,
-    SURFACE_SCOUT_DIRECTIONS,
-    SURFACE_SCOUT_ENTITIES,
-    SURFACE_SCOUT_LANDMARKS,
-    NETHER_SCOUT_TARGET_BLOCKS,
-    NETHER_SCOUT_TARGET_ENTITIES,
-    NETHER_TUNNEL_UNSUPPORTED_FLOORS,
-    SURFACE_SCOUT_PATH_ERRORS,
-    rejected_find_block,
-    AXE_PRIORITY,
-    PICKAXE_TIERS,
-    STAIR_FILLER_BLOCKS,
-    BLOCK_MIN_PICKAXE_TIER,
-    ORE_COUNTERPARTS,
-    EXPECTED_BLOCK_DROPS,
-    _expected_drops_for_blocks,
-    TABLE_RECIPES,
-    _WORKBENCH_OPEN_ERRORS,
-    DEFAULT_EQUIP_SLOTS,
-    _REUSABLE_CRAFT_ITEMS,
-    TOOL_WOOD_NEEDS,
-    _inventory_counts_from_raw,
-    _inventory_snapshot_and_counts,
-    _inventory_counts,
-    _window_item_entries,
-    _log_to_planks_name,
-    _PLANK_LOG_SOURCES,
-    _PLANK_SOURCE_LOGS,
-    _canonical_plank_recipe,
-    _total_planks,
-    _plank_equivalent,
-    _stick_craft_batches,
-    _wood_budget_shortage,
-    _best_pickaxe_in_inv,
-    MELEE_WEAPONS_PRIORITY,
-    SAFE_MELEE_MOBS,
-    best_melee_weapon_in_inv,
-    PASSABLE_SIGHT_BLOCKS,
-    PASSABLE_WALK_BLOCKS,
-    NON_WALL_SIGHT_SUFFIXES,
-    is_passable_sight_block,
-    SHAFT_SEAL_BLOCKS,
-    cardinal_bearing,
-    _cached_block_name,
-    ray_wall_blocker,
-    inspect_local_enclosure,
-    assess_hostile_occlusion,
-    _is_protected_err,
-    _TRANSIENT_BLOCK_ERRORS,
-    _positive_inv_delta,
-    _TRASH_TIER1_ZERO_KEEP,
-    _TRASH_TIER2_DECOR_STONES,
-    _TRASH_TIER2_LOOSE_BLOCKS,
-    _TRASH_TIER3_DIRT,
-    _TRASH_TIER4_COBBLE,
-    _TRASH_TIER_NETHER,
-    _COMMON_GATHER_DROPS,
-    _MINING_RETENTION_CAPS,
-    _inventory_retention_plan,
-    _UNSTACKABLE_ITEMS,
-    _CRAFT_SLOT_INPUTS,
-    craft_material_shortage,
-    _reserved_craft_materials,
-    explain_material_craft_error,
-    _compute_empty_slots,
-    _is_stackable_item,
-    _can_fit_item_in_inventory,
-    _yaw_toward,
-    _CONTAINER_TYPES,
-    SMELT_OUTPUTS,
-    _validate_smelt_input,
-    _merge_counts,
-    _clean_block,
-    _HIGH_VALUE_DROPS,
-    _PICKUP_INTERRUPTION_CODES,
-    _MID_VALUE_DROPS,
-    _normalize_drop_name,
-    _summarize_uncollected_drops,
-    _StairDeadline,
-    _StairSession,
-    _SkillDeadline,
-    _SkillBudgetSession,
+    time,
 )
 
 
 class _MerchantBrewMixin:
-    def _merchant_trade(
-        self, entity_id: int, option: int | None, get_item: str | None, times: int, *, verify_range: bool,
-    ) -> dict[str, Any]:
+    @staticmethod
+    def _summarize_nearby_merchants(
+        merchants: list[dict[str, Any]],
+        *,
+        exclude_ids: set[int] | None = None,
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        excluded = exclude_ids or set()
+        out: list[dict[str, Any]] = []
+        for row in merchants:
+            eid = row.get("id")
+            if not isinstance(eid, int) or eid in excluded:
+                continue
+            entry: dict[str, Any] = {"entity_id": eid}
+            dist = row.get("dist")
+            if isinstance(dist, (int, float)) and math.isfinite(dist):
+                entry["dist"] = round(float(dist), 1)
+            pos = row.get("pos")
+            if isinstance(pos, (list, tuple)) and len(pos) >= 3:
+                entry["pos"] = [round(float(c), 1) for c in pos[:3]]
+            out.append(entry)
+            if len(out) >= limit:
+                break
+        return out
+
+    def _observe_merchant_entity(
+        self, entity_id: int, *, radius: int = 64,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        rows = self.bot.call("get_entities", {"radius": radius}, timeout_s=2.0).get("entities") or []
+        target_ent: dict[str, Any] | None = None
+        merchants: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if row.get("id") == entity_id:
+                target_ent = row
+            if self._is_merchant_entity(row):
+                merchants.append(row)
+        merchants.sort(key=lambda r: float(r.get("dist")) if isinstance(r.get("dist"), (int, float)) else 9999.0)
+        return target_ent, merchants
+
+    def _approach_merchant(
+        self,
+        entity_id: int,
+        *,
+        approach_limit: float = 48.0,
+        max_attempts: int = 3,
+        merchants_out: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        def position(value: Any) -> list[float]:
+            if not isinstance(value, (list, tuple)) or len(value) < 3 or not all(
+                isinstance(coord, (int, float)) and math.isfinite(coord) for coord in value[:3]
+            ):
+                raise ApiError("merchant_position_unverified", "未确认角色与村民的当前坐标，请重新观测。")
+            return list(value[:3])
+
+        def record(merchants: list[dict[str, Any]]) -> None:
+            if merchants_out is not None:
+                merchants_out[:] = merchants
+
+        def verify(entity: dict[str, Any] | None, merchants: list[dict[str, Any]]) -> tuple[float, list[float]]:
+            if entity is None:
+                nearby = self._summarize_nearby_merchants(merchants, exclude_ids={entity_id})
+                hint = (
+                    f" 附近仍有其他村民：{nearby}，请改换其 entity_id。"
+                    if nearby
+                    else " 64m 内未观测到其他村民，请先移动换区或重新扫描。"
+                )
+                raise ApiError(
+                    "target_not_visible",
+                    f"村民(entity_id={entity_id})已不在 64m 可观察范围。{hint}",
+                    context={"entity_id": entity_id, "nearby_villagers": nearby},
+                )
+            if not self._is_merchant_entity(entity):
+                raise ApiError("not_a_merchant", "当前实体不是可交易的村民。")
+            pos = position(entity.get("pos"))
+            return math.dist(position(self.bot.status().get("pos")), pos), pos
+
+        entity, merchants = self._observe_merchant_entity(entity_id)
+        record(merchants)
+        dist, pos = verify(entity, merchants)
+        if dist <= 2.5:
+            return merchants
+        if approach_limit <= 0.0:
+            raise ApiError(
+                "out_of_reach",
+                "请用 mc_move_to(entity_id=...) 追踪当前村民至 2.5 米内，不要使用旧坐标，再打开交易窗口。",
+                context={"entity_id": entity_id, "dist": round(dist, 2), "pos": pos},
+            )
+        if dist > approach_limit:
+            raise ApiError(
+                "out_of_reach",
+                f"村民(entity_id={entity_id})距当前 {dist:.1f}m，超出单次自动靠近上限({approach_limit:.0f}m)，"
+                f"请先用 mc_move_to(x={int(round(pos[0]))}, z={int(round(pos[2]))}, allow_partial=True) 靠近后再交易。",
+                context={"entity_id": entity_id, "dist": round(dist, 2), "pos": pos},
+            )
+
+        attempts = max(1, int(max_attempts))
+        for attempt in range(attempts):
+            blocked = self.geofence.check_point(pos[0], pos[2], action="mc_skill_trade") if self.geofence else None
+            if blocked is not None:
+                detail = blocked["error"]
+                raise ApiError(detail["code"], detail["message"], context=detail)
+            prev_dist = dist
+            if attempt == 0:
+                timeout_ms, timeout_s = (
+                    (1800, 2.5) if dist <= 4.0 else ((4200, 5.0) if dist <= 12.0 else (9500, 10.5))
+                )
+            else:
+                timeout_ms, timeout_s = (
+                    (3500, 4.2) if dist <= 6.0 else ((5500, 6.5) if dist <= 16.0 else (9500, 10.5))
+                )
+            try:
+                moved = self.bot.call(
+                    "move_to",
+                    {"entity_id": entity_id, "range": 1.5, "timeout": timeout_ms, "stop_on": ["hurt", "death"]},
+                    timeout_s=timeout_s,
+                )
+            except ApiError as err:
+                if err.code not in {"movement_not_confirmed", "path_not_found", "no_path", "timeout"}:
+                    raise
+            else:
+                if moved.get("interrupted_by"):
+                    raise ApiError("interrupted", "靠近村民时动作中断。")
+
+            entity, merchants = self._observe_merchant_entity(entity_id)
+            record(merchants)
+            dist, pos = verify(entity, merchants)
+            if dist <= 3.2:
+                return merchants
+            if dist > approach_limit:
+                break
+            if attempt >= 1 and dist >= prev_dist - 0.5 and dist > 4.5:
+                break
+
+        raise ApiError(
+            "out_of_reach",
+            "请用 mc_move_to(entity_id=...) 追踪当前村民至 2.5 米内，不要使用旧坐标，再打开交易窗口。",
+            context={"entity_id": entity_id, "dist": round(dist, 2), "pos": pos},
+        )
+
+    def _analyze_unaffordable_options(
+        self, options: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], dict[str, int], str]:
+        craft_actions: list[dict[str, Any]] = []
+        relevant_inv: dict[str, int] = {}
+        tips: list[str] = []
+        has_emerald_earning = any(
+            isinstance(o.get("get"), dict) and resolve_item_alias(str(o["get"].get("name") or "")) == "emerald"
+            for o in options
+        )
+        try:
+            inv_now = _inventory_counts(self.bot)
+        except Exception:
+            inv_now = {}
+
+        if inv_now:
+            min_req: dict[str, int] = {}
+            for opt in options:
+                for g in (opt.get("give") or []):
+                    if not isinstance(g, dict):
+                        continue
+                    name = resolve_item_alias(str(g.get("name") or ""))
+                    req = int(g.get("count") or 1)
+                    if name:
+                        min_req[name] = min(min_req.get(name, req), req)
+                        if inv_now.get(name, 0) > 0:
+                            relevant_inv[name] = inv_now[name]
+
+            unpack_recipes = (
+                ("wheat", "hay_block", 9, "拆干草块成小麦"),
+                ("coal", "coal_block", 9, "拆煤炭块成煤炭"),
+                ("iron_ingot", "iron_block", 9, "拆铁块成铁锭"),
+                ("gold_ingot", "gold_block", 9, "拆金块成金锭"),
+                ("emerald", "emerald_block", 9, "拆绿宝石块成绿宝石"),
+            )
+            for target_item, block_item, ratio, desc in unpack_recipes:
+                if target_item not in min_req:
+                    continue
+                blocks = inv_now.get(block_item, 0)
+                if blocks > 0:
+                    relevant_inv[block_item] = blocks
+                have = inv_now.get(target_item, 0)
+                need = max(0, min_req[target_item] - have)
+                if need > 0 and blocks * ratio >= need:
+                    craft_count = math.ceil(need / ratio) * ratio
+                    craft_actions.append({"item": target_item, "count": craft_count, "source": block_item})
+                    tips.append(
+                        f"【立即可合】包内有 {block_item}×{blocks}({desc})，"
+                        f"先调 mc_skill_craft_gear('{target_item}', count={craft_count}) 再 mc_skill_trade 成交！"
+                    )
+
+            if "stick" in min_req:
+                have = inv_now.get("stick", 0)
+                need = max(0, min_req["stick"] - have)
+                plank_eq = _plank_equivalent(inv_now)
+                if plank_eq > 0:
+                    relevant_inv["plank_equivalent"] = plank_eq
+                planks_needed = math.ceil(need / 4) * 2
+                if need > 0 and plank_eq >= planks_needed:
+                    craft_count = math.ceil(need / 4) * 4
+                    craft_actions.append({"item": "stick", "count": craft_count, "source": "planks/logs"})
+                    tips.append(
+                        f"【立即可合】包内木料足够(等效木板 {plank_eq})，"
+                        f"先调 mc_skill_craft_gear('stick', count={craft_count}) 再 mc_skill_trade 成交！"
+                    )
+
+            if "paper" in min_req:
+                have = inv_now.get("paper", 0)
+                need = max(0, min_req["paper"] - have)
+                cane = inv_now.get("sugar_cane", 0)
+                if cane > 0:
+                    relevant_inv["sugar_cane"] = cane
+                cane_needed = math.ceil(need / 3) * 3
+                if need > 0 and cane >= cane_needed:
+                    craft_actions.append({"item": "paper", "count": cane_needed, "source": "sugar_cane"})
+                    tips.append(
+                        f"【立即可合】包内甘蔗足够({cane})，"
+                        f"先调 mc_skill_craft_gear('paper', count={cane_needed}) 再 mc_skill_trade 成交！"
+                    )
+
+        if not has_emerald_earning and inv_now.get("emerald", 0) == 0:
+            tips.append("该村民无收购换绿宝石的选项且背包无绿宝石，请立即改换附近其他村民（如农民/制箭师/铁匠）。")
+
+        return craft_actions, relevant_inv, (" " + " ".join(tips)) if tips else ""
+
+    def _merchant_trade_single(
+        self,
+        entity_id: int,
+        option_idx: int | None,
+        needle: str | None,
+        count: int,
+        *,
+        verify_range: bool,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         target = self._window_target(entity_id=entity_id)
         if target is None:
-            return {"ok": False, "error": "bad_args", "message": "需要 entity_id。"}
-        option_idx = None
-        needle = None
-        if option is not None:
-            try:
-                option_idx = int(option)
-            except (TypeError, ValueError):
-                return {"ok": False, "error": "bad_args", "message": "option 必须是整数。"}
-        elif get_item:
-            needle = resolve_item_alias(get_item)
+            return {"ok": False, "error": "bad_args", "message": "需要 entity_id。"}, []
 
-        count = max(1, int(times))
         previous_offer = None
         retried = False
+        merchants: list[dict[str, Any]] = []
         while True:
             if verify_range:
                 try:
-                    self._prepare_merchant_window(entity_id, approach_limit=32.0)
+                    self._approach_merchant(entity_id, approach_limit=48.0, merchants_out=merchants)
                 except ApiError as err:
-                    return self._window_api_error(err)
+                    return self._window_api_error(err), merchants
             try:
                 view = self.bot.call("window/view", {"target": target})
             except ApiError as err:
                 if err.code != "out_of_reach" or not verify_range or retried:
-                    return self._window_api_error(err)
+                    res = self._window_api_error(err)
+                    if err.code == "no_window":
+                        res["message"] = (
+                            f"该村民(entity_id={entity_id})未打开交易窗（多为无业/傻子/幼年或正在睡觉），"
+                            "严禁对同一 entity_id 重复重试，请立即改换附近另一名有职业村民，或在其旁放置 composter(农民收20小麦/3干草块) 或 fletching_table(制箭师收32木棍) 让其就职。"
+                        )
+                    return res, merchants
                 retried = True
                 continue
 
@@ -163,25 +293,11 @@ class _MerchantBrewMixin:
             else:
                 available = [o for o in options if o.get("available") is True]
                 if not available:
-                    craft_tips = []
-                    try:
-                        inv_now = _inventory_counts(self.bot)
-                        wanted = {
-                            resolve_item_alias(str(g.get("name") or ""))
-                            for o in options for g in (o.get("give") or []) if isinstance(g, dict)
-                        }
-                        if "wheat" in wanted and inv_now.get("hay_block", 0) >= 1:
-                            craft_tips.append("【立即可合】包内有 hay_block，先调 mc_skill_craft_gear('wheat', count=27) 拆成小麦再 mc_skill_trade 成交！")
-                        if "stick" in wanted and _plank_equivalent(inv_now) >= 16:
-                            craft_tips.append("【立即可合】包内木料足够，先调 mc_skill_craft_gear('stick', count=32) 再 mc_skill_trade 成交！")
-                        if "paper" in wanted and inv_now.get("sugar_cane", 0) >= 24:
-                            craft_tips.append("【立即可合】包内甘蔗足够，先调 mc_skill_craft_gear('paper', count=24) 再 mc_skill_trade 成交！")
-                    except Exception:
-                        pass
-                    extra_tip = (" " + " ".join(craft_tips)) if craft_tips else ""
-                    return {
+                    craft_actions, relevant_inv, extra_tip = self._analyze_unaffordable_options(options)
+                    res_unaff: dict[str, Any] = {
                         "ok": False,
                         "error": "no_affordable_trade",
+                        "entity_id": entity_id,
                         "message": (
                             "已靠近并查看村民交易表，当前背包材料尚不满足任何选项；"
                             "请看 options 凑齐所需物品（如 32 stick 换制箭师绿宝石、20 wheat/3 hay_block 换农民绿宝石、15 coal/4 iron_ingot 换铁匠绿宝石）后再交易，或换其他村民。"
@@ -189,19 +305,24 @@ class _MerchantBrewMixin:
                         ),
                         "options": options,
                     }
+                    if craft_actions:
+                        res_unaff["craft_actions"] = craft_actions
+                    if relevant_inv:
+                        res_unaff["relevant_inventory"] = relevant_inv
+                    return res_unaff, merchants
                 chosen = available[0]
             if chosen is None:
-                return {"ok": False, "error": "no_matching_trade", "message": "没有匹配的交易选项。", "options": options}
+                return {"ok": False, "error": "no_matching_trade", "message": "没有匹配的交易选项。", "options": options}, merchants
             offer = (chosen.get("give"), chosen.get("get"))
             if previous_offer is not None and offer != previous_offer:
-                return {"ok": False, "error": "trade_changed", "message": "交易内容已变，请核对新选项。", "options": options}
+                return {"ok": False, "error": "trade_changed", "message": "交易内容已变，请核对新选项。", "options": options}, merchants
             idx = int(chosen.get("index", 0))
             if verify_range:
                 try:
-                    self._prepare_merchant_window(entity_id, approach_limit=0.0)
+                    merchants = self._approach_merchant(entity_id, approach_limit=0.0, max_attempts=1)
                 except ApiError as err:
                     if err.code != "out_of_reach" or retried:
-                        return self._window_api_error(err)
+                        return self._window_api_error(err), merchants
                     previous_offer = offer
                     retried = True
                     continue
@@ -212,11 +333,103 @@ class _MerchantBrewMixin:
             except ApiError as err:
                 failed_to_open = err.code == "out_of_reach" and not err.context.get("done") and "failed_op" not in err.context
                 if not failed_to_open or not verify_range or retried:
-                    return self._window_api_error(err)
+                    return self._window_api_error(err), merchants
                 previous_offer = offer
                 retried = True
                 continue
-            return {"ok": True, "option": idx, "trade": chosen, "done": result.get("done"), "window": result.get("window")}
+            return {
+                "ok": True,
+                "entity_id": entity_id,
+                "option": idx,
+                "trade": chosen,
+                "done": result.get("done"),
+                "window": result.get("window"),
+            }, merchants
+
+    def _merchant_trade(
+        self, entity_id: int, option: int | None, get_item: str | None, times: int, *, verify_range: bool,
+    ) -> dict[str, Any]:
+        if self._window_target(entity_id=entity_id) is None:
+            return {"ok": False, "error": "bad_args", "message": "需要 entity_id。"}
+        option_idx = None
+        needle = None
+        if option is not None:
+            try:
+                option_idx = int(option)
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "bad_args", "message": "option 必须是整数。"}
+        elif get_item:
+            needle = resolve_item_alias(get_item)
+
+        count = max(1, int(times))
+        started = time.monotonic()
+        res, merchants = self._merchant_trade_single(
+            entity_id, option_idx, needle, count, verify_range=verify_range,
+        )
+        if res.get("ok") or not verify_range or option_idx is not None or needle is not None:
+            return res
+
+        fallback_errors = {"no_window", "no_affordable_trade", "out_of_reach", "target_not_visible"}
+        if res.get("error") not in fallback_errors or res.get("done"):
+            return res
+
+        tried_ids: list[int] = [entity_id]
+        tried_summaries: list[dict[str, Any]] = [
+            {
+                "entity_id": entity_id,
+                "error": res.get("error"),
+                **({"options": res["options"]} if res.get("options") else {}),
+            }
+        ]
+        best_result = res
+
+        # Automatically probe up to 2 nearby alternative merchants (<= 16m) when the
+        # primary merchant is unemployed, unaffordable, or unreachable.
+        for _ in range(2):
+            if time.monotonic() - started >= 12.0:
+                break
+            candidates = [
+                m for m in merchants
+                if isinstance(m.get("id"), int)
+                and m["id"] not in tried_ids
+                and isinstance(m.get("dist"), (int, float))
+                and float(m["dist"]) <= 16.0
+            ]
+            if not candidates:
+                break
+            next_id = int(candidates[0]["id"])
+            tried_ids.append(next_id)
+            alt_res, alt_merchants = self._merchant_trade_single(
+                next_id, None, None, count, verify_range=True,
+            )
+            if alt_merchants:
+                merchants = alt_merchants
+            if alt_res.get("ok"):
+                alt_res["switched_from_entity_id"] = entity_id
+                alt_res["tried_entity_ids"] = tried_ids
+                return alt_res
+            tried_summaries.append(
+                {
+                    "entity_id": next_id,
+                    "error": alt_res.get("error"),
+                    **({"options": alt_res["options"]} if alt_res.get("options") else {}),
+                }
+            )
+            if alt_res.get("error") == "no_affordable_trade" and (
+                best_result.get("error") != "no_affordable_trade"
+                or (alt_res.get("craft_actions") and not best_result.get("craft_actions"))
+            ):
+                best_result = alt_res
+            if alt_res.get("error") not in fallback_errors or alt_res.get("done"):
+                break
+
+        nearby = self._summarize_nearby_merchants(merchants, exclude_ids=set(tried_ids))
+        out = dict(best_result)
+        if len(tried_summaries) > 1:
+            out["tried_merchants"] = tried_summaries
+        if nearby:
+            out["nearby_villagers"] = nearby
+        return out
 
 
     def brew_once(
@@ -470,8 +683,27 @@ class _MerchantBrewMixin:
                     payload["item"] = hand_item
                     break
         res = self.bot.call("interact", payload)
-        occupied = bool(((res.get("after") or {}).get("properties") or {}).get("occupied"))
+        occupied = bool(res.get("slept")) or bool(((res.get("after") or {}).get("properties") or {}).get("occupied"))
         is_day = bool(st.get("is_day"))
+        woke_up = False
+        if occupied and not is_day:
+            # In multiplayer, other players may not be sleeping so the bot stays in bed indefinitely
+            # (which causes subsequent craft/window actions to time out on updateSlot:0).
+            # Sleep briefly so the server grants `adventure/sleep_in_bed`, then immediately wake up.
+            time.sleep(1.0)
+            for wake_ep, wake_body in (
+                ("wake", {}),
+                ("dismount", {}),
+                ("control", {"sneak": True, "jump": True, "ms": 200}),
+            ):
+                try:
+                    w_res = self.bot.call(wake_ep, wake_body, timeout_s=3.0)
+                    if isinstance(w_res, dict) and w_res.get("ok") is not False:
+                        woke_up = True
+                        if wake_ep == "wake":
+                            break
+                except Exception:
+                    continue
         if self.world_memory is not None:
             try:
                 self.world_memory.record_bed_spawn([x, y, z], dim=normalize_dimension(st.get("dimension")))
@@ -484,7 +716,7 @@ class _MerchantBrewMixin:
                 if is_day
                 else "当前未成功入睡（可能附近有敌怪或床位受阻），请清理周边敌怪或靠近床头重试"
             )
-        out = {"ok": True, "bed_pos": [x, y, z], "is_day": is_day, "slept": occupied, **res}
+        out = {**res, "ok": True, "bed_pos": [x, y, z], "is_day": is_day, "slept": occupied, "woke_up": woke_up}
         if note is not None:
             out["note"] = note
         return out
