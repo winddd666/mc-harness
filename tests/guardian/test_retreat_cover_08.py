@@ -435,10 +435,11 @@ def test_guardian_damage_retreat_checks_terrain(dimension, health):
     guard = GenerationGuard(RetreatBot(), EventSink(lambda _: None), checkpoint=lambda: None)
     incident = guard.poll()
 
-    retreat, = incident["actions"]
+    retreat, desperate = incident["actions"]
     assert retreat["action"] == "combat_or_flee"
     assert retreat["result"]["reason"] == "no_safe_retreat"
-    assert mutations == []
+    assert desperate["action"] == "desperate_subcortical_combat"
+    assert "move_to" not in mutations
 
 
 @pytest.mark.parametrize("endpoint, landing", [

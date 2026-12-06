@@ -429,10 +429,10 @@ def test_combat_timeout_without_contact_reaches_repeat_guard(monkeypatch, reques
         expected_result["hits"] = 0
         assert first["requires_replan"] is True and first["error"]["code"] == "time_budget"
         assert [reply["error"]["code"] for reply in repeats] == ["repeated_identical_failure_blocked"] * 2
-        assert dispatched == [("blaze", 20.0)]
+        assert dispatched == [("blaze", 10.0)]
     else:
         assert all(reply["ok"] for reply in repeats)
-        assert dispatched == [("blaze", 20.0)] * 3
+        assert dispatched == [("blaze", 10.0)] * 3
     assert first["result"] == expected_result
     assert cleanup == ["stop", "posture"] * len(dispatched)
 

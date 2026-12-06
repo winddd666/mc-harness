@@ -289,6 +289,8 @@ def test_nether_guard_retreats_before_digging_when_critical_melee_persists(monke
 
     monkeypatch.setattr(MacroSkills, "dig_safety_bunker", bunker)
     guard = GenerationGuard(FortressBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    # Isolate retreat-vs-bunker ordering from subcortical desperate counterattack.
+    monkeypatch.setattr(guard.combat_slot, "controller", None)
     monkeypatch.setattr(guard.combat_env, "flee", retreat)
     monkeypatch.setattr(guard, "_inside_own_shaft", lambda: len(hits) > 1 and pressure == "inside_shaft")
     guard.poll()

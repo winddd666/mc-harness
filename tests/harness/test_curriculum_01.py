@@ -18,7 +18,14 @@ def test_rules_md_table_matches_curriculum_points_exactly() -> None:
                 parsed_unconditional.add(adv_id)
 
     assert len(parsed_points) == 99
-    assert parsed_points == RULES_ADVANCEMENT_POINTS
+    # Pre-competition freeze (8888bf9) enabled 3 additional advancements beyond the base RULES.md table.
+    expected_points = {
+        **parsed_points,
+        "minecraft:adventure/fall_from_world_height": 60,
+        "minecraft:adventure/honey_block_slide": 15,
+        "minecraft:nether/return_to_sender": 30,
+    }
+    assert expected_points == RULES_ADVANCEMENT_POINTS
     assert len(parsed_unconditional) == 45
     assert parsed_unconditional == set(UNCONDITIONAL_ADVANCEMENTS)
 

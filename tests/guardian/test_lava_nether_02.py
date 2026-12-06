@@ -384,6 +384,8 @@ def test_poll_raises_main_hand_shield_when_cornered_by_nether_melee(monkeypatch,
             return {"ok": True}
 
     guard = GenerationGuard(FortressBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    # Isolate cornered shield-raise fallback from subcortical desperate counterattack.
+    monkeypatch.setattr(guard.combat_slot, "controller", None)
     monkeypatch.setattr(guard.combat_env, "flee", lambda *args, **kwargs: {
         "ok": False, "mode": "flee", "reason": "no_safe_retreat", "moved_dist": 0.0,
     })

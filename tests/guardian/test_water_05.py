@@ -363,6 +363,8 @@ def test_melee_retreat_back_into_water_goes_to_shore_in_same_poll(monkeypatch, l
         return {"ok": True, "in_lava": False}
 
     guard = GenerationGuard(RiverBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    # Isolate water/lava landing follow-up from subcortical desperate fallback.
+    monkeypatch.setattr(guard.combat_slot, "controller", None)
     monkeypatch.setattr(guard.combat_env, "flee", retreat)
     monkeypatch.setattr(guard.combat_env, "escape_deep_water_to_shore", reach_shore)
     monkeypatch.setattr(guard.combat_env, "escape_lava", escape_lava)

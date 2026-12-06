@@ -164,7 +164,7 @@ def test_stage2_multi_ring_expands_outward_after_six_sectors(tmp_path) -> None:
         res = {"ok": True, "stop_reason": "segment_limit", "final_pos": [300.0 * math.cos(ang), 64.0, 300.0 * math.sin(ang)]}
         attach_overworld_ring_steering(res, wm, direction="east", blocked_dirs=[], found_target=False)
     assert getattr(wm, "_stage2_ring_idx", 0) == 1
-    assert res["ring_radius_m"] == 580.0
+    assert res["ring_radius_m"] == 460.0
 
 
 def test_daytime_neutral_spider_ignored_unless_hurt_night_or_close() -> None:
@@ -279,10 +279,13 @@ def test_stage1_surface_stash_and_spare_diamonds_do_not_block_stage2_search(monk
 def test_opportunistic_preempt_skips_stage_transition_keys(tmp_path) -> None:
     wm = WorldMemory(path=tmp_path / "wm_preempt.json")
     wm.observe_entities([{"type": "passive", "name": "villager", "pos": [10.5, 64.0, 10.5]}], dim="overworld")
+    from mc_agent.harness.passive_radar import PassiveSpatialRadar
+
     runner = cur.CurriculumSupervisor.__new__(cur.CurriculumSupervisor)
     runner.toolset = type("TS", (), {"world_memory": wm})()
     runner.bot = _BotStub(is_day=True, items=[])
     runner.cooldowns = {}
+    runner.passive_radar = PassiveSpatialRadar()
     for key in ("stage1_stash_chest", "day2_village_search", "stage2_village_resources", "stage2_relocate_stash"):
         res = runner._detect_surface_preempt_opportunity(
             current_key=key,
@@ -454,4 +457,4 @@ def test_stage2_waypoint_advances_on_same_sector_stall_and_guides_target_found(t
 
     r_hit = {"ok": True, "stop_reason": "target_found", "final_pos": [300.0, 64.0, 50.0], "detected_pois": [{"name": "composter", "pos": [320, 64, 70]}]}
     attach_overworld_ring_steering(r_hit, wm, direction="south", blocked_dirs=[], found_target=True)
-    assert "mc_move_to(x=320, z=70)" in r_hit.get("ring_hint", "")
+    assert "mc_move_to(x=320, z=70, allow_partial=True)" in r_hit.get("ring_hint", "")

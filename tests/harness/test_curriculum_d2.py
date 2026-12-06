@@ -116,7 +116,12 @@ def test_bug222_surface_not_confirmed_even_after_gear(monkeypatch, pos, geometry
 
 def test_bug222_recon_positive_confirmed_surface(monkeypatch):
     configure(monkeypatch, [])
-    assert pick(LiveBot(), enable_island_recon=True, world_memory=WorldMemory()) == "island_recon_sweep"
+    wm = WorldMemory()
+    # In 8888bf9, after shiny_gear without a stashed diamond_pickaxe, Stage 1 hard-gates on stage1_diamond_pickaxe first.
+    assert pick(LiveBot(), enable_island_recon=True, world_memory=wm) == "stage1_diamond_pickaxe"
+    # Once a surface barrel stashes diamond_pickaxe, confirmed surface dispatches Stage 2 village search.
+    wm.update_container([2, 64, 0], {"diamond_pickaxe": 1}, block_name="barrel", dim="overworld")
+    assert pick(LiveBot(), enable_island_recon=True, world_memory=wm) == "day2_village_search"
 
 
 @pytest.mark.parametrize("generic", [False, True])
@@ -125,17 +130,22 @@ def test_bug227_glow_requires_bag_or_live_squid_not_memory(monkeypatch, generic)
     bot = LiveBot()
     wm = WorldMemory()
     wm.containers[("overworld", 1, 64, 1)] = {"items": {"glow_ink_sac": 1}}
+    # In 8888bf9, make_a_sign_glow is blocked in BLOCKED_STAGE3_ADVANCEMENTS so select_next_target never dispatches it.
     assert pick(bot, world_memory=wm) != GLOW
+    assert not cur._dispatch_allowed(bot, GLOW, MILESTONES, bot.inventory(), cur.total_owned_counts(bot.inventory()), lambda: True)
     bot.failed.add("get_entities")
     assert pick(bot, world_memory=wm) != GLOW
+    assert not cur._dispatch_allowed(bot, GLOW, MILESTONES, bot.inventory(), cur.total_owned_counts(bot.inventory()), lambda: True)
     bot.items += [item("glow_ink_sac")]
-    assert pick(bot, world_memory=wm) == GLOW
+    assert pick(bot, world_memory=wm) != GLOW
+    assert cur._dispatch_allowed(bot, GLOW, MILESTONES, bot.inventory(), cur.total_owned_counts(bot.inventory()), lambda: True)
     bot.items.pop()
     bot.failed.clear()
     bot.entities = [entity("squid", 1)]
-    assert pick(bot) != GLOW
+    assert not cur._dispatch_allowed(bot, GLOW, MILESTONES, bot.inventory(), cur.total_owned_counts(bot.inventory()), lambda: True)
     bot.entities = [entity("glow_squid", 1)]
-    assert pick(bot) == GLOW
+    assert pick(bot, world_memory=wm) != GLOW
+    assert cur._dispatch_allowed(bot, GLOW, MILESTONES, bot.inventory(), cur.total_owned_counts(bot.inventory()), lambda: True)
 
 
 @pytest.mark.parametrize("generic", [False, True])
@@ -144,50 +154,59 @@ def test_bug227_silk_requires_tool_and_live_nest(monkeypatch, generic):
     bot = LiveBot()
     bot.nest = True
     assert pick(bot) != SILK
+    assert not cur._dispatch_allowed(bot, SILK, MILESTONES, bot.inventory(), cur.total_owned_counts(bot.inventory()), lambda: True)
     bot.items += [item("enchanted_book", enchantments=[{"name": "silk_touch", "level": 1}])]
-    assert pick(bot) != SILK
+    assert not cur._dispatch_allowed(bot, SILK, MILESTONES, bot.inventory(), cur.total_owned_counts(bot.inventory()), lambda: True)
     bot.items += [item("iron_axe", enchantments=[{"name": "minecraft:silk_touch", "level": 1}])]
     bot.nest = False
-    assert pick(bot) != SILK
+    assert not cur._dispatch_allowed(bot, SILK, MILESTONES, bot.inventory(), cur.total_owned_counts(bot.inventory()), lambda: True)
     bot.nest = True
-    assert pick(bot) == SILK
-    bot.failed.add("find_blocks")
+    # In 8888bf9, stage3_catalog.has_evidence_for_entry blocks blind silk_touch_nest dispatch; _dispatch_allowed still enforces tool + live nest.
     assert pick(bot) != SILK
+    assert cur._dispatch_allowed(bot, SILK, MILESTONES, bot.inventory(), cur.total_owned_counts(bot.inventory()), lambda: True)
+    bot.failed.add("find_blocks")
+    assert not cur._dispatch_allowed(bot, SILK, MILESTONES, bot.inventory(), cur.total_owned_counts(bot.inventory()), lambda: True)
 
 
 @pytest.mark.parametrize("generic", [False, True])
 def test_bug227_goat_needs_surface_and_live_goat(monkeypatch, generic):
+    import time
+
     configure(monkeypatch, [GOAT], generic=generic)
     bot = LiveBot()
-    assert pick(bot) != GOAT
+    wm = WorldMemory()
+    wm.habitats[("overworld", "goat")] = [{"pos": [2, 64, 0], "count": 1, "seen_at": time.monotonic()}]
+    assert pick(bot, world_memory=wm) != GOAT
     bot.entities = [entity("goat", 1)]
     bot.st["pos"][1] = 54
-    assert pick(bot) != GOAT
+    assert pick(bot, world_memory=wm) != GOAT
     bot.st["pos"][1] = 64
-    assert pick(bot) == GOAT
+    assert pick(bot, world_memory=wm) == GOAT
     bot.failed.add("get_entities")
-    assert pick(bot) != GOAT
+    assert pick(bot, world_memory=wm) != GOAT
 
 
 @pytest.mark.parametrize("generic", [False, True])
 def test_bug229_breeding_matching_bag_food_and_distinct_same_species(monkeypatch, generic):
     configure(monkeypatch, [BREED], generic=generic)
     bot = LiveBot()
+    wm = WorldMemory()
+    wm.observe_entities([{"type": "passive", "name": "cow", "pos": [2.0, 64.0, 0.0]}], dim="overworld")
     bot.entities = [entity("cow", 1), entity("cow", 2)]
-    assert pick(bot) != BREED
+    assert pick(bot, world_memory=wm) != BREED
     bot.items += [item("carrot", 2)]
-    assert pick(bot) != BREED
+    assert pick(bot, world_memory=wm) != BREED
     bot.items += [item("wheat", 1)]
-    assert pick(bot) != BREED
+    assert pick(bot, world_memory=wm) != BREED
     bot.items[-1]["count"] = 2
     bot.entities = [entity("cow", 1), entity("sheep", 2)]
-    assert pick(bot) != BREED
+    assert pick(bot, world_memory=wm) != BREED
     bot.entities = [entity("cow", 1), entity("cow", 1)]
-    assert pick(bot) != BREED
+    assert pick(bot, world_memory=wm) != BREED
     bot.entities = [entity("cow", 1), entity("cow", 2)]
-    assert pick(bot) == BREED
+    assert pick(bot, world_memory=wm) == BREED
     bot.st["pos"][1] = 54
-    assert pick(bot) != BREED
+    assert pick(bot, world_memory=wm) != BREED
 
 
 @pytest.mark.parametrize("already_done", [False, True])

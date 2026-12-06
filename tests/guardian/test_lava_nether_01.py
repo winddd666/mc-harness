@@ -282,6 +282,8 @@ def test_armed_nether_bot_strikes_once_after_a_lone_piglin_blocks_retreat(monkey
         return {"mode": "flee", "ok": False, "reason": "no_safe_retreat", "respawned": situation == "respawned"}
 
     guard = GenerationGuard(NetherBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    # Isolate single cornered_melee_strike behavior from subcortical desperate fallback.
+    monkeypatch.setattr("mc_agent.harness.guardian.poll_loop.maybe_run_desperate_counterattack", lambda *_a, **_kw: None)
     monkeypatch.setattr(guard, "_try_emergency_bunker", lambda _status: None)
     monkeypatch.setattr(guard, "_defend_or_flee", retreat)
     incident = guard.poll()

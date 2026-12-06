@@ -529,7 +529,7 @@ def test_staircase_down_verifies_refilled_floor_before_moving(monkeypatch, refil
         assert moves == []
 
 
-@pytest.mark.parametrize("target,segments", [(None, 5), ("dirt_path", 5), ("bell", 2), ("villager", 2)])
+@pytest.mark.parametrize("target,segments", [(None, 5), ("dirt_path", 2), ("bell", 2), ("villager", 2)])
 def test_surface_scout_continues_and_scans_until_target(target, segments) -> None:
     from mc_agent.harness.geofence import VoidGeofence
     from mc_agent.harness.mc_tools import McToolset
@@ -546,7 +546,7 @@ def test_surface_scout_continues_and_scans_until_target(target, segments) -> Non
         assert toolset._last_block_pos == [28 * segments, 64, 0]
 
     assert result["ok"] is True
-    hit = target in {"bell", "villager"}
+    hit = target in {"dirt_path", "bell", "villager"}
     assert result["stop_reason"] == ("target_found" if hit else "segment_limit")
     assert result["segments_completed"] == len(backend.moves) == segments
     assert result["distance_traveled"] == 28 * segments
@@ -665,7 +665,8 @@ def test_surface_scout_keeps_chest_observations_without_ending_village_search(
                 chest_queries.append(types)
                 return backend.ok({"blocks": [{"name": "chest", "pos": [1, chest_y, 0]}]})
             if types == ["dirt_path"]:
-                return backend.ok({"blocks": [{"name": "dirt_path", "pos": [2, 64, 0]}]})
+                # Place dirt_path outside the ±12m surface village height window so chest observation behavior is isolated.
+                return backend.ok({"blocks": [{"name": "dirt_path", "pos": [2, 40, 0]}]})
         return backend.handle(request)
 
     with BotSession("offline", transport=httpx.MockTransport(handle)) as bot:

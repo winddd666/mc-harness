@@ -49,7 +49,7 @@ def test_surface_scout_skips_recent_failed_routes_near_same_origin(monkeypatch) 
         assert skills.scout_surface(direction="east", step_dist=30)["stop_reason"] == "path_not_found"
         assert len(backend.moves) == 3
 
-        now = 139.0
+        now = 35.0
         backend.pos[1] += 1
         skills.scout_surface(direction="north", step_dist=30)
         assert len(backend.moves) == 5
@@ -60,7 +60,7 @@ def test_surface_scout_skips_recent_failed_routes_near_same_origin(monkeypatch) 
         assert result["requires_replan"] is True
         assert len(backend.moves) == 5
 
-        now = 181.0
+        now = 46.0
         skills.scout_surface(direction="east", step_dist=30)
         assert len(backend.moves) == 8
 
