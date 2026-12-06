@@ -2,7 +2,7 @@
 
 基于 **Minecraft Agent API v1.3.14**（[接口规范](agent-api-spec-dist.md) · 上游 [Zyzzyva0381/mc-agent-api](https://github.com/Zyzzyva0381/mc-agent-api)）与赛制规则（[RULES.md](RULES.md)）构建的 Minecraft 自主生存与竞赛 Harness。
 
-> **当前基线（2026-11-21）**：离线单元与回归测试 **`1,000+ tests`**；已完成多轮本地仿赛并发评测与正式服（`survivaltest`）实机验证。
+> **项目状态（2026-12-06 阶段归档）**：主分支已封存于 `8888bf9`（赛前 Stage 1/2/3 闭环与小脑守护）；阶段数据索引与回顾反思清单见 [docs/ARCHIVE-20261206.md](docs/ARCHIVE-20261206.md)。
 
 ---
 
@@ -128,9 +128,9 @@ uv run python scripts/v2_fleet.py launch \
 
 ## 文档导航
 
-- **开发规范与待办**：[AGENTS.md](AGENTS.md) · [docs/BUG_BOARD.md](docs/BUG_BOARD.md) · [docs/TODO.md](docs/TODO.md)
+- **开发规范与待办**：[AGENTS.md](AGENTS.md) · [docs/BUG_BOARD.md](docs/BUG_BOARD.md) · [docs/TODO.md](docs/TODO.md) · [docs/ARCHIVE-20261206.md](docs/ARCHIVE-20261206.md)
 - **赛制与接口规范**：[RULES.md](RULES.md) · [agent-api-spec-dist.md](agent-api-spec-dist.md) · [docs/advancements-1.21.11.md](docs/advancements-1.21.11.md)
-- **架构与交接文档**：[docs/HANDOFF-20261115.md](docs/HANDOFF-20261115.md) · [docs/mc-gameplay-handoff.md](docs/mc-gameplay-handoff.md) · [docs/team-briefing.md](docs/team-briefing.md)
+- **架构与交接文档**：[docs/archive/HANDOFF-20261115.md](docs/archive/HANDOFF-20261115.md) · [docs/archive/mc-gameplay-handoff.md](docs/archive/mc-gameplay-handoff.md) · [docs/archive/team-briefing.md](docs/archive/team-briefing.md)
 - **性能压测与历史归档**：[benchmarks/nju-api-20261109/REPORT.md](benchmarks/nju-api-20261109/REPORT.md) · [`docs/archive/`](docs/archive/)
 
 ---

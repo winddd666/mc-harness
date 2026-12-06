@@ -477,6 +477,8 @@ def test_guarded_shoot_requires_evidence_when_release_telemetry_is_available(fee
             result = shot
         elif endpoint == "status":
             result = {"blocking": True, "ready": True, "alive": True}
+        elif endpoint == "posture":
+            result = {}
         else:
             pytest.fail(f"unexpected shot endpoint: {endpoint}")
         return httpx.Response(200, json={"ok": True, "result": result})
@@ -489,8 +491,8 @@ def test_guarded_shoot_requires_evidence_when_release_telemetry_is_available(fee
     result = json.loads(raw)
     assert result["ok"] is confirmed and result["result"] == shot
     if confirmed:
-        assert calls == ["status", "shoot"]
+        assert calls == ["status", "posture", "status", "shoot", "posture"]
     else:
-        assert calls == ["status", "shoot", "status"] and result["requires_replan"]
+        assert calls == ["status", "posture", "status", "shoot", "posture", "status"] and result["requires_replan"]
         assert result["error"]["code"] == "shoot_unconfirmed" and "举盾" in result["error"]["message"]
 

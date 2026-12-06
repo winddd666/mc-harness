@@ -80,7 +80,7 @@ def test_bug187_shoot_uses_live_lane_and_preserves_solver_error(case):
     else:
         assert calls.count("shoot") == 1 and receipt == {"ok": True, "result": shot}
         if case == "point":
-            assert calls == ["shoot"]
+            assert calls == ["status", "shoot"]
 
 
 @pytest.mark.parametrize("case", ["range", "blocked", "new_life", "unconfirmed"])

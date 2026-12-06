@@ -54,8 +54,10 @@ def test_w28_armed_retreat_from_skeleton_verifies_the_terrain(scene):
     result = next(action["result"] for action in incident["actions"] if action["action"] == "combat_or_flee")
 
     if scene == "cliff":
-        assert commands == []
         assert not result["ok"] and result["reason"] == "no_safe_retreat"
+        assert [path for path, _ in commands] == ["attack"]
+        assert commands[0][1]["entity_id"] == shooter["id"]
+        assert any(a["action"] == "desperate_subcortical_combat" for a in incident["actions"])
     elif scene == "known_zombie":
         assert [path for path, _ in commands] == ["attack"]
         assert commands[0][1]["entity_id"] == zombie["id"]

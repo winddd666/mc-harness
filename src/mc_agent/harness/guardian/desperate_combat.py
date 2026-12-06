@@ -324,12 +324,25 @@ def maybe_run_desperate_counterattack(
     # Re-check live status after any failed combat_or_flee or any flee: if pursuer is still <= 6m unblocked, take over on beat 1!
     if isinstance(cf_result, dict) and (not cf_result.get("ok") or cf_result.get("mode") == "flee") and not cf_result.get("respawned"):
         live = _safe_live_status(guardian)
-        live_threat = _extract_unblocked_melee_threat(live, has_shield=has_shield)
-        if live is not None and live_threat is not None:
+        if live is not None:
+            if (
+                live.get("alive") is False
+                or live.get("ready") is False
+                or live.get("last_death") != status.get("last_death")
+                or live.get("dimension") != status.get("dimension")
+                or live.get("in_water")
+                or live.get("in_lava")
+            ):
+                return None
             cur_status = live
-            cur_name, cur_id, cur_dist, cur_pos = live_threat
             hp_val = live.get("health", hp_val)
-            post_flee_still_close = True
+            live_threat = _extract_unblocked_melee_threat(live, has_shield=has_shield)
+            if live_threat is not None:
+                cur_name, cur_id, cur_dist, cur_pos = live_threat
+                post_flee_still_close = True
+    cur_nh = cur_status.get("nearest_hostile")
+    if isinstance(cur_nh, dict) and cur_nh.get("blocked_by_wall"):
+        return None
 
     if not should_trigger_desperate_counterattack(
         cf_result=cf_result,

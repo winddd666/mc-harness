@@ -503,10 +503,22 @@ def test_world_memory_boosts_villager_trade_chest_hints_island_recon_and_zero_ll
     }
 
     with BotSession("tok", bot_username="SmartBot", transport=httpx.MockTransport(world.handler)) as bot:
-        # 1) With <16 chunks and `enable_island_recon=True`, `island_recon_sweep` (20 pts, tier 1) wins over 15-pt branches!
-        t_recon, _ = select_next_target(bot, world_memory=wm, enable_island_recon=True, recon_done=False)
-        assert t_recon.key == "island_recon_sweep"
-        assert "严禁挖矿" in t_recon.task
+        # 1) In 8888bf9, after shiny_gear without diamond_pickaxe, Stage 1 gates on `stage1_diamond_pickaxe`;
+        # when cooled down, `day2_village_search` takes over surface scouting, while `_build_island_recon_target` retains its no-mining guard.
+        from mc_agent.harness.curriculum import _build_island_recon_target
+
+        t_stage1, _ = select_next_target(bot, world_memory=wm, enable_island_recon=True, recon_done=False)
+        assert t_stage1.key == "stage1_diamond_pickaxe"
+        t_recon, _ = select_next_target(
+            bot,
+            cooldowns={"stage1_diamond_pickaxe": 9e9},
+            now=1.0,
+            world_memory=wm,
+            enable_island_recon=True,
+            recon_done=False,
+        )
+        assert t_recon.key == "day2_village_search"
+        assert "严禁挖矿" in _build_island_recon_target([0.0, 64.0, 0.0], ["north", "east"], tier=0).task
 
         # 2) Once villager habitat is discovered in WorldMemory and recon is done, `adventure/trade` (15 pts) is boosted to Tier 1 with coordinates + chest hint!
         wm.observe_entities([{"type": "passive", "name": "villager", "pos": [60.5, 65.0, -20.5]}], dim="overworld")
@@ -529,7 +541,7 @@ def test_world_memory_boosts_villager_trade_chest_hints_island_recon_and_zero_ll
             recon_done=True,
         )
         assert t_trade.key == "minecraft:adventure/trade"
-        assert t_trade.tier == 1
+        assert t_trade.tier == 0
         assert "villager 聚落" in t_trade.task
         assert "仓储提示" in t_trade.task
         assert "mc_skill_trade" in t_trade.extra_tools

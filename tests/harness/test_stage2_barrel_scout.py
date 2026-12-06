@@ -319,8 +319,12 @@ def test_stage2_ring_remembers_local_blocked_directions_across_calls(tmp_path) -
 def test_stage1_diamond_pickaxe_uses_valid_explore_action_and_handles_missing_sticks() -> None:
     from mc_agent.harness.stage1_stash import build_stage1_diamond_pickaxe_target
 
-    t_mine = build_stage1_diamond_pickaxe_target([0.5, -54.0, 0.5], {"diamond": 1, "stick": 2})
+    t_mine = build_stage1_diamond_pickaxe_target([0.5, -54.0, 0.5], {"diamond": 1, "stick": 2, "iron_pickaxe": 1})
     assert "action='explore'" in t_mine.task and "descend_or_rejoin" not in t_mine.task and "action='mine'" not in t_mine.task
+
+    # Deep without iron_pickaxe or >=3 iron must ascend via return_collar instead of mining diamonds bare-handed.
+    t_nopick = build_stage1_diamond_pickaxe_target([0.5, -54.0, 0.5], {"diamond": 1, "stick": 2})
+    assert "action='return_collar'" in t_nopick.task and "iron_pickaxe" in t_nopick.task
 
     t_nostick = build_stage1_diamond_pickaxe_target([0.5, -54.0, 0.5], {"diamond": 5, "stick": 1})
     assert t_nostick.budget_class == "deep"

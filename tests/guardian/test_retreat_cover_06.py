@@ -763,6 +763,8 @@ def test_critical_armed_melee_retreat_can_resume_from_verified_landing(monkeypat
         }
 
     guard = GenerationGuard(DrillBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    # Isolate followup_melee_retreat landing check from subcortical desperate fallback.
+    monkeypatch.setattr("mc_agent.harness.guardian.poll_loop.maybe_run_desperate_counterattack", lambda *_a, **_kw: None)
     monkeypatch.setattr(guard, "_defend_or_flee", interrupted_flee)
     monkeypatch.setattr(guard.combat_env, "escape_lava", lambda: {"ok": False, "in_lava": True})
     actions = guard.poll()["actions"]

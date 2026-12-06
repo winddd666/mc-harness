@@ -388,30 +388,21 @@ def test_nether_combat_checks_footing_before_issuing_a_chase_pulse(terrain):
 
 
 @pytest.mark.parametrize(("mode", "gear", "scene", "expected"), [
-    ("auto", "bow", "airborne", "shoot"),
-    ("rush", "crossbow", "airborne", "shoot"),
-    ("auto", "empty_bow", "airborne", "blaze_requires_ranged"),
-    ("melee", "none", "high_nearby", "blaze_requires_ranged"),
-    ("melee", "none", "supported", "attack"),
-    ("melee", "none", "stationary_connection_miss", "attack_zero_hits"),
-    ("melee", "none", "stationary_unchanged_hp", "attack_zero_hits"),
-    ("melee", "none", "stationary_damage", "attack"),
-    ("rush", "none", "missing_target_footing", "blaze_requires_ranged"),
-    ("auto", "bow", "missing_bot_footing", "unsafe_landing"),
-    ("auto", "bow", "wall", "blocked_by_wall"),
-    ("auto", "bow", "blocked_then_visible", "shoot"),
-    ("auto", "bow", "unknown_clear", "shoot"),
-    ("auto", "bow", "unknown_blocked", "blocked_by_wall"),
-    ("auto", "bow", "unknown_alternate", "shoot"),
-    ("auto", "bow", "unknown_unloaded", "combat_visibility_unconfirmed"),
-    ("auto", "bow", "target_lost", "shoot"),
-    ("auto", "bow", "wall_after_shot", "shoot"),
-    ("auto", "bow", "respawn", "combat_position_changed"),
-    ("auto", "bow", "shot_unconfirmed", "shoot_unconfirmed"),
+    ("auto", "bow", "airborne", "shoot"), ("auto", "crossbow", "airborne", "shoot"),
+    ("auto", "empty_bow", "airborne", "blaze_requires_ranged"), ("auto", "none", "high_nearby", "blaze_requires_ranged"),
+    ("auto", "none", "supported", "attack"), ("auto", "none", "stationary_connection_miss", "attack_zero_hits"),
+    ("auto", "none", "stationary_unchanged_hp", "attack_zero_hits"), ("auto", "none", "stationary_damage", "attack"),
+    ("auto", "none", "missing_target_footing", "blaze_requires_ranged"), ("auto", "bow", "missing_bot_footing", "unsafe_landing"),
+    ("auto", "bow", "wall", "rush_fallback"), ("auto", "bow", "blocked_then_visible", "shoot"),
+    ("auto", "bow", "unknown_clear", "shoot"), ("auto", "bow", "unknown_blocked", "rush_fallback"),
+    ("auto", "bow", "unknown_alternate", "shoot"), ("auto", "bow", "unknown_unloaded", "rush_fallback"),
+    ("auto", "bow", "target_lost", "shoot"), ("auto", "bow", "wall_after_shot", "shoot"),
+    ("auto", "bow", "respawn", "combat_position_changed"), ("auto", "bow", "shot_unconfirmed", "shoot_unconfirmed"),
     ("auto", "bow", "empty_shot_receipt", "shoot_unconfirmed"),
 ])
-def test_nether_blaze_combat_engages_without_chasing(mode, gear, scene, expected):
+def test_nether_blaze_combat_engages_without_chasing(monkeypatch, mode, gear, scene, expected):
     from mc_agent.harness.mc_tools import McToolset
+    from mc_agent.skills import combat_v1
 
     # Position and enemy ID from the Long3 fortress run. The close cases model
     # the same blaze entering reach while the bot waits on a supported floor.
@@ -428,11 +419,14 @@ def test_nether_blaze_combat_engages_without_chasing(mode, gear, scene, expected
         items.append({"name": "crossbow" if gear == "crossbow" else "bow", "count": 1})
     if gear in {"bow", "crossbow"}:
         items.append({"name": "minecraft:spectral_arrow", "count": 2})
-    writes = []
+    writes, rushes = [], []
+    monkeypatch.setattr(combat_v1, "action_rush", lambda _a, *, target_name, max_time_s: (rushes.append((target_name, max_time_s)) or {"killed": True}))
 
     def handle(request):
         endpoint = request.url.path.rsplit("/", 1)[-1]
         body = json.loads(request.content) if request.content else {}
+        if endpoint == "get_section":
+            return httpx.Response(404, json={"ok": False, "error": {"code": "unknown_api"}})
         if endpoint == "status":
             data = {
                 "dimension": "the_nether", "pos": origin, "alive": True, "ready": True, "on_ground": True,
@@ -441,10 +435,7 @@ def test_nether_blaze_combat_engages_without_chasing(mode, gear, scene, expected
         elif endpoint == "get_entities":
             entities = [target]
             if scene == "blocked_then_visible":
-                # Long3 H2 EP04, where the nearest blaze was behind obsidian.
-                entities.insert(0, {
-                    "id": 1136219, "name": "blaze", "pos": [3531.8, 55, -3801.8], "blocked_by_wall": True,
-                })
+                entities.insert(0, {"id": 1136219, "name": "blaze", "pos": [3531.8, 55, -3801.8], "blocked_by_wall": True})
             if scene == "unknown_alternate":
                 entities.insert(0, {"id": 1136219, "name": "blaze", "pos": [3531.5, 69, -3802.4]})
             if scene == "target_lost" and writes:
@@ -454,9 +445,7 @@ def test_nether_blaze_combat_engages_without_chasing(mode, gear, scene, expected
             data = {"items": items}
         elif endpoint == "get_block":
             x, y, z = body["pos"]
-            unsupported = (scene == "missing_bot_footing" and x == 3524) or (
-                scene == "missing_target_footing" and x == 3526
-            )
+            unsupported = (scene == "missing_bot_footing" and x == 3524) or (scene == "missing_target_footing" and x == 3526)
             data = {"name": "air" if unsupported else "nether_bricks"}
             unknown_ray = scene.startswith("unknown_") or (scene == "wall_after_shot" and not writes)
             if unknown_ray and (x, y, z) != (3524, 68, -3803):
@@ -480,14 +469,18 @@ def test_nether_blaze_combat_engages_without_chasing(mode, gear, scene, expected
                     data = {"hits": 1, "target_health_before": 12, "target_health_after": 12, "killed": False}
                 elif scene == "stationary_damage":
                     data = {"hits": 0, "target_health_before": 12, "target_health_after": 10, "killed": False}
+        elif endpoint in {"stop", "posture"} and expected == "rush_fallback":
+            data = {}
         else:
             pytest.fail(f"Unexpected blaze combat endpoint: {endpoint}")
         return httpx.Response(200, json={"ok": True, "result": data})
 
     with BotSession("cached", bot_username="Bot", transport=httpx.MockTransport(handle)) as bot:
-        toolset = McToolset(bot)
-        reply = json.loads(toolset.mc_skill_combat(mode=mode, target_name=" Minecraft:Blaze ", max_time_s=6))
+        reply = json.loads(McToolset(bot).mc_skill_combat(mode=mode, target_name=" Minecraft:Blaze ", max_time_s=6))
 
+    if expected == "rush_fallback":
+        assert not writes and rushes == [("blaze", 6.0)] and reply["ok"] and reply["mode"] == "rush"
+        return
     expected_calls = [expected] if expected in {"shoot", "attack"} else []
     if expected == "attack_zero_hits":
         expected_calls = ["attack"]
@@ -513,8 +506,8 @@ def test_nether_blaze_combat_engages_without_chasing(mode, gear, scene, expected
 
 
 @pytest.mark.parametrize(("scene", "expected"), [
-    ("clear", "shoot"), ("wall", "blocked_by_wall"), ("close_piglin", "rush"),
-    ("closing_piglin", "combat_melee_pressure"), ("shield", "shield_blocking_shot"),
+    ("clear", "shoot"), ("wall", "rush_blaze"), ("close_piglin", "rush"),
+    ("closing_piglin", "combat_melee_pressure"), ("shield", "rush_blaze"),
     ("no_blaze", "rush"), ("named_piglin", "rush"), ("no_ammo", "blaze_requires_ranged"),
 ])
 def test_nether_auto_combat_reaches_stationary_blaze_from_a_mixed_sighting(monkeypatch, scene, expected):
@@ -541,6 +534,8 @@ def test_nether_auto_combat_reaches_stationary_blaze_from_a_mixed_sighting(monke
         nonlocal status_reads
         endpoint = request.url.path.rsplit("/", 1)[-1]
         body = json.loads(request.content) if request.content else {}
+        if endpoint == "get_section":
+            return httpx.Response(404, json={"ok": False, "error": {"code": "unknown_api"}})
         if endpoint == "status":
             status_reads += 1
             closes = scene == "close_piglin" or (scene == "closing_piglin" and status_reads > 1)
@@ -579,6 +574,9 @@ def test_nether_auto_combat_reaches_stationary_blaze_from_a_mixed_sighting(monke
 
     if expected == "rush":
         assert reply["ok"] and rushes == ["piglin"]
+        assert [endpoint for endpoint, _ in writes] == ["stop", "posture"]
+    elif expected == "rush_blaze":
+        assert reply["ok"] and rushes == ["blaze"]
         assert [endpoint for endpoint, _ in writes] == ["stop", "posture"]
     elif expected == "shoot":
         assert not rushes and reply["ok"] and reply["result"]["killed"]

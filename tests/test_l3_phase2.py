@@ -562,16 +562,14 @@ def test_single_level_surface_preempt_pause_dnd_underground_and_clean_resume(tmp
             is None
         )
 
-        # 2) Clear memory; run `make_a_sign_glow` at Y=64 -> Turn 1 spots villager at 12m -> PAUSE -> Ep 2 runs `trade` -> Ep 3 RESUME `make_a_sign_glow`!
+        # 2) Clear memory; run `mine_diamond` at Y=64 night -> Turn 1 spots village red_bed (<=32m) -> PAUSE -> Ep 2 runs `sleep_in_bed` -> Ep 3 RESUME `mine_diamond`!
         world.completed_advs.update({"minecraft:story/iron_tools", "minecraft:story/shiny_gear"})
-        world.add_item("glow_ink_sac", 1)
+        world.is_day = False
+        world.time_of_day = 13500
         world.blocks[(0, 63, 0)] = "grass_block"
+        world.blocks[(4, 64, 0)] = "red_bed"
         ts.world_memory = WorldMemory()
-        ts.world_memory.observe_entities([{"type": "passive", "name": "glow_squid", "pos": [65.0, 50.0, 65.0]}], dim="overworld")
-        world.entities = [{"id": 77, "type": "passive", "name": "villager", "pos": [2.5, 64.0, 0.5], "dist": 2.0}]
-        # Also put a lava pool at (15, 64, 0) + bucket so we verify Ep 2 (`is_preempt_branch=True`) does NOT nested-pause a 2nd level!
-        world.blocks[(15, 64, 0)] = "lava"
-        world.add_item("bucket", 1)
+        world.entities = []
 
         ep_prompts: list[tuple[int, str]] = []
 
@@ -580,44 +578,45 @@ def test_single_level_surface_preempt_pause_dnd_underground_and_clean_resume(tmp
             joined = "\n".join(str(m.get("content") or "") for m in messages if m.get("role") == "user")
             ep_prompts.append((ep_no, joined))
             if ep_no == 1:
-                # Scan entities & blocks -> discovers villager (12m) & lava (15m) -> triggers PAUSE!
+                # Scan blocks -> discovers red_bed at night -> triggers 1-level PAUSE for `adventure/sleep_in_bed`!
                 return {
                     "role": "assistant",
                     "content": "",
                     "tool_calls": [
-                        {"id": "scan_e", "type": "function", "function": {"name": "mc_get_entities", "arguments": json.dumps({"radius": 32})}},
-                        {"id": "scan_b", "type": "function", "function": {"name": "mc_find_blocks", "arguments": json.dumps({"types": ["lava"], "radius": 32})}},
+                        {"id": "scan_b", "type": "function", "function": {"name": "mc_find_blocks", "arguments": json.dumps({"types": ["red_bed"], "radius": 32})}},
                     ],
                 }
             if ep_no == 2:
-                # Preempting `adventure/trade` episode executes merchant trade!
-                return {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [
-                        {"id": "tr_1", "type": "function", "function": {"name": "mc_skill_trade", "arguments": json.dumps({"entity_id": 77, "option": 0})}}
-                    ],
-                }
-            # Ep 3: Resumed `make_a_sign_glow`
+                # Introduce axolotl + water_bucket during Ep 2 (`is_preempt_branch=True`) to verify it does NOT nested-pause a 2nd level!
+                world.add_item("water_bucket", 1)
+                world.entities = [{"id": 77, "type": "passive", "name": "axolotl", "pos": [4.5, 64.0, 0.5], "dist": 4.0}]
+                world.completed_advs.add("minecraft:adventure/sleep_in_bed")
+                return {"role": "assistant", "content": "已在村庄床入睡绑床。"}
+            # Ep 3: Resumed `mine_diamond`
             world.pos = [22.5, 64.0, -4.5]
-            return {"role": "assistant", "content": "恢复执行告示牌探索完毕。"}
+            return {"role": "assistant", "content": "恢复执行挖钻任务完毕。"}
 
         sup2 = CurriculumSupervisor(bot, chat_fn=preempt_chat, runs_dir=tmp_path / "runs_p", duration_s=180.0, toolset=ts)
-        for skip_k in ("minecraft:story/lava_bucket", "minecraft:husbandry/tactical_fishing", "minecraft:story/deflect_arrow"):
-            if skip_k != "minecraft:story/lava_bucket":
-                sup2.cooldowns[skip_k] = 9e9
-        # Make `make_a_sign_glow` (30pt, tier 1) win Episode 1 before villager is known; keep `lava_bucket` uncooled so Ep 2 tests 1-level cap!
+        for skip_k in (
+            "minecraft:story/lava_bucket",
+            "minecraft:husbandry/tactical_fishing",
+            "minecraft:story/deflect_arrow",
+            "minecraft:adventure/ol_betsy",
+            "minecraft:husbandry/tame_an_animal",
+            "minecraft:story/form_obsidian",
+        ):
+            sup2.cooldowns[skip_k] = 9e9
         summary = sup2.run(max_episodes=3)
 
     eps = summary["episodes"]
     assert [e["target"] for e in eps] == [
-        "minecraft:husbandry/make_a_sign_glow",
-        "minecraft:adventure/trade",
-        "minecraft:husbandry/make_a_sign_glow",
+        "minecraft:story/mine_diamond",
+        "minecraft:adventure/sleep_in_bed",
+        "minecraft:story/mine_diamond",
     ]
     assert eps[0]["status"] == "paused"
-    assert sup2.strikes.get("minecraft:husbandry/make_a_sign_glow", 0) <= 1  # Pause in Ep 1 gave 0 strikes!
-    assert "minecraft:adventure/trade" in eps[1]["gained_advancements"]
+    assert sup2.strikes.get("minecraft:story/mine_diamond", 0) <= 1  # Pause in Ep 1 gave 0 strikes!
+    assert "minecraft:adventure/sleep_in_bed" in eps[1]["gained_advancements"]
     # Episode 3 received Clean Snapshot Resume Briefing!
     assert "挂起恢复简报" in ep_prompts[-1][1]
 
@@ -1134,15 +1133,20 @@ def test_v2_wild_findings_reconnect_submerged_wall_recon_coords_and_no_copper_de
         skills = MacroSkills(bot)
         assert skills._is_water_covered((6399, 58, -6428)) is True
 
-        # 3) `island_recon_sweep` interpolates concrete coordinates around `(6406, -6430)` and uses 0 extra tools
+        # 3) `_build_island_recon_target` interpolates concrete coordinates around `(6406, -6430)` and uses 0 extra tools;
+        # in 8888bf9, `select_next_target` after `shiny_gear` without diamond_pickaxe gates on `stage1_diamond_pickaxe` first.
+        from mc_agent.harness.curriculum import _build_island_recon_target
+
         world.completed_advs.update({"minecraft:story/iron_tools", "minecraft:story/shiny_gear"})
         world.blocks[(6406, 63, -6430)] = "grass_block"
         world.add_item("iron_pickaxe", 1)
         wm = WorldMemory()
+        recon_built = _build_island_recon_target([6406.0, 64.0, -6430.0], ["north", "east"], tier=0)
+        assert recon_built.key == "island_recon_sweep"
+        assert "(6406, -6430)" in recon_built.task
+        assert recon_built.extra_tools == ()
         recon_t, _ = select_next_target(bot, world_memory=wm, enable_island_recon=True, recon_done=False)
-        assert recon_t.key == "island_recon_sweep"
-        assert "(6406, -6430)" in recon_t.task
-        assert "extra_tools" and recon_t.extra_tools == ()
+        assert recon_t.key == "stage1_diamond_pickaxe"
 
         # 4) `CurriculumSupervisor` auto-calls `/connect` when `/status` returns `not_connected` without burning `max_episodes`!
         disconnected_once["flag"] = True
@@ -1158,7 +1162,7 @@ def test_v2_wild_findings_reconnect_submerged_wall_recon_coords_and_no_copper_de
         res = sup.run(max_episodes=1)
         assert connect_calls == [1]
         assert len(res["episodes"]) == 1
-        assert res["episodes"][0]["target"] == "island_recon_sweep"
+        assert res["episodes"][0]["target"] == "stage1_diamond_pickaxe"
 
 
 def test_water_float_ignores_surface_swimming_and_rate_limits_submerged(monkeypatch) -> None:

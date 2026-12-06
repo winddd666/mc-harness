@@ -41,6 +41,8 @@ def test_poll_tries_one_stationary_strike_when_an_armed_bot_cannot_retreat(monke
             raise AssertionError(action)
 
     guard = GenerationGuard(CornerBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    # Isolate single cornered_melee_strike behavior from subcortical desperate fallback.
+    monkeypatch.setattr("mc_agent.harness.guardian.poll_loop.maybe_run_desperate_counterattack", lambda *_a, **_kw: None)
     monkeypatch.setattr(guard, "_try_emergency_bunker", lambda _status: None)
 
     def flee(*_args, **_kwargs):
@@ -476,6 +478,8 @@ def test_poll_refaces_a_close_melee_attacker_with_shield_after_retreat(monkeypat
             return {"ok": True}
 
     guard = GenerationGuard(FortressBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    # Isolate post-retreat shield-facing behavior from subcortical desperate fallback.
+    monkeypatch.setattr(guard.combat_slot, "controller", None)
 
     def retreat(_threat_pos, *, wait_for_ground):
         status.update(health=9.56, nearest_hostile={"id": 78, "name": "wither_skeleton", "dist": 5 if landing == "clear" else 2.2})
@@ -593,6 +597,8 @@ def test_poll_refaces_pursuing_melee_after_repeated_damage_with_shield(monkeypat
             pytest.fail(f"Unexpected action {action}")
 
     guard = GenerationGuard(SurfaceBot(), EventSink(lambda _: None), checkpoint=lambda: None)
+    # Isolate post-retreat shield-facing behavior from subcortical desperate fallback.
+    monkeypatch.setattr(guard.combat_slot, "controller", None)
     monkeypatch.setattr(guard, "_detect_pre_hurt_trigger", lambda _status: None)
 
     def retreat(*_args, **_kwargs):
