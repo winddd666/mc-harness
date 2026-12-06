@@ -137,7 +137,7 @@ def test_creeper_continuous_reflee_clearance_never_melees() -> None:
 
 def test_l3_scene_presets_empty_handed_barrel_and_portal() -> None:
     spec = importlib.util.spec_from_file_location(
-        "l3_scene_presets", Path("/home/xzq/projects/mc/scripts/l3_scene_presets.py")
+        "l3_scene_presets", Path(__file__).resolve().parents[2] / "scripts" / "l3_scene_presets.py"
     )
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
